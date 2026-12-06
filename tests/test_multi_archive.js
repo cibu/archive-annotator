@@ -7,11 +7,14 @@
  *   - query_parser.js (TAS multi-archive series coalescing)
  */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const P = require('../query_parser.js');
 const Sources = require('../src/sources/registry.js');
 const Iiif = require('../src/sources/iiif_parser.js');
 const Ocr = require('../src/sources/ocr_providers.js');
 const PermV5 = require('../src/permalink_v5.js');
+const ContentSearch = require('../src/sources/content_search.js');
 
 let passed = 0;
 function check(label, fn) {
@@ -287,11 +290,80 @@ check('extractSeriesInfo coalesces TAS volumes across Granthappura and DLI spell
   const b = P.extractSeriesInfo('Trvancore Archeological Series Vol-1', 'ia:in.ernet.dli.2015.367520');
   const c = P.extractSeriesInfo('Travancore Archaeological Series Vol Iv', 'ia:in.ernet.dli.2015.367518');
   const d = P.extractSeriesInfo('Travancore Archaeological Series Vol. 5, Part 1 By A. S. Ramanatha Ayyar', 'ia:aBEn_tas5');
+  const e = P.extractSeriesInfo('Travancore Archaeological Series, Vol. II, Parts I & II', 'ia:tmuw_tas2');
+  const f = P.extractSeriesInfo('Travancore Archaeological Series, Vol. II, Part III: Huzur Plates of Tiruvalla', 'ia:in.gov.ignca.23290');
+  const g = P.extractSeriesInfo('Travancore Archaeological Series, Vol. III, Part I (DLI Copy 2)', 'ia:in.ernet.dli.2015.325385');
   assert.equal(a.key, b.key);
   assert.equal(b.key, c.key);
   assert.equal(c.key, d.key);
+  assert.equal(d.key, e.key);
+  assert.equal(e.key, f.key);
+  assert.equal(f.key, g.key);
   assert.equal(c.displayTitle, 'Travancore Archaeological Series');
   assert.equal(d.displayTitle, 'Travancore Archaeological Series');
+  assert.equal(f.issueLabel, 'Vol. II, Part III: Huzur Plates of Tiruvalla');
+});
+
+// 7. Content search, TOC hydration, IDF specificity ranking, and snippet escaping
+check('expandQueryVariants produces historical Kerala spelling variants (Thiruvalla -> Tiruvalla)', () => {
+  const vars = ContentSearch.expandQueryVariants('Thiruvalla');
+  assert.ok(vars.includes('Thiruvalla'));
+  assert.ok(vars.some((v) => v.toLowerCase() === 'tiruvalla'), `expected tiruvalla variant, got ${vars}`);
+});
+
+check('hydrateTocIndex loads real data/toc_index.json and matches Thiruvalla inscriptions across TAS volumes', () => {
+  const tocRaw = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', 'data', 'toc_index.json'), 'utf8')
+  );
+  const tocMap = ContentSearch.hydrateTocIndex(tocRaw, P);
+  assert.ok(tocMap.size >= 25, `expected >= 25 indexed books, got ${tocMap.size}`);
+
+  // Vol. II Part III (Huzur Plates of Tiruvalla)
+  const vol2p3 = tocMap.get('ia:in.gov.ignca.23290');
+  assert.ok(vol2p3 && vol2p3.length >= 1, 'Vol II Pt 3 Huzur Plates of Tiruvalla must be indexed');
+
+  // Vol. III Part I & II (Copper-Plate Inscription of Tiruvalla on p. 31 -> calibrated leaf 44)
+  const vol3 = tocMap.get('ia:in.ernet.dli.2015.495313');
+  assert.ok(vol3 && vol3.length >= 20, `expected >= 20 sections in TAS Vol III, got ${vol3 && vol3.length}`);
+  const parsed = P.parseWithGrammar('travancore archaeological series thiruvalla inscriptions');
+  const rawKw = parsed.keywords;
+  const normKw = rawKw.map((k) => P.normalizeSearchText(k));
+  // Simulate metadata matching "travancore", "archaeological", "series" while "thiruvalla" & "inscriptions" stay unmatched
+  const metaMatched = rawKw.map((k) =>
+    ['travancore', 'archaeological', 'series'].includes(k.toLowerCase())
+  );
+  const res = ContentSearch.evaluateTocForKeywords(vol3, rawKw, normKw, metaMatched, P);
+  assert.equal(res.matched, true, 'Vol III must match Thiruvalla inscriptions via TOC');
+  assert.ok(res.hits.length >= 1 && res.hits.length <= 3, `IDF specificity should focus hits, got ${res.hits.length}`);
+  assert.ok(/tiruvalla/i.test(res.hits[0].title), `top hit should mention Tiruvalla, got ${res.hits[0].title}`);
+  assert.equal(res.hits[0].leaf, 44, 'Vol III p. 31 must calibrate to scan leaf 44');
+
+  // Phonetic Malayalam query തിരുവല്ല must also match English Tiruvalla TOC entries
+  const mlRes = ContentSearch.evaluateTocForKeywords(
+    vol3,
+    ['തിരുവല്ല'],
+    [P.normalizeSearchText('തിരുവല്ല')],
+    [false],
+    P
+  );
+  assert.equal(mlRes.matched, true, 'Malayalam തിരുവല്ല must match English Tiruvalla TOC entry');
+  assert.equal(mlRes.hits[0].leaf, 44);
+});
+
+check('formatIaInsideSnippet and formatWikiSearchSnippet escape HTML safely while preserving <mark>', () => {
+  const iaHtml = ContentSearch.formatIaInsideSnippet(
+    'Plates of <script>x</script> {{{Tiruvalla}}} & <IA_FTS_MATCH>Huzur</IA_FTS_MATCH>'
+  );
+  assert.ok(!iaHtml.includes('<script>'));
+  assert.ok(iaHtml.includes('&lt;script&gt;'));
+  assert.ok(iaHtml.includes('<mark>Tiruvalla</mark>'));
+  assert.ok(iaHtml.includes('<mark>Huzur</mark>'));
+
+  const wsHtml = ContentSearch.formatWikiSearchSnippet(
+    '<b><span class="searchmatch">തിരുവല്ല</span></b> &amp; <i>test</i>'
+  );
+  assert.ok(!wsHtml.includes('<b>'));
+  assert.ok(wsHtml.includes('<mark>തിരുവല്ല</mark>'));
 });
 
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

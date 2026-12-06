@@ -6,6 +6,7 @@
   const Iiif = window.ArchiveIiif;
   const DocProviders = window.ArchiveDocuments;
   const OcrProviders = window.ArchiveOcr;
+  const ContentSearch = window.ArchiveContentSearch;
   const UrlDialog = window.ArchiveUrlDialog;
 
   let CATALOG = window.GPURA_CATALOG || {
@@ -165,6 +166,7 @@
   let ITEMS_BY_ID = new Map();
   let ITEMS_BY_SLUG = new Map();
   let SERIES_MAP_ALL = new Map();
+  let TOC_BY_ID = new Map();
   let phoneticHydratedCount = 0;
 
   function getCollectionMeta(cid) {
@@ -466,6 +468,9 @@
     expandedSeries: new Set(),
     expandedSeriesFull: new Set(),
     seriesYearFilter: new Map(),
+    tocHitsByItem: new Map(),
+    insideSearchPanelOpen: false,
+    insideSearchAborts: new Map(),
     untypedMatchesCount: 0,
     hasLiveProxy: false,
     hasPdfProxy: false,
@@ -521,6 +526,13 @@
   const elResultsDesc = document.getElementById('results-desc');
   const elBtnShowAllTop = document.getElementById('btn-show-all-top');
   const elBtnUntyped = document.getElementById('btn-untyped-toggle');
+  const elBtnSearchInside = document.getElementById('btn-search-inside-results');
+  const elResultsInsidePanel = document.getElementById('results-inside-search-panel');
+  const elResultsInsideForm = document.getElementById('results-inside-form');
+  const elResultsInsideInput = document.getElementById('results-inside-input');
+  const elResultsInsideStop = document.getElementById('results-inside-stop');
+  const elResultsInsideStatus = document.getElementById('results-inside-status');
+  const elResultsInsideResults = document.getElementById('results-inside-results');
   const elBtnGroupToggle = document.getElementById('btn-group-toggle');
   const elViewTable = document.getElementById('view-table');
   const elViewGrid = document.getElementById('view-grid');
@@ -2237,14 +2249,63 @@
         if (ctx.excAuthorKeys.has(akey)) return false;
       }
     }
-    for (let k = 0; k < ctx.normKeywords.length; k++) {
-      const kw = ctx.normKeywords[k];
-      const rawKw = ctx.rawKeywords[k];
-      const directHay = item.normTitle + ' ' + item.normAuthors + ' ' + String(item.id);
-      if (!directHay.includes(kw)) {
-        ensureItemPhonetics(item);
-        if (!P.matchesPhoneticQuery(rawKw, item.phoneticProfile)) {
-          return false;
+    if (ctx.normKeywords.length > 0) {
+      const metaMatched = new Array(ctx.normKeywords.length);
+      let allMetaMatched = true;
+      for (let k = 0; k < ctx.normKeywords.length; k++) {
+        const kw = ctx.normKeywords[k];
+        const rawKw = ctx.rawKeywords[k];
+        const directHay = item.normTitle + ' ' + item.normAuthors + ' ' + String(item.id);
+        let hit = directHay.includes(kw);
+        if (!hit) {
+          ensureItemPhonetics(item);
+          hit = P.matchesPhoneticQuery(rawKw, item.phoneticProfile);
+        }
+        metaMatched[k] = hit;
+        if (!hit) allMetaMatched = false;
+      }
+
+      if (!allMetaMatched) {
+        const tocList = TOC_BY_ID.get(item.id);
+        if (!tocList || !ContentSearch) return false;
+        const tocEval = ContentSearch.evaluateTocForKeywords(
+          tocList,
+          ctx.rawKeywords,
+          ctx.normKeywords,
+          metaMatched,
+          P
+        );
+        if (!tocEval.matched) return false;
+        if (ctx.tocHitsMap && tocEval.hits.length) {
+          ctx.tocHitsMap.set(item.id, tocEval.hits);
+        }
+      } else if (ctx.tocHitsMap && ContentSearch && TOC_BY_ID.has(item.id)) {
+        // When metadata already matched all keywords, only surface TOC pills for
+        // keywords beyond the parent series name itself (avoids noisy pills when
+        // searching just "travancore archaeological series", while keeping
+        // section pills for "travancore archaeological series thiruvalla").
+        const seriesNorm = P.normalizeSearchText(
+          (item.seriesInfo && item.seriesInfo.displayTitle) || ''
+        );
+        const extraRaw = [];
+        const extraNorm = [];
+        for (let k = 0; k < ctx.normKeywords.length; k++) {
+          if (!seriesNorm || !seriesNorm.includes(ctx.normKeywords[k])) {
+            extraRaw.push(ctx.rawKeywords[k]);
+            extraNorm.push(ctx.normKeywords[k]);
+          }
+        }
+        if (extraRaw.length > 0) {
+          const tocEval = ContentSearch.evaluateTocForKeywords(
+            TOC_BY_ID.get(item.id),
+            extraRaw,
+            extraNorm,
+            null,
+            P
+          );
+          if (tocEval.hits.length) {
+            ctx.tocHitsMap.set(item.id, tocEval.hits);
+          }
         }
       }
     }
@@ -2553,6 +2614,8 @@
   function executeFilter(persist = true, opts = {}) {
     const f = normalizeFilterState(state.filter);
     const ctx = compileFilterContext(f);
+    const tocHitsMap = new Map();
+    ctx.tocHitsMap = tocHitsMap;
 
     const matched = [];
     const nonYearMatched = [];
@@ -2586,11 +2649,22 @@
     const coalescedNonYear = P.coalesceEditionCopies(nonYearMatched);
 
     state.untypedMatchesCount = extraUntyped;
+    state.tocHitsByItem = tocHitsMap;
     state.rawMatchedItems = matched;
     state.nonYearMatchedItems = coalescedNonYear;
     state.matchedItems = f.limit ? coalescedMatched.slice(0, f.limit) : coalescedMatched;
     state.groupedRows = P.groupSimilarItems(state.matchedItems);
     applySortAndColumns();
+    // Auto-expand folded series when section/TOC matches were found inside a small
+    // result set so matching chapters/inscriptions appear immediately without extra clicks.
+    if (tocHitsMap.size > 0 && state.groupedRows.length <= 4) {
+      for (let i = 0; i < state.groupedRows.length; i++) {
+        const g = state.groupedRows[i];
+        if (g.items.length > 1 && g.items.some((x) => tocHitsMap.has(x.id))) {
+          state.expandedSeries.add(g.key);
+        }
+      }
+    }
     if (!opts.preserveLimit) {
       state.visibleLimit = PAGE_SIZE;
     }
@@ -2601,6 +2675,12 @@
     renderInsightsAndCharts();
     renderResults();
     if (persist) {
+      abortInsideSearch('results');
+      if (elResultsInsideResults) {
+        elResultsInsideResults.innerHTML = '';
+        elResultsInsideResults.classList.add('is-hidden');
+      }
+      if (elResultsInsideStatus) elResultsInsideStatus.textContent = '';
       saveSessionState();
       updateUrlState({ replace: Boolean(opts.replaceHistory) });
     }
@@ -4543,12 +4623,175 @@
     return `<a class="title-ext-link" href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="Open original on ${escapeHtml(link.label)}" aria-label="Open original on ${escapeHtml(link.label)}">↗</a>`;
   }
 
+  function renderTocHitsHtml(itemId, hlTerms, maxShow = 3, isCard = false) {
+    const hits = state.tocHitsByItem.get(String(itemId));
+    if (!hits || !hits.length) return '';
+    const shown = hits.slice(0, maxShow);
+    const itemsHtml = shown
+      .map((sec) => {
+        const pageLbl = sec.printedPage ? `p. ${sec.printedPage}` : `leaf ${sec.leaf}`;
+        return `<button type="button" class="toc-hit-btn" data-open-toc-item="${escapeHtml(itemId)}" data-open-toc-leaf="${sec.leaf}" title="Open directly to ${escapeHtml(pageLbl)} · ${escapeHtml(sec.title)}"><span class="toc-hit-arrow" aria-hidden="true">↳</span><span class="toc-hit-page">${escapeHtml(pageLbl)}</span><span class="toc-hit-title">${formatHighlightedScriptHtml(sec.title, hlTerms)}</span></button>`;
+      })
+      .join('');
+    const extraHtml =
+      hits.length > maxShow
+        ? `<span class="toc-hit-more">+${hits.length - maxShow} more matching ${hits.length - maxShow === 1 ? 'section' : 'sections'}</span>`
+        : '';
+    return `<div class="${isCard ? 'card-toc-hits' : 'toc-hit-list'}">${itemsHtml}${extraHtml}</div>`;
+  }
+
+  function isItemFullTextSearchable(it) {
+    if (!it) return false;
+    if (it.source === 'ia' || it.source === 'ws') return true;
+    if (it.source === 'gpura' && it.slug && ocrIndexReady && lookupOcrCorpusItem(it.slug)) {
+      return true;
+    }
+    return false;
+  }
+
+  function abortInsideSearch(slotKey) {
+    const prev = state.insideSearchAborts.get(slotKey);
+    if (prev) {
+      try {
+        prev.abort();
+      } catch (_) {}
+      state.insideSearchAborts.delete(slotKey);
+    }
+  }
+
+  function renderInsideBookMatchCardHtml(bookRes) {
+    const it = bookRes.item;
+    const yrStr = it.year ? `${it.year} · ` : '';
+    const hitBadge = `${bookRes.totalHits} ${bookRes.totalHits === 1 ? 'hit' : 'hits'} (${bookRes.pageCountHits} ${bookRes.pageCountHits === 1 ? 'page' : 'pages'})`;
+    const hitsHtml = bookRes.hits
+      .map(
+        (h) => `
+          <button type="button" class="inside-hit-btn" data-open-toc-item="${escapeHtml(it.id)}" data-open-toc-leaf="${h.leaf}" title="Open directly to page ${h.leaf}">
+            <span class="inside-hit-page">p. ${h.leaf}</span>
+            <span class="inside-hit-snippet">${h.snippetHtml || 'Open matching page'}</span>
+          </button>
+        `
+      )
+      .join('');
+    return `
+      <div class="inside-book-card">
+        <div class="inside-book-head">
+          <span class="inside-book-title">${escapeHtml(yrStr)}${formatScriptHtml(it.displayTitle)}</span>
+          <span class="inside-book-meta">${escapeHtml(hitBadge)}</span>
+        </div>
+        <div class="inside-hit-list">${hitsHtml}</div>
+      </div>
+    `;
+  }
+
+  async function runLiveInsideSearch({ items, query, resultsEl, statusEl, stopBtn, slotKey }) {
+    if (!ContentSearch || !resultsEl || !statusEl) return;
+    const clean = String(query || '').trim();
+    if (!clean) {
+      statusEl.textContent = 'Enter a place, name, or phrase to search inside full text.';
+      return;
+    }
+    abortInsideSearch(slotKey);
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    if (ctrl) state.insideSearchAborts.set(slotKey, ctrl);
+    if (stopBtn) stopBtn.classList.remove('is-hidden');
+
+    // Ensure Gpura OCR index is loaded if any gpura.org items are in scope
+    if (items.some((x) => x && x.source === 'gpura') && !ocrIndexReady) {
+      statusEl.textContent = 'Checking OCR catalog…';
+      await loadOcrCorpusIndex().catch(() => {});
+      if (ctrl && ctrl.signal.aborted) return;
+    }
+
+    const searchable = items.filter(isItemFullTextSearchable);
+    if (!searchable.length) {
+      if (stopBtn) stopBtn.classList.add('is-hidden');
+      resultsEl.classList.add('is-hidden');
+      statusEl.textContent = 'None of these records have searchable OCR text yet.';
+      return;
+    }
+
+    const variants = ContentSearch.expandQueryVariants(clean);
+    const variantNote = variants.length > 1 ? ` (also checking "${variants[1]}")` : '';
+    resultsEl.innerHTML = '';
+    resultsEl.classList.remove('is-hidden');
+    statusEl.textContent = `Searching inside ${searchable.length} ${searchable.length === 1 ? 'volume' : 'volumes'}${variantNote}…`;
+
+    let renderedBooks = 0;
+    try {
+      const summary = await ContentSearch.searchInsideItems(searchable, clean, {
+        signal: ctrl ? ctrl.signal : undefined,
+        concurrency: 5,
+        maxSnippetsPerBook: 4,
+        lookupGpuraOcr: lookupOcrCorpusItem,
+        loadGpuraBookFullText: (corpusItem) => loadOcrBookFullText(corpusItem),
+        searchGpuraOcrBook: (fullText, q) => P.searchOcrBook(fullText, q),
+        onBookMatch: (bookRes) => {
+          if (ctrl && ctrl.signal.aborted) return;
+          renderedBooks++;
+          resultsEl.insertAdjacentHTML('beforeend', renderInsideBookMatchCardHtml(bookRes));
+        },
+        onProgress: ({ done, total, matchedBooks, totalHits }) => {
+          if (ctrl && ctrl.signal.aborted) return;
+          statusEl.textContent = `Searched ${done} / ${total} · ${totalHits} ${totalHits === 1 ? 'hit' : 'hits'} in ${matchedBooks} ${matchedBooks === 1 ? 'volume' : 'volumes'}`;
+        },
+      });
+      if (ctrl && ctrl.signal.aborted) {
+        statusEl.textContent = `Stopped · ${renderedBooks} matching ${renderedBooks === 1 ? 'volume' : 'volumes'} shown`;
+      } else if (renderedBooks === 0) {
+        resultsEl.innerHTML = `<div class="inside-book-card"><span class="inside-hit-snippet">No full-text OCR hits found for “${escapeHtml(clean)}” across ${searchable.length} searchable ${searchable.length === 1 ? 'volume' : 'volumes'}. Try an alternate spelling or shorter root word.</span></div>`;
+        statusEl.textContent = `0 hits across ${searchable.length} ${searchable.length === 1 ? 'volume' : 'volumes'}`;
+      } else {
+        statusEl.textContent = `Found ${summary.totalHits} ${summary.totalHits === 1 ? 'hit' : 'hits'} across ${renderedBooks} of ${searchable.length} ${searchable.length === 1 ? 'volume' : 'volumes'}`;
+      }
+    } catch (err) {
+      if (!err || err.name !== 'AbortError') {
+        statusEl.textContent = 'Search interrupted (upstream archive rate limit or network error).';
+      }
+    } finally {
+      if (state.insideSearchAborts.get(slotKey) === ctrl) {
+        state.insideSearchAborts.delete(slotKey);
+      }
+      if (stopBtn) stopBtn.classList.add('is-hidden');
+    }
+  }
+
+  function renderSeriesInsideSearchRowHtml(group, colsLen) {
+    if (!ContentSearch || !group || group.items.length < 2) return '';
+    const searchableCount = group.items.filter(
+      (it) => it && (it.source === 'ia' || it.source === 'ws' || (it.source === 'gpura' && it.slug))
+    ).length;
+    if (searchableCount < 2) return '';
+    return `
+      <tr class="series-content-search-row" data-series-search-key="${escapeHtml(group.key)}">
+        <td colspan="${colsLen}">
+          <form class="inside-search-bar" data-inside-form="series" data-series-key="${escapeHtml(group.key)}">
+            <input
+              type="search"
+              class="inside-search-input"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="Search full text inside these ${group.items.length} volumes (e.g. Thiruvalla, Vatteluttu)…"
+              aria-label="Search full text inside ${escapeHtml(group.title)}"
+            />
+            <button type="submit" class="btn-primary-link inside-search-btn">Search text</button>
+            <button type="button" class="btn-secondary inside-search-stop is-hidden" data-inside-stop="series:${escapeHtml(group.key)}">Stop</button>
+            <span class="inside-search-status" aria-live="polite"></span>
+          </form>
+          <div class="inside-search-results is-hidden"></div>
+        </td>
+      </tr>
+    `;
+  }
+
   function renderStandaloneRowHtml(it, cols, colFlags, hlTerms) {
     const yrHtml =
       it.year !== null
         ? `${it.year}${it.yearInferred ? '<span class="inferred-tag" title="Year inferred from title">*</span>' : ''}`
         : '<span class="cell-empty">—</span>';
     const authorsHtml = renderClickableAuthorsHtml(it.authors, hlTerms);
+    const tocHitsHtml = renderTocHitsHtml(it.id, hlTerms, 3, false);
     const typeLabel = P.MEDIA_TYPE_LABELS[it.type] || it.type;
     const langLabel = P.LANGUAGE_LABELS[it.lang] || it.lang;
 
@@ -4562,7 +4805,7 @@
               !colFlags.hasAuthor && authorsHtml
                 ? `<div class="row-authors">${authorsHtml}</div>`
                 : ''
-            }</td>`;
+            }${tocHitsHtml}</td>`;
           case 'author':
             return authorsHtml
               ? `<td class="col-author">${authorsHtml}</td>`
@@ -4680,6 +4923,15 @@
     const typeLabel = formatGroupPrimaryType(group);
     const langLabel = formatGroupPrimaryLang(group);
     const leadItem = group.items.find((x) => x.thumbMedium) || group.items[0];
+    let groupTocMatchCount = 0;
+    for (let i = 0; i < group.items.length; i++) {
+      const h = state.tocHitsByItem.get(group.items[i].id);
+      if (h) groupTocMatchCount += h.length;
+    }
+    const seriesTocPillHtml =
+      groupTocMatchCount > 0
+        ? `<span class="series-toc-pill">${groupTocMatchCount} ${groupTocMatchCount === 1 ? 'section match' : 'section matches'}</span>`
+        : '';
 
     const parentCells = cols
       .map((col) => {
@@ -4693,7 +4945,7 @@
                   <span class="series-chevron" aria-hidden="true">▸</span>
                   <span class="series-title-text">
                     <span class="row-title"><span class="row-title-text" data-peek-id="${escapeHtml(leadItem.id)}">${formatHighlightedScriptHtml(group.title, hlTerms)}</span></span>
-                    ${!colFlags.hasCount ? `<span class="series-count-pill">${escapeHtml(countText)}</span>` : ''}
+                    ${!colFlags.hasCount ? `<span class="series-count-pill">${escapeHtml(countText)}</span>` : ''}${seriesTocPillHtml}
                   </span>
                 </button>
               </div>
@@ -4735,6 +4987,7 @@
 
     if (isExpanded) {
       html += renderSeriesRunStripHtml(group, cols.length);
+      html += renderSeriesInsideSearchRowHtml(group, cols.length);
       const activeYr = state.seriesYearFilter.get(group.key) ?? null;
       const filteredItems =
         activeYr !== null ? group.items.filter((x) => x.year === activeYr) : group.items;
@@ -4747,6 +5000,7 @@
         const subTitleRaw = it.seriesInfo.issueLabel || it.displayTitle;
         const subTitle = P.stripLeadingYearPrefix(subTitleRaw, it.year);
         const childAuthorsHtml = renderClickableAuthorsHtml(it.authors, hlTerms);
+        const childTocHtml = renderTocHitsHtml(it.id, hlTerms, 3, false);
         const typeLbl = P.MEDIA_TYPE_LABELS[it.type] || it.type;
         const langLbl = P.LANGUAGE_LABELS[it.lang] || it.lang;
 
@@ -4758,7 +5012,7 @@
               case 'title':
                 return `<td class="col-title">
                   <div class="series-child-title"><span class="row-title-text" data-peek-id="${escapeHtml(it.id)}">${formatHighlightedScriptHtml(subTitle, hlTerms)}</span>${renderTitleExtArrow(it)}</div>
-                  ${!colFlags.hasAuthor && childAuthorsHtml ? `<div class="row-authors">${childAuthorsHtml}</div>` : ''}
+                  ${!colFlags.hasAuthor && childAuthorsHtml ? `<div class="row-authors">${childAuthorsHtml}</div>` : ''}${childTocHtml}
                 </td>`;
               case 'author':
                 return childAuthorsHtml
@@ -4857,6 +5111,12 @@
           ]
             .filter(Boolean)
             .join(' · ');
+          const cardTocHtml = isSeries
+            ? (() => {
+                const hitItem = g.items.find((x) => state.tocHitsByItem.has(x.id));
+                return hitItem ? renderTocHitsHtml(hitItem.id, hlTerms, 2, true) : '';
+              })()
+            : renderTocHitsHtml(lead.id, hlTerms, 2, true);
           return `
             <article class="book-card${isSeries ? ' is-series-card' : ''}" data-item-id="${escapeHtml(lead.id)}" tabindex="0">
               <div class="cover-box">
@@ -4867,6 +5127,7 @@
               <div class="card-body">
                 <div class="card-title">${formatHighlightedScriptHtml(isSeries ? g.title : lead.displayTitle, hlTerms)}</div>
                 <div class="card-authors">${authorsStr ? formatHighlightedScriptHtml(authorsStr, hlTerms) : '—'}</div>
+                ${cardTocHtml}
                 <div class="card-foot">
                   <span>${escapeHtml(footMeta)}</span>
                   <a href="${escapeHtml(lead.itemUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Open ↗</a>
@@ -4891,6 +5152,7 @@
         ]
           .filter(Boolean)
           .join(' · ');
+        const cardTocHtml = renderTocHitsHtml(it.id, hlTerms, 2, true);
         return `
           <article class="book-card" data-item-id="${escapeHtml(it.id)}" tabindex="0">
             <div class="cover-box">
@@ -4900,6 +5162,7 @@
             <div class="card-body">
               <div class="card-title">${formatHighlightedScriptHtml(it.displayTitle, hlTerms)}</div>
               <div class="card-authors">${it.authors.length ? formatHighlightedScriptHtml(it.authors.join(' · '), hlTerms) : '—'}</div>
+              ${cardTocHtml}
               <div class="card-foot">
                 <span>${escapeHtml(footMeta)}</span>
                 <a href="${escapeHtml(it.itemUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Open ↗</a>
@@ -5086,6 +5349,7 @@
     while (
       next &&
       (next.classList.contains('series-run-row') ||
+        next.classList.contains('series-content-search-row') ||
         next.classList.contains('series-child-row') ||
         next.classList.contains('series-more-row'))
     ) {
@@ -5170,6 +5434,32 @@
       elBtnUntyped.classList.add('is-hidden');
     }
 
+    // Show "Search inside text" button when results are narrowed to 1..80 volumes
+    const canSearchInsideResults =
+      Boolean(ContentSearch) && totalItems >= 1 && totalItems <= 80;
+    if (elBtnSearchInside) {
+      elBtnSearchInside.classList.toggle('is-hidden', !canSearchInsideResults);
+      if (canSearchInsideResults) {
+        const lbl =
+          totalItems === 1
+            ? 'Search inside this volume'
+            : `Search inside ${totalItems} volumes`;
+        const lblEl = elBtnSearchInside.querySelector('#btn-search-inside-label') || elBtnSearchInside.querySelector('span');
+        if (lblEl) lblEl.textContent = lbl;
+      } else {
+        state.insideSearchPanelOpen = false;
+        abortInsideSearch('results');
+      }
+      elBtnSearchInside.classList.toggle('is-active', state.insideSearchPanelOpen);
+      elBtnSearchInside.setAttribute('aria-expanded', String(state.insideSearchPanelOpen));
+    }
+    if (elResultsInsidePanel) {
+      elResultsInsidePanel.classList.toggle(
+        'is-hidden',
+        !(canSearchInsideResults && state.insideSearchPanelOpen)
+      );
+    }
+
     const cols = state.activeColumns;
     const colFlags = getCurrentColFlags(cols);
     const displayList = getDisplayList();
@@ -5178,14 +5468,23 @@
 
     rebuildModalNavList();
 
+    const emptyQueryText = state.query.trim();
+    const emptyWsFallbackHtml =
+      emptyQueryText && ContentSearch
+        ? `<div class="empty-ws-search-wrap">
+             <button type="button" class="btn-secondary" id="btn-empty-ws-search">Search “${escapeHtml(emptyQueryText)}” inside Malayalam Wikisource texts</button>
+             <div id="empty-ws-status" class="inside-search-status" aria-live="polite"></div>
+             <div id="empty-ws-results" class="inside-search-results is-hidden" style="width:100%;max-width:760px;text-align:left"></div>
+           </div>`
+        : '';
+
     if (state.view === 'table') {
       elTableWrap.classList.remove('is-hidden');
       elGridWrap.classList.add('is-hidden');
       renderTableHeader(cols);
 
       if (slice.length === 0) {
-        elTbody.innerHTML =
-          `<tr><td colspan="${cols.length}" class="empty-state">No matching archive records. Try broadening the years or spelling.</td></tr>`;
+        elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">No matching archive titles or indexed sections. Try broadening the years, spelling, or search inside a series.${emptyWsFallbackHtml}</td></tr>`;
       } else {
         elTbody.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms);
       }
@@ -5194,8 +5493,7 @@
       elGridWrap.classList.remove('is-hidden');
 
       if (slice.length === 0) {
-        elGridWrap.innerHTML =
-          '<div class="empty-state" style="grid-column:1/-1">No matching archive records.</div>';
+        elGridWrap.innerHTML = `<div class="empty-state" style="grid-column:1/-1">No matching archive titles or indexed sections.${emptyWsFallbackHtml}</div>`;
       } else {
         elGridWrap.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms);
       }
@@ -12583,6 +12881,19 @@
       stepPage: (delta) => {
         if (!pdfUseNative) loadPage(activeIdx + delta, false, 'coalesce');
       },
+      jumpToPage: (pageNum) => {
+        if (destroyed) return false;
+        const maxPages = mode === 'iiif' ? iiifTotal : totalPages || 99999;
+        const targetIdx = Math.max(0, Math.min(Math.max(0, maxPages - 1), (Number(pageNum) || 1) - 1));
+        if (pdfUseNative && hasIiif) {
+          activeIdx = targetIdx;
+          activateMode('iiif', true);
+          return true;
+        }
+        if (pdfUseNative) return false;
+        loadPage(targetIdx, false, 'none');
+        return true;
+      },
       applyDeepLinkState: (dl) => {
         if (destroyed || !dl) return;
         suppressUrlSyncUntil = Date.now() + 500;
@@ -13442,6 +13753,39 @@
       .filter(Boolean)
       .join('');
 
+    const tocEntries = TOC_BY_ID.get(it.id) || [];
+    const matchedTocLeaves = new Set(
+      (state.tocHitsByItem.get(it.id) || []).map((e) => e.leaf)
+    );
+    const contentsBtnHtml =
+      tocEntries.length > 0
+        ? `<button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-contents" aria-expanded="false" aria-controls="modal-contents-panel" title="Browse indexed chapters and sections (${tocEntries.length})">
+              <span id="modal-contents-toggle-label">Contents (${tocEntries.length}) ▾</span>
+            </button>`
+        : '';
+    const renderContentsItemsHtml = (list) => {
+      if (!list.length) {
+        return '<div class="inside-hit-snippet" style="padding:4px 2px">No matching sections.</div>';
+      }
+      return list
+        .map((sec) => {
+          const pgLbl = sec.printedPage ? `p. ${sec.printedPage}` : `leaf ${sec.leaf}`;
+          const isMatch = matchedTocLeaves.has(sec.leaf);
+          return `<button type="button" class="modal-contents-item${isMatch ? ' is-match' : ''}" data-contents-leaf="${sec.leaf}" title="Jump to scan page ${sec.leaf} (${escapeHtml(pgLbl)})"><span class="modal-contents-page">${escapeHtml(pgLbl)}</span><span class="modal-contents-label">${formatScriptHtml(sec.title)}</span></button>`;
+        })
+        .join('');
+    };
+    const contentsPanelHtml =
+      tocEntries.length > 0
+        ? `<div class="modal-contents-panel is-hidden" id="modal-contents-panel">
+            <div class="modal-contents-head">
+              <span class="modal-contents-title">Table of Contents (${tocEntries.length} ${tocEntries.length === 1 ? 'section' : 'sections'})</span>
+              <input type="search" id="modal-contents-filter" class="modal-contents-filter" placeholder="Filter sections…" autocomplete="off" spellcheck="false" aria-label="Filter table of contents" />
+            </div>
+            <div class="modal-contents-list" id="modal-contents-list">${renderContentsItemsHtml(tocEntries)}</div>
+          </div>`
+        : '';
+
     const expectViewer = Boolean(!isGpura || it.pageCount > 0 || it.slug);
     const secondaryActionHtml =
       sourceAction.kind === 'suggest'
@@ -13481,6 +13825,7 @@
             </a>
           </div>
           <div class="modal-hero-buttons">
+            ${contentsBtnHtml}
             <button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-details" aria-expanded="false" aria-controls="modal-details-panel" title="Show record details and metadata">
               <span id="modal-details-toggle-label">Details ▾</span>
             </button>
@@ -13505,6 +13850,7 @@
         </div>
         <div id="modal-ext-links-slot"></div>
       </div>
+      ${contentsPanelHtml}
 
       <div id="modal-viewer-slot">${
         expectViewer
@@ -13576,6 +13922,71 @@
     }
     if (!expectViewer) {
       setDetailsPanelOpen(true);
+    }
+
+    let pendingContentsJumpLeaf = null;
+    const effectiveDeepLink = () =>
+      pendingContentsJumpLeaf
+        ? { ...(deepLink || {}), page: pendingContentsJumpLeaf, viewMode: 'iiif', silent: true }
+        : deepLink;
+
+    const contentsToggleBtn = document.getElementById('btn-modal-contents');
+    const contentsToggleLbl = document.getElementById('modal-contents-toggle-label');
+    const contentsPanelEl = document.getElementById('modal-contents-panel');
+    const contentsFilterEl = document.getElementById('modal-contents-filter');
+    const contentsListEl = document.getElementById('modal-contents-list');
+    const setContentsPanelOpen = (open) => {
+      if (!contentsPanelEl || !contentsToggleBtn) return;
+      contentsPanelEl.classList.toggle('is-hidden', !open);
+      contentsToggleBtn.classList.toggle('is-open', open);
+      contentsToggleBtn.setAttribute('aria-expanded', String(open));
+      if (contentsToggleLbl) {
+        contentsToggleLbl.textContent = open
+          ? `Contents (${tocEntries.length}) ▴`
+          : `Contents (${tocEntries.length}) ▾`;
+      }
+      if (open && contentsFilterEl) {
+        contentsFilterEl.focus({ preventScroll: true });
+      }
+    };
+    if (contentsToggleBtn) {
+      contentsToggleBtn.addEventListener('click', () => {
+        const isOpen = contentsPanelEl && !contentsPanelEl.classList.contains('is-hidden');
+        setContentsPanelOpen(!isOpen);
+      });
+    }
+    if (contentsFilterEl && contentsListEl) {
+      contentsFilterEl.addEventListener('input', () => {
+        const raw = contentsFilterEl.value.trim();
+        if (!raw) {
+          contentsListEl.innerHTML = renderContentsItemsHtml(tocEntries);
+          return;
+        }
+        const terms = raw.split(/\s+/).filter(Boolean);
+        const filtered = tocEntries.filter((sec) =>
+          terms.every((t) =>
+            ContentSearch
+              ? ContentSearch.tocEntryMatchesKeyword(sec, t, P.normalizeSearchText(t), P)
+              : sec.normTitle.includes(P.normalizeSearchText(t))
+          )
+        );
+        contentsListEl.innerHTML = renderContentsItemsHtml(filtered);
+      });
+    }
+    if (contentsListEl) {
+      contentsListEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-contents-leaf]');
+        if (!btn) return;
+        const leaf = parseInt(btn.dataset.contentsLeaf, 10);
+        if (!Number.isFinite(leaf) || leaf < 1) return;
+        if (activeViewerControls && activeViewerControls.jumpToPage) {
+          activeViewerControls.jumpToPage(leaf);
+          setContentsPanelOpen(false);
+        } else {
+          pendingContentsJumpLeaf = leaf;
+          showToast(`Jumping to scan page ${leaf} once viewer loads…`);
+        }
+      });
     }
 
     const citeBtn = document.getElementById('btn-copy-cite');
@@ -13744,7 +14155,7 @@
             itemTitle: it.displayTitle,
             itemSlug: '',
             ocrProvider,
-            deepLink,
+            deepLink: effectiveDeepLink(),
             savedView,
             fromPopstate: Boolean(opts && opts.fromPopstate),
           });
@@ -13867,7 +14278,7 @@
                 pdfFile,
                 itemTitle: it.displayTitle,
                 itemSlug: it.slug,
-                deepLink,
+                deepLink: effectiveDeepLink(),
                 savedView,
                 fromPopstate: Boolean(opts && opts.fromPopstate),
               });
@@ -14253,9 +14664,9 @@
         <div class="guide-tab-panel" id="guide-panel-search" role="tabpanel" data-guide-panel="search">
           <header class="guide-hero">
             <p class="guide-hero-kicker">Interactive Reference · ${ITEMS.length.toLocaleString()} Archive Records</p>
-            <h2 class="guide-hero-title">Granthappura Browser</h2>
+            <h2 class="guide-hero-title">Archive Annotator</h2>
             <p class="guide-hero-lead">
-              Search Kerala’s digital archive in plain English, Malayalam, or phonetic Manglish (with optional Mozhi 2 Malayalam typing), slice the catalog visually with interactive charts, inspect high-resolution scans side by side with OCR text, and share annotated page permalinks. Click any example below to run it live.
+              Search Kerala’s multi-archive catalog and indexed tables of contents in plain English, Malayalam, or phonetic Manglish (with optional Mozhi 2 typing), search full OCR text inside multi-volume series, inspect high-resolution scans side by side with OCR text, and share annotated page links. Click any example below to run it live.
             </p>
           </header>
 
@@ -14881,6 +15292,25 @@
     }
   }
 
+  async function loadTocIndexShard(prefetchedPromise) {
+    if (!ContentSearch) return false;
+    try {
+      const data = prefetchedPromise
+        ? await prefetchedPromise
+        : await fetch('data/toc_index.json', { cache: 'no-cache' }).then((r) =>
+            r.ok ? r.json() : null
+          );
+      if (!data || typeof data !== 'object') return false;
+      TOC_BY_ID = ContentSearch.hydrateTocIndex(data, P);
+      if (TOC_BY_ID.size > 0 && state.filter.keywords.length > 0) {
+        executeFilter(false, { preserveLimit: true });
+      }
+      return TOC_BY_ID.size > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Optional Same-Origin Live Proxy Detection
   // -------------------------------------------------------------------------
@@ -15343,8 +15773,171 @@
       elBtnShowAllTop.addEventListener('click', showAllResults);
     }
 
-    // Row, inline author, run-strip & series accordion click delegation
+    // Helper to jump from any TOC or live full-text hit straight to the scan leaf
+    const openTocOrInsideHit = (itemId, leafRaw) => {
+      const leaf = Math.max(1, parseInt(leafRaw, 10) || 1);
+      const dl = { page: leaf, viewMode: 'iiif', silent: true };
+      if (ITEMS_BY_ID.has(String(itemId))) {
+        openItemModal(String(itemId), dl);
+        return;
+      }
+      if (Sources) {
+        const parsed = Sources.parseExternalUrl(String(itemId || ''));
+        if (parsed) openExternalTarget(parsed, dl);
+      }
+    };
+
+    // One-click fallback in empty state: live search across all proofread ml.wikisource.org pages
+    const runEmptyWikisourceSearch = async (btn) => {
+      if (!ContentSearch || !btn) return;
+      const wrap = btn.closest('.empty-ws-search-wrap');
+      const statusEl = wrap ? wrap.querySelector('#empty-ws-status') : null;
+      const resultsEl = wrap ? wrap.querySelector('#empty-ws-results') : null;
+      const q = state.query.trim();
+      if (!q || !resultsEl) return;
+      btn.disabled = true;
+      if (statusEl) statusEl.textContent = `Searching Malayalam Wikisource pages for “${q}”…`;
+      resultsEl.innerHTML = '';
+      resultsEl.classList.remove('is-hidden');
+      try {
+        const hits = await ContentSearch.searchMlWikisourcePages(q, { limit: 40 });
+        if (!hits.length) {
+          if (statusEl) statusEl.textContent = `0 proofread Wikisource page hits for “${q}”.`;
+          resultsEl.classList.add('is-hidden');
+          btn.disabled = false;
+          return;
+        }
+        const byBook = new Map();
+        for (let i = 0; i < hits.length; i++) {
+          const h = hits[i];
+          if (!byBook.has(h.itemId)) byBook.set(h.itemId, []);
+          byBook.get(h.itemId).push(h);
+        }
+        const cardsHtml = [...byBook.entries()]
+          .map(([bookId, list]) => {
+            const catItem = ITEMS_BY_ID.get(bookId);
+            const title = catItem
+              ? catItem.displayTitle
+              : list[0].fileName.replace(/\.(?:pdf|djvu)$/i, '').replace(/_/g, ' ');
+            const yrStr = catItem && catItem.year ? `${catItem.year} · ` : '';
+            const btnsHtml = list
+              .slice(0, 5)
+              .map(
+                (h) => `
+                  <button type="button" class="inside-hit-btn" data-open-toc-item="${escapeHtml(bookId)}" data-open-toc-leaf="${h.leaf}" title="Open directly to page ${h.leaf}">
+                    <span class="inside-hit-page">p. ${h.leaf}</span>
+                    <span class="inside-hit-snippet">${h.snippetHtml || 'Open matching page'}</span>
+                  </button>
+                `
+              )
+              .join('');
+            return `
+              <div class="inside-book-card">
+                <div class="inside-book-head">
+                  <span class="inside-book-title">${escapeHtml(yrStr)}${formatScriptHtml(title)}</span>
+                  <span class="inside-book-meta">${list.length} ${list.length === 1 ? 'page' : 'pages'} · Wikisource</span>
+                </div>
+                <div class="inside-hit-list">${btnsHtml}</div>
+              </div>
+            `;
+          })
+          .join('');
+        resultsEl.innerHTML = cardsHtml;
+        if (statusEl) {
+          statusEl.textContent = `Found ${hits.length} page ${hits.length === 1 ? 'hit' : 'hits'} across ${byBook.size} Wikisource ${byBook.size === 1 ? 'volume' : 'volumes'}`;
+        }
+      } catch (_) {
+        if (statusEl) statusEl.textContent = 'Could not reach ml.wikisource.org right now.';
+      } finally {
+        btn.disabled = false;
+      }
+    };
+
+    // Toolbar "Search inside N volumes" toggle + panel form
+    if (elBtnSearchInside && elResultsInsidePanel) {
+      elBtnSearchInside.addEventListener('click', () => {
+        state.insideSearchPanelOpen = !state.insideSearchPanelOpen;
+        elBtnSearchInside.classList.toggle('is-active', state.insideSearchPanelOpen);
+        elBtnSearchInside.setAttribute('aria-expanded', String(state.insideSearchPanelOpen));
+        elResultsInsidePanel.classList.toggle('is-hidden', !state.insideSearchPanelOpen);
+        if (state.insideSearchPanelOpen && elResultsInsideInput) {
+          elResultsInsideInput.focus({ preventScroll: true });
+        } else {
+          abortInsideSearch('results');
+        }
+      });
+    }
+    if (elResultsInsideForm && elResultsInsideInput) {
+      elResultsInsideForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        runLiveInsideSearch({
+          items: state.matchedItems,
+          query: elResultsInsideInput.value,
+          resultsEl: elResultsInsideResults,
+          statusEl: elResultsInsideStatus,
+          stopBtn: elResultsInsideStop,
+          slotKey: 'results',
+        });
+      });
+    }
+    if (elResultsInsideStop) {
+      elResultsInsideStop.addEventListener('click', () => abortInsideSearch('results'));
+    }
+    if (elResultsInsideResults) {
+      elResultsInsideResults.addEventListener('click', (e) => {
+        const hitBtn = e.target.closest('[data-open-toc-item]');
+        if (!hitBtn) return;
+        e.stopPropagation();
+        openTocOrInsideHit(hitBtn.dataset.openTocItem, hitBtn.dataset.openTocLeaf);
+      });
+    }
+
+    // Row, TOC pill, series full-text search, inline author, run-strip & accordion click delegation
+    elTbody.addEventListener('submit', (e) => {
+      const form = e.target.closest('form[data-inside-form="series"]');
+      if (!form) return;
+      e.preventDefault();
+      const sk = form.dataset.seriesKey;
+      const group = state.groupedRows.find((g) => g.key === sk);
+      if (!group) return;
+      const row = form.closest('tr.series-content-search-row');
+      const inputEl = form.querySelector('.inside-search-input');
+      const statusEl = form.querySelector('.inside-search-status');
+      const stopBtn = form.querySelector('[data-inside-stop]');
+      const resultsEl = row ? row.querySelector('.inside-search-results') : null;
+      runLiveInsideSearch({
+        items: group.items,
+        query: inputEl ? inputEl.value : '',
+        resultsEl,
+        statusEl,
+        stopBtn,
+        slotKey: `series:${sk}`,
+      });
+    });
+
     elTbody.addEventListener('click', (e) => {
+      const tocHitBtn = e.target.closest('[data-open-toc-item]');
+      if (tocHitBtn) {
+        e.stopPropagation();
+        hideCoverPeek();
+        openTocOrInsideHit(tocHitBtn.dataset.openTocItem, tocHitBtn.dataset.openTocLeaf);
+        return;
+      }
+      const emptyWsBtn = e.target.closest('#btn-empty-ws-search');
+      if (emptyWsBtn) {
+        e.stopPropagation();
+        runEmptyWikisourceSearch(emptyWsBtn);
+        return;
+      }
+      const stopBtn = e.target.closest('[data-inside-stop]');
+      if (stopBtn) {
+        e.stopPropagation();
+        abortInsideSearch(stopBtn.dataset.insideStop);
+        return;
+      }
+      if (e.target.closest('tr.series-content-search-row')) {
+        return;
+      }
       const authorBtn = e.target.closest('[data-filter-author]');
       if (authorBtn) {
         e.stopPropagation();
@@ -15391,6 +15984,7 @@
         hideCoverPeek();
         const sk = seriesTr.dataset.seriesKey;
         if (state.expandedSeries.has(sk)) {
+          abortInsideSearch(`series:${sk}`);
           state.expandedSeries.delete(sk);
         } else {
           state.expandedSeries.add(sk);
@@ -15414,6 +16008,18 @@
     });
 
     elGridWrap.addEventListener('click', (e) => {
+      const tocHitBtn = e.target.closest('[data-open-toc-item]');
+      if (tocHitBtn) {
+        e.stopPropagation();
+        openTocOrInsideHit(tocHitBtn.dataset.openTocItem, tocHitBtn.dataset.openTocLeaf);
+        return;
+      }
+      const emptyWsBtn = e.target.closest('#btn-empty-ws-search');
+      if (emptyWsBtn) {
+        e.stopPropagation();
+        runEmptyWikisourceSearch(emptyWsBtn);
+        return;
+      }
       const card = e.target.closest('[data-item-id]');
       if (card) openItemModal(card.dataset.itemId);
     });
@@ -15678,9 +16284,12 @@
   // -------------------------------------------------------------------------
 
   async function init() {
-    // Start fetching external archive shard immediately in parallel with
+    // Start fetching external archive and TOC shards immediately in parallel with
     // synchronous Granthappura hydration so the merged 10,000+ catalog lands fast.
     const extShardPromise = fetch('data/external_catalog.json', { cache: 'no-cache' })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    const tocShardPromise = fetch('data/toc_index.json', { cache: 'no-cache' })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     loadCatalogPayload(CATALOG);
@@ -15763,9 +16372,13 @@
       commitBrowserUrl(lastCatalogQs, { push: false, kind: 'catalog', force: true });
     }
 
-    // Kick off capability check and async external catalog load BEFORE opening
+    // Kick off capability check and async external catalog + TOC load BEFORE opening
     // any deep-linked viewer so both gpura and external/ad-hoc v5 links open cleanly.
-    await Promise.all([detectCapabilities(), loadExternalCatalogShard(extShardPromise)]);
+    await Promise.all([
+      detectCapabilities(),
+      loadExternalCatalogShard(extShardPromise),
+      loadTocIndexShard(tocShardPromise),
+    ]);
     if (pendingDeepLink) {
       if (ITEMS_BY_ID.has(String(pendingDeepLink.itemId))) {
         openItemModal(String(pendingDeepLink.itemId), pendingDeepLink, { fromPopstate: true });

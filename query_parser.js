@@ -588,11 +588,13 @@
   const PAREN_EN_VOL_RE =
     /\s*\(\s*((?:\d+(?:st|nd|rd|th)\s+)?(?:vol(?:ume)?s?\.?|no\.?|nos\.?|issue|part\.?|pt\.?|book|bk\.?|num(?:ber)?|series|ser\.?|fasc(?:icle)?\.?|tome)(?:\s*[-–—:.#]?\s*(?:[\dIVXLCDM]+(?:\s*(?:[-–—/&,]|to)\s*[\dIVXLCDM]+)*|\d{4}))?)\s*\)/gi;
 
-  // Volume/part markers followed by a trailing author/editor attribution
-  // (e.g. "Travancore Archeological Series Vol. III-Part. I- K.V. Subrahmanya Aiyar"
-  //  or "Travancore Archaeological Series Vol. 5, Part 1 By A. S. Ramanatha Ayyar").
+  // Volume/part markers followed by a trailing author/editor attribution,
+  // volume subtitle (": ..."), or scan/copy parenthetical ("(DLI Copy 2)")
+  // (e.g. "Travancore Archeological Series Vol. III-Part. I- K.V. Subrahmanya Aiyar",
+  //  "Travancore Archaeological Series, Vol. II, Part III: Huzur Plates of Tiruvalla",
+  //  "Travancore Archaeological Series Vol. 5, Part 1 By A. S. Ramanatha Ayyar").
   const VOL_WITH_TRAILING_AUTHOR_RE =
-    /[\s,:(\-–—]+(?:vol(?:ume)?s?\.?|part\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*[\dIVXLCDM]+(?:[\s,\-–—./&]+(?:part\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*[\dIVXLCDM]+)*(?:\s*(?:[-–—]+\s*|\s+by\s+)[A-Za-z][A-Za-z.\s,'-]{2,60})$/i;
+    /[\s,:(\-–—]+(?:vol(?:ume)?s?\.?|parts?\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*[\dIVXLCDM]+(?:[\s,\-–—./&]+(?:(?:parts?\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*)?[\dIVXLCDM]+)*(?:\s*(?:[-–—]+\s*|\s+by\s+|\s*:\s*)[A-Za-z][A-Za-z0-9.\s,'&-]{2,80}|\s*\([^()]{2,48}\))*$/i;
 
   // Common archival spelling/typo variants normalized strictly inside the series
   // grouping key so DLI/legacy typos coalesce with standard titles cleanly.
@@ -608,7 +610,7 @@
       `(?:^|[\\s,:(\\-–—]+)(?:(?:${ML_ORD})\\s*)?(?:പുസ്തകം|ലക്കം|വാല്യം|ഭാഗം|ഖണ്ഡം|സംപുടം|അദ്ധ്യായം|പതിപ്പ്|പതിപ്പു്|ലക്കങ്ങൾ|വൎഷം|വർഷം|സ്റ്റാൻഡേർഡ്|ക്ലാസ്|ക്ലാസ്സ്|ഗ്രേഡ്|ബുക്ക്|നമ്പർ)(?:\\s*[-–—:.]?\\s*[\\d\\u0D66-\\u0D6Fa-zA-Z\\-–—/.,\\s]*)?\\s*\\)?$`,
       'i'
     ),
-    /(?:^|[\s,:(\-–—]+)(?:\d+(?:st|nd|rd|th)\s+)?(?:vol(?:ume)?s?\.?|no\.?|nos\.?|issue|part\.?|pt\.?|book|bk\.?|num(?:ber)?|edition|ed\.?|edn\.?|grade|standard|std\.?|class|fasc(?:icle)?\.?|tome)(?:\s*[-–—:.#]?\s*(?:[\dIVXLCDM]+(?:\s*[-–—/&,]\s*[\dIVXLCDM]+)*|\d{4})?)\s*\)?$/i,
+    /(?:^|[\s,:(\-–—]+)(?:\d+(?:st|nd|rd|th)\s+)?(?:vol(?:ume)?s?\.?|no\.?|nos\.?|issues?|parts?\.?|pt\.?|books?|bk\.?|num(?:ber)?|edition|ed\.?|edn\.?|grade|standard|std\.?|class|fasc(?:icle)?\.?|tome)(?:\s*[-–—:.#]?\s*(?:[\dIVXLCDM]+(?:\s*[-–—/&,]\s*[\dIVXLCDM]+)*|\d{4})?)\s*\)?$/i,
     /(?:^|[\s,:(\-–—]+)(?:\d+(?:st|nd|rd|th)\s+)?(?:series|ser\.?)\s*[-–—:.#]?\s*(?:[\dIVXLCDM]+(?:\s*[-–—/&,]\s*[\dIVXLCDM]+)*|\d{4})\s*\)?$/i,
     new RegExp(
       `(?:^|[\\s,:(\\-–—]+)(?:${ML_MONTHS}|${EN_MONTHS})(?:\\s+\\d{1,4})?(?:\\s*[-–—:,].*)?$`,

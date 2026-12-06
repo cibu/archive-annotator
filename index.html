@@ -250,6 +250,18 @@
 
           <button
             type="button"
+            id="btn-search-inside-results"
+            class="toolbar-toggle toolbar-inside-btn is-hidden"
+            aria-expanded="false"
+            aria-controls="results-inside-search-panel"
+            title="Search full OCR text inside the currently listed volumes"
+          >
+            <span class="toolbar-inside-ico" aria-hidden="true">⌕</span>
+            <span id="btn-search-inside-label">Search inside text</span>
+          </button>
+
+          <button
+            type="button"
             id="btn-group-toggle"
             class="toolbar-toggle is-active"
             aria-pressed="true"
@@ -272,6 +284,25 @@
 
       <!-- 5. Results Region -->
       <section id="results-region" class="results-region">
+        <div id="results-inside-search-panel" class="inside-search-panel is-hidden" aria-label="Search inside visible volumes">
+          <form id="results-inside-form" class="inside-search-bar">
+            <input
+              type="search"
+              id="results-inside-input"
+              class="inside-search-input"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="Search inside OCR text of these volumes (e.g. Thiruvalla, Vatteluttu, തിരുവല്ല)…"
+              aria-label="Search full text inside listed volumes"
+            />
+            <button type="submit" id="results-inside-submit" class="btn-primary-link inside-search-btn">Search text</button>
+            <button type="button" id="results-inside-stop" class="btn-secondary inside-search-stop is-hidden">Stop</button>
+            <span id="results-inside-status" class="inside-search-status" aria-live="polite"></span>
+          </form>
+          <div id="results-inside-results" class="inside-search-results is-hidden"></div>
+        </div>
+
         <div id="table-wrap" class="table-wrap">
           <table class="results-table" id="results-table">
             <thead id="results-thead">
@@ -404,6 +435,7 @@
   <script src="src/sources/iiif_parser.js"></script>
   <script src="src/sources/document_providers.js"></script>
   <script src="src/sources/ocr_providers.js"></script>
+  <script src="src/sources/content_search.js"></script>
   <script src="src/permalink_v5.js"></script>
   <script src="src/ui/open_url_dialog.js"></script>
   <script src="app.js"></script>

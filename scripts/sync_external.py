@@ -122,9 +122,22 @@ SEED_ITEMS = [
     {
         "source": "ia",
         "sourceId": "tmuw_travancore-archaeological-series-volume-ii-by-t-a-gopinatha-rao-archaeology",
-        "title": "Travancore Archaeological Series, Vol. II",
+        "title": "Travancore Archaeological Series, Vol. II, Parts I & II",
         "altTitle": "Travancore Archaeological Series Volume II (TAS)",
         "year": 1916,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["T. A. Gopinatha Rao"],
+        "pageCount": 169,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.gov.ignca.23290",
+        "title": "Travancore Archaeological Series, Vol. II, Part III: Huzur Plates of Tiruvalla",
+        "altTitle": "Travancore Archaeological Series Vol. II Part III · Thiruvalla Copper-Plate Inscriptions (TAS)",
+        "year": 1920,
         "type": "book",
         "lang": "en",
         "langs": ["en", "ta", "ml", "sa"],
@@ -133,9 +146,59 @@ SEED_ITEMS = [
     },
     {
         "source": "ia",
+        "sourceId": "in.ernet.dli.2015.495313",
+        "title": "Travancore Archaeological Series, Vol. III, Part I",
+        "altTitle": "Travancore Archaeological Series Vol. III Part I (TAS)",
+        "year": 1921,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["K. V. Subrahmanya Aiyar"],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.325385",
+        "title": "Travancore Archaeological Series, Vol. III, Part I (DLI Copy 2)",
+        "altTitle": "Travancore Archaeological Series Vol. III Part I (TAS)",
+        "year": 1921,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["K. V. Subrahmanya Aiyar"],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "travancorearchae014348mbp",
+        "title": "Travancore Archaeological Series, Vol. III, Part I (MBP Copy)",
+        "altTitle": "Travancore Archaeological Series Vol. III Part I (TAS)",
+        "year": 1921,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["K. V. Subrahmanya Aiyar"],
+        "pageCount": 301,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "fsgr_travancore-archaeological-series-vol-3-part-2-stone-copper-plate-inscriptio",
+        "title": "Travancore Archaeological Series, Vol. III, Part II",
+        "altTitle": "Travancore Archaeological Series Vol. III Part II (TAS)",
+        "year": 1923,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["K. V. Subrahmanya Aiyar"],
+        "pageCount": 138,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
         "sourceId": "in.ernet.dli.2015.367518",
-        "title": "Travancore Archaeological Series, Vol. IV",
-        "altTitle": "Travancore Archaeological Series Vol Iv (TAS)",
+        "title": "Travancore Archaeological Series, Vol. IV, Part I",
+        "altTitle": "Travancore Archaeological Series Vol IV (TAS)",
         "year": 1923,
         "type": "book",
         "lang": "en",
@@ -145,6 +208,44 @@ SEED_ITEMS = [
             {"source": "ia", "sourceId": "pli.kerala.rare.26971", "label": "State Central Library Kerala copy"},
             {"source": "ia", "sourceId": "dli.ernet.277184", "label": "DLI Vol. IV Part I"},
         ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "inzd_travancore-archaeological-series-stone-and-copper-plate-inscriptions-of-tra",
+        "title": "Travancore Archaeological Series, Vol. IV, Part I (16 Plates)",
+        "altTitle": "Travancore Archaeological Series Vol. IV Part I (TAS)",
+        "year": 1923,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["K. V. Subrahmanya Aiyar"],
+        "pageCount": 156,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.277187",
+        "title": "Travancore Archaeological Series, Vol. IV, Part I (DLI Copy)",
+        "altTitle": "Travancore Archaeological Series Vol. IV Part I (TAS)",
+        "year": 1923,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["K. V. Subrahmanya Aiyar"],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "lgpo_travancore-archaeological-series-stone-copper-plate-inscriptions-by-k-v-sub",
+        "title": "Travancore Archaeological Series, Vol. IV, Part II",
+        "altTitle": "Travancore Archaeological Series Vol. IV Part II (TAS)",
+        "year": 1924,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["K. V. Subrahmanya Aiyar", "A. S. Ramanatha Ayyar"],
+        "pageCount": 106,
         "pdBasis": "gov-pre1941",
     },
     {
@@ -161,6 +262,81 @@ SEED_ITEMS = [
     },
     {
         "source": "ia",
+        "sourceId": "in.ernet.dli.2015.277175",
+        "title": "Travancore Archaeological Series, Vol. V, Part I (DLI Copy)",
+        "altTitle": "Travancore Archaeological Series Vol. V Part I (TAS)",
+        "year": 1924,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["A. S. Ramanatha Ayyar"],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.367521",
+        "title": "Travancore Archaeological Series, Vol. V, Part I (DLI Copy 2)",
+        "altTitle": "Travancore Archaeological Series Vol. V Part I (TAS)",
+        "year": 1924,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["A. S. Ramanatha Ayyar"],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "travancorearchae014361mbp",
+        "title": "Travancore Archaeological Series, Vol. V, Part I (MBP Copy)",
+        "altTitle": "Travancore Archaeological Series Vol. V Part I (TAS)",
+        "year": 1924,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["A. S. Ramanatha Ayyar"],
+        "pageCount": 286,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "wpin_travancore-archaeological-series-vol-v-part-i-by-a-s-ramanatha-ayyar-englis",
+        "title": "Travancore Archaeological Series, Vol. V, Part I (Clean Scan)",
+        "altTitle": "Travancore Archaeological Series Vol. V Part I (TAS)",
+        "year": 1924,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["A. S. Ramanatha Ayyar"],
+        "pageCount": 115,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "qsej_travancore-archaeological-series-vol-v-part-ii-stone-and-copper-plate-inscr",
+        "title": "Travancore Archaeological Series, Vol. V, Part II",
+        "altTitle": "Travancore Archaeological Series Vol. V Part II (TAS)",
+        "year": 1925,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["A. S. Ramanatha Ayyar"],
+        "pageCount": 121,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.277171",
+        "title": "Travancore Archaeological Series, Vol. V, Part II (DLI Copy)",
+        "altTitle": "Travancore Archaeological Series Vol. V Part II (TAS)",
+        "year": 1925,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["A. S. Ramanatha Ayyar"],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
         "sourceId": "awbn_travancore-archaeological-series-volume-v-part-iii-by-a-s-ramanatha-ayyar-a",
         "title": "Travancore Archaeological Series, Vol. V, Part III",
         "altTitle": "Travancore Archaeological Series Volume V Part III (TAS)",
@@ -169,6 +345,7 @@ SEED_ITEMS = [
         "lang": "en",
         "langs": ["en", "ta", "ml", "sa"],
         "authors": ["A. S. Ramanatha Ayyar"],
+        "pageCount": 82,
         "pdBasis": "gov-pre1941",
     },
     {
@@ -193,18 +370,32 @@ SEED_ITEMS = [
         "lang": "en",
         "langs": ["en", "ta", "ml", "sa"],
         "authors": ["A. S. Ramanatha Ayyar"],
+        "pageCount": 136,
         "pdBasis": "gov-pre1941",
     },
     {
         "source": "ia",
         "sourceId": "in.ernet.dli.2015.277101",
-        "title": "Travancore Archaeological Series, Vol. VII, Part I",
-        "altTitle": "Travancore Archaeological Series 1929 (TAS)",
+        "title": "Travancore Archaeological Series, Vol. VI, Part II (1929 Reprint)",
+        "altTitle": "Travancore Archaeological Series Vol. VI Part II (TAS)",
         "year": 1929,
         "type": "book",
         "lang": "en",
         "langs": ["en", "ta", "ml", "sa"],
         "authors": ["A. S. Ramanatha Ayyar"],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "tdl.11325-travancore-archaeological-series-vol-vii-part-i-stone-and-copper-plate-",
+        "title": "Travancore Archaeological Series, Vol. VII, Part I",
+        "altTitle": "Travancore Archaeological Series Vol. VII Part I (TAS)",
+        "year": 1930,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["A. S. Ramanatha Ayyar"],
+        "pageCount": 88,
         "pdBasis": "gov-pre1941",
     },
     {
@@ -217,18 +408,45 @@ SEED_ITEMS = [
         "lang": "en",
         "langs": ["en", "ta", "ml", "sa"],
         "authors": ["A. S. Ramanatha Ayyar"],
+        "pageCount": 89,
         "pdBasis": "gov-pre1941",
     },
     {
         "source": "ia",
         "sourceId": "in.ernet.dli.2015.277074",
-        "title": "Travancore Archaeological Series, Vol. VIII",
-        "altTitle": "Travancore Archaeological Series 1931 (TAS)",
+        "title": "Travancore Archaeological Series, Vol. VII, Part II (DLI Copy)",
+        "altTitle": "Travancore Archaeological Series Vol. VII Part II (TAS)",
         "year": 1931,
         "type": "book",
         "lang": "en",
         "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["A. S. Ramanatha Ayyar"],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "tdl.11179-travancore-archaeological-series-vol-viii-text-of-inscriptions",
+        "title": "Travancore Archaeological Series, Vol. VIII: Text of Inscriptions",
+        "altTitle": "Travancore Archaeological Series Vol. VIII (TAS)",
+        "year": 1932,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
         "authors": ["R. Vasudeva Poduval"],
+        "pageCount": 49,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "tdl.11181-travancore-archaeological-series-vol-ix-text-of-inscriptions-of-travan",
+        "title": "Travancore Archaeological Series, Vol. IX: Inscriptions of Travancore Kings from Outside the State",
+        "altTitle": "Travancore Archaeological Series Vol. IX (TAS)",
+        "year": 1938,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["R. Vasudeva Poduval"],
+        "pageCount": 44,
         "pdBasis": "gov-pre1941",
     },
     {
@@ -919,9 +1137,7 @@ def harvest_wellcome(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]
 
 
 def main() -> None:
-  gpura_keys = load_gpura_dedup_keys()
-  print(f"Loaded {len(gpura_keys)} Granthappura dedup keys.")
-
+  apply_seeds_only = "--apply-seeds" in sys.argv
   all_items: list[dict] = []
   seen_ids: set[str] = set()
 
@@ -937,10 +1153,23 @@ def main() -> None:
     all_items.append(entry)
   print(f"  [seed] +{len(all_items)} curated flagship records")
 
-  # 2. Live harvesters
-  all_items.extend(harvest_internet_archive(seen_ids, gpura_keys))
-  all_items.extend(harvest_ml_wikisource(seen_ids, gpura_keys))
-  all_items.extend(harvest_wellcome(seen_ids, gpura_keys))
+  if apply_seeds_only and os.path.exists(OUTPUT_PATH):
+    with open(OUTPUT_PATH, encoding="utf-8") as f:
+      existing = json.load(f)
+    for it in existing.get("items", []):
+      key = f"{it['source']}:{it['sourceId']}"
+      if key in seen_ids:
+        continue
+      seen_ids.add(key)
+      all_items.append(it)
+    print(f"  [existing] kept {len(all_items) - len(SEED_ITEMS)} harvested records")
+  else:
+    gpura_keys = load_gpura_dedup_keys()
+    print(f"Loaded {len(gpura_keys)} Granthappura dedup keys.")
+    # 2. Live harvesters
+    all_items.extend(harvest_internet_archive(seen_ids, gpura_keys))
+    all_items.extend(harvest_ml_wikisource(seen_ids, gpura_keys))
+    all_items.extend(harvest_wellcome(seen_ids, gpura_keys))
 
   # 3. Enforce strict dual-PD CI gate & hard cap
   validated = [it for it in all_items if it.get("pdBasis") in {"gov-pre1941", "pre1901", "allowlist"}]
