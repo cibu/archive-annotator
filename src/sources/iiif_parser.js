@@ -165,6 +165,7 @@
     }
 
     const pages = [];
+    const canvasIdToLeaf = new Map();
     // Presentation API v3: `manifest.items`
     if (Array.isArray(manifest.items) && manifest.items.length > 0) {
       for (let i = 0; i < manifest.items.length; i++) {
@@ -177,6 +178,9 @@
         const width = Number((body && body.width) || (c && c.width)) || 0;
         const height = Number((body && body.height) || (c && c.height)) || 0;
         const ocrRef = extractCanvasOcrUrl(c);
+        const leaf = pages.length + 1;
+        const cid = String((c && (c.id || c['@id'])) || '').split('#')[0];
+        if (cid) canvasIdToLeaf.set(cid, leaf);
         pages.push({
           base: svc.base,
           staticUrl: svc.staticUrl,
@@ -202,6 +206,9 @@
         const width = Number((res && res.width) || (c && c.width)) || 0;
         const height = Number((res && res.height) || (c && c.height)) || 0;
         const ocrRef = extractCanvasOcrUrl(c);
+        const leaf = pages.length + 1;
+        const cid = String((c && (c.id || c['@id'])) || '').split('#')[0];
+        if (cid) canvasIdToLeaf.set(cid, leaf);
         pages.push({
           base: svc.base,
           staticUrl: svc.staticUrl,
@@ -216,10 +223,12 @@
     }
 
     const renderings = extractRenderings(manifest);
+    const toc = extractManifestToc(manifest, canvasIdToLeaf, pages);
     return {
       isCollection: false,
       manifests: [],
       pages,
+      toc,
       title,
       summary,
       attribution,
@@ -227,6 +236,77 @@
       renderings,
       thumbnail: extractThumbnailUrl(manifest) || (pages[0] ? buildPageImageUrl(pages[0], 320) : ''),
     };
+  }
+
+  /**
+   * Extracts generic Table of Contents entries from IIIF Presentation v2/v3
+   * `manifest.structures` Range trees (Wellcome, BSB, Tuebingen, Gallica,
+   * Bodleian, Cambridge, BL EAP, and any standard IIIF manifest).
+   */
+  function extractManifestToc(manifest, canvasIdToLeaf, pages) {
+    const structures = Array.isArray(manifest && manifest.structures) ? manifest.structures : [];
+    if (!structures.length || !canvasIdToLeaf || !canvasIdToLeaf.size) return [];
+
+    const out = [];
+    const seen = new Set();
+    const resolveCanvasLeaf = (ref) => {
+      if (!ref) return 0;
+      const rawId =
+        typeof ref === 'string'
+          ? ref
+          : String(ref.id || ref['@id'] || (ref.source && (ref.source.id || ref.source['@id'])) || '');
+      if (!rawId) return 0;
+      const cleanId = rawId.split('#')[0];
+      return canvasIdToLeaf.get(cleanId) || 0;
+    };
+
+    const findFirstLeaf = (node, depth = 0) => {
+      if (!node || depth > 8) return 0;
+      if (typeof node === 'string') return resolveCanvasLeaf(node);
+      if (String(node.type || node['@type'] || '').toLowerCase() === 'canvas') {
+        return resolveCanvasLeaf(node);
+      }
+      if (Array.isArray(node.canvases)) {
+        for (let i = 0; i < node.canvases.length; i++) {
+          const lf = resolveCanvasLeaf(node.canvases[i]);
+          if (lf > 0) return lf;
+        }
+      }
+      if (Array.isArray(node.items)) {
+        for (let i = 0; i < node.items.length; i++) {
+          const lf = findFirstLeaf(node.items[i], depth + 1);
+          if (lf > 0) return lf;
+        }
+      }
+      return 0;
+    };
+
+    const walk = (node, depth = 0) => {
+      if (!node || typeof node !== 'object' || depth > 6) return;
+      const nType = String(node.type || node['@type'] || '').toLowerCase();
+      if (nType && !nType.includes('range')) return;
+      const label = extractLocalizedText(node.label);
+      const leaf = findFirstLeaf(node, 0);
+      if (label && leaf > 0 && !/^(?:top|table of contents|contents|root)$/i.test(label.trim())) {
+        const key = `${leaf}|${label.toLowerCase()}`;
+        if (!seen.has(key)) {
+          seen.add(key);
+          const pgLabel = (pages && pages[leaf - 1] && pages[leaf - 1].label) || '';
+          const printedPage = /^\d{1,4}$/.test(pgLabel.trim()) ? pgLabel.trim() : '';
+          out.push({ title: label.trim(), leaf, printedPage });
+        }
+      }
+      if (Array.isArray(node.items)) {
+        for (let i = 0; i < node.items.length; i++) {
+          walk(node.items[i], depth + 1);
+        }
+      }
+    };
+
+    for (let i = 0; i < structures.length; i++) {
+      walk(structures[i], 0);
+    }
+    return out.length >= 2 ? out : [];
   }
 
   function extractManifestMetadata(manifest) {

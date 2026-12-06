@@ -366,4 +366,103 @@ check('formatIaInsideSnippet and formatWikiSearchSnippet escape HTML safely whil
   assert.ok(wsHtml.includes('<mark>തിരുവല്ല</mark>'));
 });
 
+// 8. IA codepoint-aligned hOCR slicing, DjVuXML bounding boxes, IIIF structures TOC,
+//    and diacritic-insensitive / cross-script OCR highlighting
+check('sliceIaPageTexts slices Unicode codepoint offsets accurately across multi-byte diacritics and Indic text', () => {
+  const p1 = 'Mūviḍattu-mēl-chēri தமிழ்க் கல்வெட்டு മലയാളം\n';
+  const p2 = 'INSCRIPTIONS OF STHĀṆU RAVI. 85 Tiruvallā';
+  const full = p1 + p2;
+  const bytes = new TextEncoder().encode(full);
+  assert.ok(bytes.length > full.length, 'Test string must have multi-byte UTF-8 expansion');
+  // IA emits Unicode codepoint offsets (not byte offsets!)
+  const idx = [
+    [0, p1.length, 0, 100],
+    [p1.length, full.length, 100, 200],
+  ];
+  const map = Ocr.sliceIaPageTexts(idx, bytes);
+  assert.equal(map.get(1), p1.trim());
+  assert.equal(map.get(2), p2.trim());
+});
+
+check('parseDjvuXml parses page dimensions, lines, and [x, y, w, h] scan bounding boxes', () => {
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<OBJECT width="2117" height="2678">
+  <HIDDENTEXT><PAGECOLUMN><REGION><PARAGRAPH>
+    <LINE>
+      <WORD coords="739,283,995,250">INSCRIPTIONS</WORD>
+      <WORD coords="1010,285,1120,252">OF</WORD>
+      <WORD coords="1135,284,1350,248">Tiruvallā</WORD>
+    </LINE>
+  </PARAGRAPH></REGION></PAGECOLUMN></HIDDENTEXT>
+</OBJECT>`;
+  const pg = Ocr.parseDjvuXml(xml, 'ia_p140');
+  assert.equal(pg.width, 2117);
+  assert.equal(pg.height, 2678);
+  assert.equal(pg.lines.length, 1);
+  assert.equal(pg.lines[0].text, 'INSCRIPTIONS OF Tiruvallā');
+  assert.deepEqual(pg.lines[0].bbox, [739, 248, 1350 - 739, 285 - 248]);
+});
+
+check('parseIiifManifest extracts generic TOC ranges from IIIF structures', () => {
+  const man = {
+    '@type': 'sc:Manifest',
+    label: 'The Travancore State Manual, Vol. I',
+    sequences: [
+      {
+        canvases: [
+          { '@id': 'https://example.org/c/1', label: 'Cover', images: [{ resource: { '@id': 'https://example.org/i/1/full/full/0/default.jpg' } }] },
+          { '@id': 'https://example.org/c/12', label: '1', images: [{ resource: { '@id': 'https://example.org/i/12/full/full/0/default.jpg' } }] },
+          { '@id': 'https://example.org/c/45', label: '34', images: [{ resource: { '@id': 'https://example.org/i/45/full/full/0/default.jpg' } }] },
+        ],
+      },
+    ],
+    structures: [
+      { '@type': 'sc:Range', label: 'Chapter I. Physical Features', canvases: ['https://example.org/c/12'] },
+      { '@type': 'sc:Range', label: 'Chapter II. Ancient History', canvases: ['https://example.org/c/45'] },
+    ],
+  };
+  const parsed = Iiif.parseIiifManifest(man);
+  assert.equal(parsed.toc.length, 2);
+  assert.equal(parsed.toc[0].title, 'Chapter I. Physical Features');
+  assert.equal(parsed.toc[0].leaf, 2);
+  assert.equal(parsed.toc[0].printedPage, '1');
+  assert.equal(parsed.toc[1].leaf, 3);
+  assert.equal(parsed.toc[1].printedPage, '34');
+});
+
+check('findOcrLineMatchRanges highlights diacritics, de-aspirated transliterations, and cross-script matches generically', () => {
+  const lines = [
+    { id: 'l1', text: 'Belonging to the Mūviḍattu-mēl-chēri Illam at Tiruvallā in Travancore.' },
+    { id: 'l2', text: 'Recorded in the seventeenth year of Sthāṇu Ravi.' },
+    { id: 'l3', text: 'പഴയ കേരളോല്പത്തി ഗ്രന്ഥം പതിനെട്ടാം നൂറ്റാണ്ടിൽ.' },
+  ];
+  // Diacritic folding: Tiruvalla -> Tiruvallā
+  const r1 = P.findOcrLineMatchRanges(lines, 'Tiruvalla');
+  assert.equal(r1.hitCount, 1);
+  assert.equal(r1.firstLineId, 'l1');
+  const [s1, e1] = r1.byLineId.get('l1')[0];
+  assert.equal(lines[0].text.slice(s1, e1), 'Tiruvallā');
+
+  // Generic de-aspiration: Thiruvalla -> Tiruvallā (and Sthanu -> Sthāṇu)
+  const r2 = P.findOcrLineMatchRanges(lines, 'Thiruvalla');
+  assert.equal(r2.hitCount, 1);
+  const [s2, e2] = r2.byLineId.get('l1')[0];
+  assert.equal(lines[0].text.slice(s2, e2), 'Tiruvallā');
+
+  const r3 = P.findOcrLineMatchRanges(lines, 'Sthanu');
+  assert.equal(r3.hitCount, 1);
+  assert.equal(r3.firstLineId, 'l2');
+
+  // Cross-script phonetic highlight: Malayalam തിരുവല്ല -> English Tiruvallā
+  const r4 = P.findOcrLineMatchRanges(lines, 'തിരുവല്ല');
+  assert.equal(r4.hitCount, 1);
+  const [s4, e4] = r4.byLineId.get('l1')[0];
+  assert.equal(lines[0].text.slice(s4, e4), 'Tiruvallā');
+
+  // Cross-script phonetic highlight: English Keralolpathi -> Malayalam കേരളോല്പത്തി
+  const r5 = P.findOcrLineMatchRanges(lines, 'Keralolpathi');
+  assert.equal(r5.hitCount, 1);
+  assert.equal(r5.firstLineId, 'l3');
+});
+
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

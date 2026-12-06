@@ -25,6 +25,20 @@
   const pageCache = new Map();
   const PAGE_CACHE_MAX = 120;
 
+  function makeSearchableOcrPage(canvas, rawLines) {
+    const cleanLines = (Array.isArray(rawLines) ? rawLines : [])
+      .map((s) => String(s || '').replace(/\s+/g, ' ').trim())
+      .filter(Boolean);
+    const text = cleanLines.join(' ');
+    return {
+      pageId: `p${String(canvas).padStart(3, '0')}`,
+      canvas: Number(canvas),
+      text,
+      lower: text.toLowerCase(),
+      lines: cleanLines.map((t) => ({ text: t, breakNo: false })),
+    };
+  }
+
   function cachePage(key, promise) {
     pageCache.set(key, promise);
     if (pageCache.size > PAGE_CACHE_MAX) {
@@ -209,14 +223,57 @@
   }
 
   /**
-   * Slices UTF-8 `searchtext` bytes using Internet Archive's `[textStart, textEnd, ...]`
-   * page index entries (byte offsets, NOT UTF-16 code units!) so multi-byte
-   * Malayalam/Tamil/Sanskrit/diacritic text never splits mid-codepoint.
+   * Slices Internet Archive `*_hocr_searchtext.txt.gz` using `*_hocr_pageindex.json.gz`
+   * `[textStart, textEnd, ...]` entries.
+   *
+   * IA's Python hOCR builder emits Unicode codepoint offsets (not UTF-8 byte offsets),
+   * so slicing raw bytes drifts progressively after any multi-byte diacritic or Indic
+   * script characters. We auto-detect whether `maxEnd` matches decoded string length,
+   * Unicode codepoint count (when non-BMP surrogate pairs exist), or raw UTF-8 bytes
+   * so every IA archive aligns to the exact page with zero drift.
    */
   function sliceIaPageTexts(pageIndexArr, searchTextBytes) {
     const decoder = new TextDecoder('utf-8');
     const out = new Map();
     const arr = Array.isArray(pageIndexArr) ? pageIndexArr : [];
+    if (!arr.length || !searchTextBytes || !searchTextBytes.length) return out;
+
+    const fullText = decoder.decode(searchTextBytes);
+    let maxEnd = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const entry = arr[i];
+      if (Array.isArray(entry) && entry.length >= 2) {
+        const end = Number(entry[1]) || 0;
+        if (end > maxEnd) maxEnd = end;
+      }
+    }
+
+    const byteDist = Math.abs(maxEnd - searchTextBytes.length);
+    const utf16Dist = Math.abs(maxEnd - fullText.length);
+
+    // Prefer decoded Unicode offsets whenever they fit as well as or better than byte length.
+    if (utf16Dist <= byteDist) {
+      // Check for astral (non-BMP) surrogate pairs only if needed
+      let codePoints = null;
+      if (/[\uD800-\uDBFF]/.test(fullText)) {
+        const cps = Array.from(fullText);
+        if (Math.abs(maxEnd - cps.length) < utf16Dist) {
+          codePoints = cps;
+        }
+      }
+      for (let i = 0; i < arr.length; i++) {
+        const entry = arr[i];
+        if (!Array.isArray(entry) || entry.length < 2) continue;
+        const start = Math.max(0, Number(entry[0]) || 0);
+        const end = Math.min(codePoints ? codePoints.length : fullText.length, Number(entry[1]) || 0);
+        if (end <= start) continue;
+        const text = (codePoints ? codePoints.slice(start, end).join('') : fullText.slice(start, end)).trim();
+        if (text) out.set(i + 1, text);
+      }
+      return out;
+    }
+
+    // Legacy byte-indexed fallback
     for (let i = 0; i < arr.length; i++) {
       const entry = arr[i];
       if (!Array.isArray(entry) || entry.length < 2) continue;
@@ -227,6 +284,169 @@
       if (text) out.set(i + 1, text);
     }
     return out;
+  }
+
+  /**
+   * Parses a single-page Internet Archive DjVu XML document (from
+   * `BookReaderGetTextWrapper.php?...&mode=djvu_xml&page=<0-based>`) into
+   * normalized `{ width, height, regions, lines }` with exact `[x, y, w, h]`
+   * scan bounding boxes computed from `<WORD coords="x0,y1,x1,y0[,baseline]">`.
+   */
+  function parseDjvuXml(xmlText, pageTag) {
+    const raw = String(xmlText || '');
+    if (!raw.trim()) {
+      return { width: 0, height: 0, regions: [], lines: [], sourceCounts: {}, uncertainCount: 0, unplaced: 0 };
+    }
+
+    let pageW = 0;
+    let pageH = 0;
+    const regions = [];
+    const lines = [];
+    let lineSeq = 0;
+
+    const parseCoords = (attr) => {
+      const parts = String(attr || '')
+        .split(',')
+        .map((n) => Number(n));
+      if (parts.length < 4 || parts.some((n) => !Number.isFinite(n))) return null;
+      const x0 = Math.min(parts[0], parts[2]);
+      const x1 = Math.max(parts[0], parts[2]);
+      const y0 = Math.min(parts[1], parts[3]);
+      const y1 = Math.max(parts[1], parts[3]);
+      if (x1 <= x0 || y1 <= y0) return null;
+      return [x0, y0, x1, y1];
+    };
+
+    const decodeEntities = (s) =>
+      String(s || '')
+        .replace(/&lt;/g, '<')
+        .replace(/&gt;/g, '>')
+        .replace(/&quot;/g, '"')
+        .replace(/&apos;/g, "'")
+        .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
+        .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16)))
+        .replace(/&amp;/g, '&');
+
+    if (typeof DOMParser !== 'undefined') {
+      let doc = new DOMParser().parseFromString(raw, 'text/xml');
+      if (doc.querySelector('parsererror')) {
+        doc = new DOMParser().parseFromString(raw, 'text/html');
+      }
+      const objEl = doc.querySelector('OBJECT, object');
+      if (objEl) {
+        pageW = Number(objEl.getAttribute('width')) || 0;
+        pageH = Number(objEl.getAttribute('height')) || 0;
+      }
+      const paraEls = doc.querySelectorAll('PARAGRAPH, paragraph');
+      const containers = paraEls.length ? Array.from(paraEls) : [doc];
+      for (let c = 0; c < containers.length; c++) {
+        const lineEls = containers[c].querySelectorAll('LINE, line');
+        const regLines = [];
+        for (let i = 0; i < lineEls.length; i++) {
+          const wordEls = lineEls[i].querySelectorAll('WORD, word');
+          const tokens = [];
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          for (let w = 0; w < wordEls.length; w++) {
+            const t = String(wordEls[w].textContent || '').replace(/\s+/g, ' ').trim();
+            if (!t) continue;
+            tokens.push(t);
+            const b = parseCoords(wordEls[w].getAttribute('coords'));
+            if (b) {
+              if (b[0] < minX) minX = b[0];
+              if (b[1] < minY) minY = b[1];
+              if (b[2] > maxX) maxX = b[2];
+              if (b[3] > maxY) maxY = b[3];
+            }
+          }
+          const text = tokens.join(' ').trim();
+          if (!text) continue;
+          lineSeq++;
+          const bbox =
+            Number.isFinite(minX) && maxX > minX && maxY > minY
+              ? [minX, minY, maxX - minX, maxY - minY]
+              : null;
+          const ln = {
+            id: `${pageTag}_l${lineSeq}`,
+            text,
+            bbox,
+            src: 'ia-ocr',
+            uncertain: false,
+          };
+          regLines.push(ln);
+          lines.push(ln);
+        }
+        if (regLines.length) {
+          regions.push({ type: 'paragraph', handwritten: false, lines: regLines });
+        }
+      }
+    } else {
+      // Lightweight fallback for Node unit tests
+      const objM = raw.match(/<OBJECT\b[^>]*>/i);
+      if (objM) {
+        const wm = objM[0].match(/\bwidth=["'](\d+)["']/i);
+        const hm = objM[0].match(/\bheight=["'](\d+)["']/i);
+        if (wm) pageW = Number(wm[1]) || 0;
+        if (hm) pageH = Number(hm[1]) || 0;
+      }
+      const paraBlocks = raw.match(/<PARAGRAPH\b[^>]*>[\s\S]*?<\/PARAGRAPH>/gi) || [raw];
+      for (let p = 0; p < paraBlocks.length; p++) {
+        const lineBlocks = paraBlocks[p].match(/<LINE\b[^>]*>[\s\S]*?<\/LINE>/gi) || [];
+        const regLines = [];
+        for (let i = 0; i < lineBlocks.length; i++) {
+          const wordRe = /<WORD\b[^>]*\bcoords=["']([^"']+)["'][^>]*>([\s\S]*?)<\/WORD>/gi;
+          const tokens = [];
+          let minX = Infinity;
+          let minY = Infinity;
+          let maxX = -Infinity;
+          let maxY = -Infinity;
+          let wm;
+          while ((wm = wordRe.exec(lineBlocks[i])) !== null) {
+            const t = decodeEntities(wm[2]).replace(/\s+/g, ' ').trim();
+            if (!t) continue;
+            tokens.push(t);
+            const b = parseCoords(wm[1]);
+            if (b) {
+              if (b[0] < minX) minX = b[0];
+              if (b[1] < minY) minY = b[1];
+              if (b[2] > maxX) maxX = b[2];
+              if (b[3] > maxY) maxY = b[3];
+            }
+          }
+          const text = tokens.join(' ').trim();
+          if (!text) continue;
+          lineSeq++;
+          const bbox =
+            Number.isFinite(minX) && maxX > minX && maxY > minY
+              ? [minX, minY, maxX - minX, maxY - minY]
+              : null;
+          const ln = {
+            id: `${pageTag}_l${lineSeq}`,
+            text,
+            bbox,
+            src: 'ia-ocr',
+            uncertain: false,
+          };
+          regLines.push(ln);
+          lines.push(ln);
+        }
+        if (regLines.length) {
+          regions.push({ type: 'paragraph', handwritten: false, lines: regLines });
+        }
+      }
+    }
+
+    return {
+      width: pageW,
+      height: pageH,
+      regions,
+      lines,
+      sourceCounts: lines.length ? { 'ia-ocr': lines.length } : {},
+      uncertainCount: 0,
+      unplaced: 0,
+    };
   }
 
   /**
@@ -272,15 +492,24 @@
   function createExternalOcrProvider(ocrMeta) {
     if (!ocrMeta || !ocrMeta.kind) return null;
 
-    // 1. Internet Archive OCR (`hocr_pageindex.json.gz` + `hocr_searchtext.txt.gz`, fallback `djvu.txt`)
+    // 1. Internet Archive OCR:
+    //    - Primary per-page renderer: BookReaderGetTextWrapper DjVuXML (`ACAO: *`),
+    //      which delivers exact page alignment AND scan-pixel line bounding boxes
+    //      for both modern HOCR and legacy DLI/ABBYY books!
+    //    - Fallback per-page & instant local whole-book Find: codepoint-sliced
+    //      `*_hocr_pageindex.json.gz` + `*_hocr_searchtext.txt.gz`.
+    //    - Whole-book Find fallback for DjVu/ABBYY books without hOCR index:
+    //      live IA `inside.php` (`ACAO: *`).
     if (ocrMeta.kind === 'ia') {
       const cacheKey = `ia:${ocrMeta.id}`;
+      const hasHocrIndex = Boolean(ocrMeta.pageIndexUrl && ocrMeta.searchTextUrl);
+      const hasDjvuXml = Boolean(ocrMeta.server && ocrMeta.dir && ocrMeta.djvuXmlName);
       let pageTextMapPromise = null;
 
       const ensureIaTexts = () => {
         if (pageTextMapPromise) return pageTextMapPromise;
         pageTextMapPromise = (async () => {
-          if (ocrMeta.pageIndexUrl && ocrMeta.searchTextUrl) {
+          if (hasHocrIndex) {
             const [idxResp, txtResp] = await Promise.all([
               fetch(ocrMeta.pageIndexUrl),
               fetch(ocrMeta.searchTextUrl),
@@ -300,18 +529,40 @@
             const full = await resp.text();
             const chunks = full.split('\f');
             const out = new Map();
-            for (let i = 0; i < chunks.length; i++) {
-              const t = chunks[i].trim();
-              if (t) out.set(i + 1, t);
+            // Only treat _djvu.txt as page-indexed when it actually contains form-feed breaks
+            // (or the book is a 1-page document); otherwise never dump all pages onto page 1.
+            if (chunks.length > 1 || (ocrMeta.totalPages && ocrMeta.totalPages <= 1)) {
+              for (let i = 0; i < chunks.length; i++) {
+                const t = chunks[i].trim();
+                if (t) out.set(i + 1, t);
+              }
             }
             return out;
           }
-          throw new Error('No CORS-accessible OCR files available for this Internet Archive item.');
+          return new Map();
         })();
         pageTextMapPromise.catch(() => {
           pageTextMapPromise = null;
         });
         return pageTextMapPromise;
+      };
+
+      const fetchDjvuXmlPage = (canvas) => {
+        const pKey = `${cacheKey}/djvu/${canvas}`;
+        if (pageCache.has(pKey)) return pageCache.get(pKey);
+        const xmlPath = `${ocrMeta.dir}/${ocrMeta.djvuXmlName}`;
+        const url =
+          `https://${ocrMeta.server}/BookReader/BookReaderGetTextWrapper.php` +
+          `?path=${encodeURIComponent(xmlPath)}&mode=djvu_xml&page=${Math.max(0, canvas - 1)}`;
+        const p = fetch(url)
+          .then((r) => {
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            return r.text();
+          })
+          .then((xml) => parseDjvuXml(xml, `ia_p${canvas}`));
+        p.catch(() => pageCache.delete(pKey));
+        cachePage(pKey, p);
+        return p;
       };
 
       return {
@@ -321,15 +572,26 @@
         defaultExpanded: false,
         async loadBook() {
           if (bookCache.has(cacheKey)) return bookCache.get(cacheKey);
-          const p = ensureIaTexts().then((textMap) => {
+          const p = (async () => {
             const pagesByCanvas = new Map();
             const textCanvases = [];
-            textMap.forEach((txt, canvas) => {
-              const lineCount = txt.split('\n').filter((s) => s.trim()).length;
-              pagesByCanvas.set(canvas, { id: `p${canvas}`, lines: lineCount });
-              if (lineCount > 0) textCanvases.push(canvas);
-            });
-            textCanvases.sort((a, b) => a - b);
+            if (hasHocrIndex) {
+              try {
+                const textMap = await ensureIaTexts();
+                textMap.forEach((txt, canvas) => {
+                  const lineCount = txt.split('\n').filter((s) => s.trim()).length;
+                  pagesByCanvas.set(canvas, { id: `p${canvas}`, lines: lineCount });
+                  if (lineCount > 0) textCanvases.push(canvas);
+                });
+                textCanvases.sort((a, b) => a - b);
+              } catch (_) {}
+            }
+            if (!textCanvases.length && hasDjvuXml && ocrMeta.totalPages > 0) {
+              for (let c = 1; c <= ocrMeta.totalPages; c++) {
+                pagesByCanvas.set(c, { id: `p${c}`, lines: 1 });
+                textCanvases.push(c);
+              }
+            }
             return {
               pagesByCanvas,
               textCanvases,
@@ -337,28 +599,81 @@
               sourceLabel: 'Internet Archive (auto-OCR)',
               trustTier: 'auto',
             };
-          });
+          })();
           p.catch(() => bookCache.delete(cacheKey));
           bookCache.set(cacheKey, p);
           return p;
         },
         async loadPage(canvas) {
-          const textMap = await ensureIaTexts();
-          return plainTextToOcrPage(textMap.get(canvas) || '', `ia_p${canvas}`, 'ia-ocr', false);
+          if (hasDjvuXml) {
+            try {
+              const parsed = await fetchDjvuXmlPage(canvas);
+              if (parsed && parsed.lines.length > 0) return parsed;
+            } catch (_) {}
+          }
+          if (hasHocrIndex || ocrMeta.djvuTxtUrl) {
+            const textMap = await ensureIaTexts();
+            return plainTextToOcrPage(textMap.get(canvas) || '', `ia_p${canvas}`, 'ia-ocr', false);
+          }
+          return plainTextToOcrPage('', `ia_p${canvas}`, 'ia-ocr', false);
         },
         async loadFullText() {
+          if (!hasHocrIndex) return [];
           const textMap = await ensureIaTexts();
           const out = [];
           textMap.forEach((txt, canvas) => {
-            const lines = txt
-              .split('\n')
-              .map((s) => s.replace(/\s+/g, ' ').trim())
-              .filter(Boolean);
-            if (lines.length) out.push({ canvas, lines });
+            const lines = txt.split('\n');
+            const rec = makeSearchableOcrPage(canvas, lines);
+            if (rec.text) out.push(rec);
           });
           out.sort((a, b) => a.canvas - b.canvas);
           return out;
         },
+        // Live whole-book search fallback via IA `inside.php` when hOCR bulk text is absent
+        searchBook:
+          !hasHocrIndex && ocrMeta.server && ocrMeta.dir && ocrMeta.insideDocStem
+            ? async (rawQuery) => {
+                const CS = typeof ArchiveContentSearch !== 'undefined' ? ArchiveContentSearch : null;
+                const variants = CS ? CS.expandQueryVariants(rawQuery) : [String(rawQuery || '').trim()];
+                const pageMap = new Map();
+                for (let v = 0; v < variants.length; v++) {
+                  const q = variants[v];
+                  if (!q) continue;
+                  const u =
+                    `https://${ocrMeta.server}/fulltext/inside.php` +
+                    `?item_id=${encodeURIComponent(ocrMeta.id)}` +
+                    `&doc=${encodeURIComponent(ocrMeta.insideDocStem)}` +
+                    `&path=${encodeURIComponent(ocrMeta.dir)}` +
+                    `&q=${encodeURIComponent(q)}`;
+                  const resp = await fetch(u);
+                  if (!resp.ok) continue;
+                  const data = await resp.json();
+                  const rawMatches = Array.isArray(data && data.matches) ? data.matches : [];
+                  for (let i = 0; i < rawMatches.length; i++) {
+                    const m = rawMatches[i];
+                    const par = Array.isArray(m.par) && m.par[0] ? m.par[0] : null;
+                    const rawPage = par && par.page !== undefined ? Number(par.page) : NaN;
+                    if (!Number.isFinite(rawPage) || rawPage < 0) continue;
+                    const canvas = Math.round(rawPage) + 1;
+                    const prev = pageMap.get(canvas);
+                    const snip = String(m.text || '')
+                      .replace(/<\/?IA_FTS_MATCH>|\{\{\{?|\}\}\}?/gi, '')
+                      .replace(/\s+/g, ' ')
+                      .trim()
+                      .slice(0, 90);
+                    if (prev) {
+                      prev.hits += 1;
+                    } else {
+                      pageMap.set(canvas, { canvas, pageId: `p${canvas}`, hits: 1, snippet: snip });
+                    }
+                  }
+                  if (pageMap.size > 0) break;
+                }
+                const matches = [...pageMap.values()].sort((a, b) => a.canvas - b.canvas);
+                const totalHits = matches.reduce((sum, m) => sum + m.hits, 0);
+                return { query: rawQuery, matches, totalHits, pageMap };
+              }
+            : null,
       };
     }
 
@@ -480,11 +795,8 @@
                   .replace(/<noinclude>[\s\S]*?<\/noinclude>/gi, '')
                   .replace(/<[^>]+>/g, ' ')
                   .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1');
-                const lines = clean
-                  .split('\n')
-                  .map((s) => s.replace(/\s+/g, ' ').trim())
-                  .filter(Boolean);
-                if (lines.length) out.push({ canvas: Number(m[1]), lines });
+                const rec = makeSearchableOcrPage(Number(m[1]), clean.split('\n'));
+                if (rec.text) out.push(rec);
               });
             } catch (_) {}
           }
@@ -550,7 +862,11 @@
               try {
                 const pg = await this.loadPage(c);
                 if (pg && pg.lines.length) {
-                  out.push({ canvas: c, lines: pg.lines.map((l) => l.text) });
+                  const rec = makeSearchableOcrPage(
+                    c,
+                    pg.lines.map((l) => l.text)
+                  );
+                  if (rec.text) out.push(rec);
                 }
               } catch (_) {}
             }
@@ -570,6 +886,7 @@
     plainTextToOcrPage,
     parseHocrBbox,
     parseHocrHtml,
+    parseDjvuXml,
     sliceIaPageTexts,
     extractWikisourcePageText,
     createExternalOcrProvider,

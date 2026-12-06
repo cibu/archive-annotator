@@ -4659,14 +4659,14 @@
     }
   }
 
-  function renderInsideBookMatchCardHtml(bookRes) {
+  function renderInsideBookMatchCardHtml(bookRes, searchQuery) {
     const it = bookRes.item;
     const yrStr = it.year ? `${it.year} · ` : '';
     const hitBadge = `${bookRes.totalHits} ${bookRes.totalHits === 1 ? 'hit' : 'hits'} (${bookRes.pageCountHits} ${bookRes.pageCountHits === 1 ? 'page' : 'pages'})`;
     const hitsHtml = bookRes.hits
       .map(
         (h) => `
-          <button type="button" class="inside-hit-btn" data-open-toc-item="${escapeHtml(it.id)}" data-open-toc-leaf="${h.leaf}" title="Open directly to page ${h.leaf}">
+          <button type="button" class="inside-hit-btn" data-open-toc-item="${escapeHtml(it.id)}" data-open-toc-leaf="${h.leaf}" data-open-toc-query="${escapeHtml(searchQuery || h.matchedVariant || '')}" title="Open directly to page ${h.leaf}">
             <span class="inside-hit-page">p. ${h.leaf}</span>
             <span class="inside-hit-snippet">${h.snippetHtml || 'Open matching page'}</span>
           </button>
@@ -4729,7 +4729,7 @@
         onBookMatch: (bookRes) => {
           if (ctrl && ctrl.signal.aborted) return;
           renderedBooks++;
-          resultsEl.insertAdjacentHTML('beforeend', renderInsideBookMatchCardHtml(bookRes));
+          resultsEl.insertAdjacentHTML('beforeend', renderInsideBookMatchCardHtml(bookRes, clean));
         },
         onProgress: ({ done, total, matchedBooks, totalHits }) => {
           if (ctrl && ctrl.signal.aborted) return;
@@ -4772,7 +4772,7 @@
               autocomplete="off"
               autocorrect="off"
               spellcheck="false"
-              placeholder="Search full text inside these ${group.items.length} volumes (e.g. Thiruvalla, Vatteluttu)…"
+              placeholder="Search full text inside these ${group.items.length} volumes (place, person, or phrase)…"
               aria-label="Search full text inside ${escapeHtml(group.title)}"
             />
             <button type="submit" class="btn-primary-link inside-search-btn">Search text</button>
@@ -6586,11 +6586,13 @@
     const annotations = Array.isArray(deepLink && deepLink.annotations)
       ? deepLink.annotations.map((a) => ({ ...a }))
       : [];
+    const initialOcrHighlight = String((deepLink && deepLink.ocrHighlight) || '').trim();
     const deepLinkHasOcrAnns = Boolean(
       deepLink &&
         (annotations.some((a) => a && (a.target === 'ocr' || a.target2 === 'ocr')) ||
           (Number.isInteger(deepLink.ocrLineIdx) && deepLink.ocrLineIdx >= 0) ||
-          Boolean(deepLink.ocrSel))
+          Boolean(deepLink.ocrSel) ||
+          Boolean(initialOcrHighlight))
     );
     let activeOcrCharSel = null; // { lineIdx, start, end } UTF-16 offsets inside active OCR line
     let suppressPopoverHideOnScroll = false;
@@ -12461,17 +12463,28 @@
 
     // Finds out whether an OCR provider covers this item (external provider passed
     // in directly, or Gpura Corpus lookup for gpura.org items).
+    const applyInitialOcrHighlight = () => {
+      if (!initialOcrHighlight || !activeOcrProvider || mode !== 'iiif') return;
+      ocrSearchQuery = initialOcrHighlight;
+      pendingOcrSearchFocusCanvas = activeIdx + 1;
+      setOcrSearchOpen(true, false);
+      if (ocrSearchInputEl) ocrSearchInputEl.value = initialOcrHighlight;
+      if (ocrSearchClearEl) ocrSearchClearEl.classList.remove('is-hidden');
+      runOcrBookSearch(initialOcrHighlight, { jumpIfOffMatch: false });
+    };
+
     const initOcrTextPane = () => {
       if (!hasIiif) return;
       if (activeOcrProvider) {
         ocrCorpusItem = activeOcrProvider.id;
         syncOcrToggle();
         // Auto-load book index in background for Wikisource/BSB; only auto-open
-        // when trust tier or saved preference requests it.
+        // when trust tier, search-hit highlight, or saved preference requests it.
         if (activeOcrProvider.defaultExpanded || deepLinkHasOcrAnns || ocrPaneWanted()) {
           ensureOcrBook();
           syncOcrForMode();
         }
+        if (initialOcrHighlight) applyInitialOcrHighlight();
         return;
       }
       if (!isGpuraItem || !itemSlug) return;
@@ -12491,6 +12504,7 @@
         };
         ensureOcrBook();
         syncOcrForMode();
+        if (initialOcrHighlight) applyInitialOcrHighlight();
       };
       if (ocrIndexReady) {
         adopt();
@@ -12661,13 +12675,19 @@
           ocrBook = book;
           syncThumbOcrBadges();
         }
-        let fullPages = ocrBookFullTextCache.get(activeOcrProvider.id);
-        if (!fullPages) {
-          fullPages = await activeOcrProvider.loadFullText(book);
-          ocrBookFullTextCache.set(activeOcrProvider.id, fullPages);
+        let rawRes;
+        if (typeof activeOcrProvider.searchBook === 'function') {
+          rawRes = await activeOcrProvider.searchBook(cleaned);
+        } else {
+          let fullPages = ocrBookFullTextCache.get(activeOcrProvider.id);
+          if (!fullPages) {
+            fullPages = await activeOcrProvider.loadFullText(book);
+            ocrBookFullTextCache.set(activeOcrProvider.id, fullPages);
+          }
+          if (destroyed || mySeq !== ocrSearchSeq) return;
+          rawRes = P.searchOcrBookPages(fullPages, cleaned);
         }
         if (destroyed || mySeq !== ocrSearchSeq) return;
-        const rawRes = P.searchOcrBookPages(fullPages, cleaned);
         // Restrict matches to valid IIIF canvases of this viewer
         const validMatches = rawRes.matches.filter((m) => m.canvas >= 1 && m.canvas <= iiifTotal);
         const pageMap = new Map();
@@ -13696,7 +13716,8 @@
           ((Array.isArray(deepLink.annotations) &&
             deepLink.annotations.some((a) => a && (a.target === 'ocr' || a.target2 === 'ocr'))) ||
             (Number.isInteger(deepLink.ocrLineIdx) && deepLink.ocrLineIdx >= 0) ||
-            Boolean(deepLink.ocrSel))
+            Boolean(deepLink.ocrSel) ||
+            Boolean(deepLink.ocrHighlight))
       );
       const willExpandForOcr =
         hasOcrDeepLink ||
@@ -13930,50 +13951,48 @@
         ? { ...(deepLink || {}), page: pendingContentsJumpLeaf, viewMode: 'iiif', silent: true }
         : deepLink;
 
-    const contentsToggleBtn = document.getElementById('btn-modal-contents');
-    const contentsToggleLbl = document.getElementById('modal-contents-toggle-label');
-    const contentsPanelEl = document.getElementById('modal-contents-panel');
-    const contentsFilterEl = document.getElementById('modal-contents-filter');
-    const contentsListEl = document.getElementById('modal-contents-list');
-    const setContentsPanelOpen = (open) => {
-      if (!contentsPanelEl || !contentsToggleBtn) return;
-      contentsPanelEl.classList.toggle('is-hidden', !open);
-      contentsToggleBtn.classList.toggle('is-open', open);
-      contentsToggleBtn.setAttribute('aria-expanded', String(open));
-      if (contentsToggleLbl) {
-        contentsToggleLbl.textContent = open
-          ? `Contents (${tocEntries.length}) ▴`
-          : `Contents (${tocEntries.length}) ▾`;
-      }
-      if (open && contentsFilterEl) {
-        contentsFilterEl.focus({ preventScroll: true });
-      }
-    };
-    if (contentsToggleBtn) {
+    const bindModalContentsDrawer = (entries) => {
+      const contentsToggleBtn = document.getElementById('btn-modal-contents');
+      const contentsToggleLbl = document.getElementById('modal-contents-toggle-label');
+      const contentsPanelEl = document.getElementById('modal-contents-panel');
+      const contentsFilterEl = document.getElementById('modal-contents-filter');
+      const contentsListEl = document.getElementById('modal-contents-list');
+      if (!contentsToggleBtn || !contentsPanelEl || !contentsListEl) return;
+      const setContentsPanelOpen = (open) => {
+        contentsPanelEl.classList.toggle('is-hidden', !open);
+        contentsToggleBtn.classList.toggle('is-open', open);
+        contentsToggleBtn.setAttribute('aria-expanded', String(open));
+        if (contentsToggleLbl) {
+          contentsToggleLbl.textContent = open
+            ? `Contents (${entries.length}) ▴`
+            : `Contents (${entries.length}) ▾`;
+        }
+        if (open && contentsFilterEl) {
+          contentsFilterEl.focus({ preventScroll: true });
+        }
+      };
       contentsToggleBtn.addEventListener('click', () => {
-        const isOpen = contentsPanelEl && !contentsPanelEl.classList.contains('is-hidden');
+        const isOpen = !contentsPanelEl.classList.contains('is-hidden');
         setContentsPanelOpen(!isOpen);
       });
-    }
-    if (contentsFilterEl && contentsListEl) {
-      contentsFilterEl.addEventListener('input', () => {
-        const raw = contentsFilterEl.value.trim();
-        if (!raw) {
-          contentsListEl.innerHTML = renderContentsItemsHtml(tocEntries);
-          return;
-        }
-        const terms = raw.split(/\s+/).filter(Boolean);
-        const filtered = tocEntries.filter((sec) =>
-          terms.every((t) =>
-            ContentSearch
-              ? ContentSearch.tocEntryMatchesKeyword(sec, t, P.normalizeSearchText(t), P)
-              : sec.normTitle.includes(P.normalizeSearchText(t))
-          )
-        );
-        contentsListEl.innerHTML = renderContentsItemsHtml(filtered);
-      });
-    }
-    if (contentsListEl) {
+      if (contentsFilterEl) {
+        contentsFilterEl.addEventListener('input', () => {
+          const raw = contentsFilterEl.value.trim();
+          if (!raw) {
+            contentsListEl.innerHTML = renderContentsItemsHtml(entries);
+            return;
+          }
+          const terms = raw.split(/\s+/).filter(Boolean);
+          const filtered = entries.filter((sec) =>
+            terms.every((t) =>
+              ContentSearch
+                ? ContentSearch.tocEntryMatchesKeyword(sec, t, P.normalizeSearchText(t), P)
+                : (sec.normText || P.normalizeSearchText(sec.title)).includes(P.normalizeSearchText(t))
+            )
+          );
+          contentsListEl.innerHTML = renderContentsItemsHtml(filtered);
+        });
+      }
       contentsListEl.addEventListener('click', (e) => {
         const btn = e.target.closest('[data-contents-leaf]');
         if (!btn) return;
@@ -13987,6 +14006,9 @@
           showToast(`Jumping to scan page ${leaf} once viewer loads…`);
         }
       });
+    };
+    if (tocEntries.length > 0) {
+      bindModalContentsDrawer(tocEntries);
     }
 
     const citeBtn = document.getElementById('btn-copy-cite');
@@ -14137,6 +14159,38 @@
                 if (parsed) openExternalTarget(parsed);
               });
             });
+          }
+
+          // Dynamically mount a Contents drawer for any IIIF book that publishes `structures` ranges
+          if (!tocEntries.length && Array.isArray(ext.toc) && ext.toc.length >= 2 && ContentSearch) {
+            const hydratedMap = ContentSearch.hydrateTocIndex(
+              { books: { [it.id]: ext.toc.map((e) => ({ t: e.title, l: e.leaf, p: e.printedPage || '' })) } },
+              P
+            );
+            const dynEntries = hydratedMap.get(it.id) || [];
+            if (dynEntries.length >= 2) {
+              TOC_BY_ID.set(it.id, dynEntries);
+              const heroBtns = elModalContent.querySelector('.modal-hero-buttons');
+              if (heroBtns && !document.getElementById('btn-modal-contents')) {
+                heroBtns.insertAdjacentHTML(
+                  'afterbegin',
+                  `<button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-contents" aria-expanded="false" aria-controls="modal-contents-panel" title="Browse chapters and sections (${dynEntries.length})"><span id="modal-contents-toggle-label">Contents (${dynEntries.length}) ▾</span></button>`
+                );
+              }
+              if (detailsPanelEl && !document.getElementById('modal-contents-panel')) {
+                detailsPanelEl.insertAdjacentHTML(
+                  'afterend',
+                  `<div class="modal-contents-panel is-hidden" id="modal-contents-panel">
+                    <div class="modal-contents-head">
+                      <span class="modal-contents-title">Table of Contents (${dynEntries.length} sections)</span>
+                      <input type="search" id="modal-contents-filter" class="modal-contents-filter" placeholder="Filter sections…" autocomplete="off" spellcheck="false" aria-label="Filter table of contents" />
+                    </div>
+                    <div class="modal-contents-list" id="modal-contents-list">${renderContentsItemsHtml(dynEntries)}</div>
+                  </div>`
+                );
+              }
+              bindModalContentsDrawer(dynEntries);
+            }
           }
 
           const hasRenderablePdf = Boolean(ext.pdfFile && ext.pdfFile.url && !ext.pdfFile.corsBlocked);
@@ -15773,10 +15827,49 @@
       elBtnShowAllTop.addEventListener('click', showAllResults);
     }
 
+    // Helper to pick the most specific search term to highlight in the viewer's OCR pane
+    const pickOcrHighlightTerm = (itemId, explicitQuery) => {
+      const direct = String(explicitQuery || '').trim();
+      if (direct) return direct;
+      const kws = Array.isArray(state.filter.keywords)
+        ? state.filter.keywords.filter((k) => k && k.length >= 2)
+        : [];
+      if (!kws.length) return '';
+      const it = ITEMS_BY_ID.get(String(itemId));
+      const seriesNorm = P.normalizeSearchText(
+        (it && it.seriesInfo && it.seriesInfo.displayTitle) || ''
+      );
+      const nonSeries = kws.filter((k) => !seriesNorm || !seriesNorm.includes(P.normalizeSearchText(k)));
+      const candidates = nonSeries.length ? nonSeries : kws;
+      if (candidates.length === 1) return candidates[0];
+      // Rank candidates by rarity across this book's TOC so the specific topic/place wins
+      const tocList = TOC_BY_ID.get(String(itemId)) || [];
+      if (tocList.length && ContentSearch) {
+        let bestKw = candidates[0];
+        let bestDf = Infinity;
+        for (let i = 0; i < candidates.length; i++) {
+          const kw = candidates[i];
+          const nKw = P.normalizeSearchText(kw);
+          let df = 0;
+          for (let e = 0; e < tocList.length; e++) {
+            if (ContentSearch.tocEntryMatchesKeyword(tocList[e], kw, nKw, P)) df++;
+          }
+          if (df > 0 && df < bestDf) {
+            bestDf = df;
+            bestKw = kw;
+          }
+        }
+        return bestKw;
+      }
+      return candidates[0];
+    };
+
     // Helper to jump from any TOC or live full-text hit straight to the scan leaf
-    const openTocOrInsideHit = (itemId, leafRaw) => {
+    // and highlight the matching word(s) inside the side-by-side OCR text pane.
+    const openTocOrInsideHit = (itemId, leafRaw, explicitQuery) => {
       const leaf = Math.max(1, parseInt(leafRaw, 10) || 1);
-      const dl = { page: leaf, viewMode: 'iiif', silent: true };
+      const ocrHighlight = pickOcrHighlightTerm(itemId, explicitQuery);
+      const dl = { page: leaf, viewMode: 'iiif', silent: true, ocrHighlight };
       if (ITEMS_BY_ID.has(String(itemId))) {
         openItemModal(String(itemId), dl);
         return;
@@ -15824,7 +15917,7 @@
               .slice(0, 5)
               .map(
                 (h) => `
-                  <button type="button" class="inside-hit-btn" data-open-toc-item="${escapeHtml(bookId)}" data-open-toc-leaf="${h.leaf}" title="Open directly to page ${h.leaf}">
+                  <button type="button" class="inside-hit-btn" data-open-toc-item="${escapeHtml(bookId)}" data-open-toc-leaf="${h.leaf}" data-open-toc-query="${escapeHtml(q)}" title="Open directly to page ${h.leaf}">
                     <span class="inside-hit-page">p. ${h.leaf}</span>
                     <span class="inside-hit-snippet">${h.snippetHtml || 'Open matching page'}</span>
                   </button>
@@ -15888,7 +15981,11 @@
         const hitBtn = e.target.closest('[data-open-toc-item]');
         if (!hitBtn) return;
         e.stopPropagation();
-        openTocOrInsideHit(hitBtn.dataset.openTocItem, hitBtn.dataset.openTocLeaf);
+        openTocOrInsideHit(
+          hitBtn.dataset.openTocItem,
+          hitBtn.dataset.openTocLeaf,
+          hitBtn.dataset.openTocQuery
+        );
       });
     }
 
@@ -15920,7 +16017,11 @@
       if (tocHitBtn) {
         e.stopPropagation();
         hideCoverPeek();
-        openTocOrInsideHit(tocHitBtn.dataset.openTocItem, tocHitBtn.dataset.openTocLeaf);
+        openTocOrInsideHit(
+          tocHitBtn.dataset.openTocItem,
+          tocHitBtn.dataset.openTocLeaf,
+          tocHitBtn.dataset.openTocQuery
+        );
         return;
       }
       const emptyWsBtn = e.target.closest('#btn-empty-ws-search');
@@ -16011,7 +16112,11 @@
       const tocHitBtn = e.target.closest('[data-open-toc-item]');
       if (tocHitBtn) {
         e.stopPropagation();
-        openTocOrInsideHit(tocHitBtn.dataset.openTocItem, tocHitBtn.dataset.openTocLeaf);
+        openTocOrInsideHit(
+          tocHitBtn.dataset.openTocItem,
+          tocHitBtn.dataset.openTocLeaf,
+          tocHitBtn.dataset.openTocQuery
+        );
         return;
       }
       const emptyWsBtn = e.target.closest('#btn-empty-ws-search');

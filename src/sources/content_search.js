@@ -24,9 +24,10 @@
 
   const iaMetaCache = new Map();
 
-  // Bidirectional historical <-> modern Kerala place-name & epigraphy spelling pairs
+  // Bidirectional irregular colonial <-> modern Kerala city/region name swaps
+  // (regular transliteration differences like th/t, dh/d, bh/b, oo/u, ee/i are
+  // handled generically by the phonological normalizer below).
   const SPELLING_PAIRS = [
-    ['thiruvalla', 'tiruvalla'],
     ['thiruvananthapuram', 'trivandrum'],
     ['kozhikode', 'calicut'],
     ['kochi', 'cochin'],
@@ -38,18 +39,7 @@
     ['thalassery', 'tellicherry'],
     ['palakkad', 'palghat'],
     ['kanyakumari', 'cape comorin'],
-    ['thrikkakara', 'tirukkakkarai'],
-    ['thirukkadithanam', 'tirukkadittanam'],
-    ['udayamperur', 'udiyamperur'],
-    ['udayamperoor', 'udiyamperur'],
-    ['kandanadu', 'kandanad'],
-    ['kaviyoor', 'kaviyur'],
     ['vatteluttu', 'vattezhuthu'],
-    ['sucheendram', 'suchindram'],
-    ['mitranandapuram', 'mithranandapuram'],
-    ['padmanabhapuram', 'pathmanabhapuram'],
-    ['tiruvallam', 'thiruvallam'],
-    ['tiruvanvandur', 'thiruvanvandoor'],
   ];
 
   function escapeHtml(s) {
@@ -101,14 +91,18 @@
       }
     }
 
-    // 2. General colonial transliteration de-aspiration (th->t, dh->d, bh->b, oo->u, ee->i)
+    // 2. General colonial transliteration de-aspiration & vowel normalization
+    //    (th->t, dh->d, bh->b, kh->k, gh->g, oo->u, ee->i)
     if (/[a-z]/i.test(lower)) {
       const deAsp = lower
         .replace(/\bth/g, 't')
         .replace(/th(?=[aeiou])/g, 't')
         .replace(/dh(?=[aeiou])/g, 'd')
         .replace(/bh(?=[aeiou])/g, 'b')
-        .replace(/oo/g, 'u');
+        .replace(/kh(?=[aeiou])/g, 'k')
+        .replace(/gh(?=[aeiou])/g, 'g')
+        .replace(/oo/g, 'u')
+        .replace(/ee/g, 'i');
       if (deAsp !== lower) add(deAsp);
 
       // 3. Stemmed singular fallback when query has English plurals (e.g. "thiruvalla inscriptions")

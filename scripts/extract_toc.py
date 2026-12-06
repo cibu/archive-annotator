@@ -49,8 +49,11 @@ HDR = {"User-Agent": "ArchiveAnnotator/1.0 (https://cibu.github.io/archive-annot
 CTX = ssl.create_default_context()
 
 
-def fetch_bytes(url: str, timeout: int = 18) -> bytes:
-  req = urllib.request.Request(url, headers=HDR)
+def fetch_bytes(url: str, timeout: int = 18, headers_extra: dict | None = None) -> bytes:
+  hdr = dict(HDR)
+  if headers_extra:
+    hdr.update(headers_extra)
+  req = urllib.request.Request(url, headers=hdr)
   with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
     return r.read()
 
@@ -396,126 +399,359 @@ def calibrate_curated_book(spec):
   return item_key, calibrated, len(page_map), total_leaves
 
 
-# Automated TOC extractor for additional classic Kerala reference volumes on IA
-AUTO_IA_CANDIDATE_PATTERNS = [
-    re.compile(r"malabar\s+and\s+anjengo", re.I),
-    re.compile(r"travancore\s+state\s+manual", re.I),
-    re.compile(r"cochin\s+state\s+manual", re.I),
-    re.compile(r"history\s+of\s+the\s+church\s+of\s+malabar", re.I),
-    re.compile(r"journey\s+from\s+madras\s+through.*malabar", re.I),
-    re.compile(r"land\s+of\s+charity", re.I),
-    re.compile(r"native\s+life\s+in\s+travancore", re.I),
-    re.compile(r"malabar\s+and\s+its\s+folk", re.I),
-    re.compile(r"castes\s+and\s+tribes\s+of\s+southern\s+india", re.I),
-    re.compile(r"history\s+of\s+travancore", re.I),
-]
-
-TOC_LINE_RE = re.compile(
-    r"^\s*((?:CHAPTER|CHAP\.?|BOOK|PART|SECTION|SEC\.?|APPENDIX|APP\.?)\s+[IVXLCDM\d]+[.\-—:\s]+[^\n]{4,110}?)\s*(?:[.\s·•\-—]{2,}|,\s*)(\d{1,4})\s*$",
+# Generic multi-format Table of Contents line matchers (series- and keyword-agnostic).
+# Requires either an explicit structural heading prefix (Chapter/Part/No./Roman/Number)
+# OR a leader-separated title followed by a printed page number on a confirmed Contents page.
+TOC_HEADED_LINE_RE = re.compile(
+    r"^\s*((?:(?:CHAPTER|CHAP\.?|BOOK|PART|SECTION|SEC\.?|APPENDIX|APP\.?|NO\.?|NOS\.?)\s+[IVXLCDM\d]+(?:[\-–—]\d+)?|[IVXLCDM]{1,6}\.|[1-9]\d{0,2}\.)\s*[^\n]{3,115}?)\s*(?:[.\s·•\-—_,]{2,}|\s+)(\d{1,4})\s*$",
     re.I,
+)
+TOC_LEADER_LINE_RE = re.compile(
+    r"^\s*([A-Za-z][^\n]{5,110}?)\s*(?:\.{2,}|[·•]{2,}|\s{3,}|\s*[-–—]{2,}\s*)(\d{1,4})\s*$"
+)
+TOC_PAGE_HEADER_RE = re.compile(
+    r"^\s*(?:TABLE\s+OF\s+)?(?:CONTENTS|LIST\s+OF\s+(?:INSCRIPTIONS|CHAPTERS|PLATES|APPENDICES|ILLUSTRATIONS|ARTICLES|PAPERS))\b",
+    re.I | re.M,
 )
 
 
-def extract_auto_toc_for_ia(ia_id: str) -> tuple[str, list[dict]]:
+def parse_toc_lines_generic(page_texts: list[str], total_leaves: int) -> list[tuple[str, int]]:
+  """Parses generic TOC lines from confirmed Contents pages with monotonicity filtering."""
+  raw_entries: list[tuple[str, int]] = []
+  seen_titles: set[str] = set()
+  max_page = max(total_leaves + 60, 1500)
+
+  for seg in page_texts:
+    for raw_line in seg.splitlines():
+      line = re.sub(r"\s+", " ", raw_line).strip()
+      if len(line) < 8 or len(line) > 150:
+        continue
+      # Skip pure running headers like "CONTENTS 12" or "PAGE"
+      if re.match(r"^(?:TABLE\s+OF\s+)?CONTENTS\b|^PAGES?\b", line, re.I):
+        continue
+      m = TOC_HEADED_LINE_RE.match(line) or TOC_LEADER_LINE_RE.match(line)
+      if not m:
+        continue
+      title = re.sub(r"[\s.·•\-—_,;:]+$", "", m.group(1)).strip()
+      title = re.sub(r"\s{2,}", " ", title)
+      # Reject noisy OCR lines (too few letters or mostly garbage symbols)
+      alpha_cnt = sum(1 for ch in title if ch.isalpha())
+      if len(title) < 6 or alpha_cnt < max(4, int(len(title) * 0.45)):
+        continue
+      try:
+        pnum = int(m.group(2))
+      except ValueError:
+        continue
+      if pnum < 1 or pnum > max_page:
+        continue
+      # Reject years mistakenly parsed as page numbers (e.g. "1894")
+      if pnum > total_leaves + 40 and 1500 <= pnum <= 2030:
+        continue
+      norm_k = re.sub(r"[^a-z0-9]+", "", title.lower())
+      if len(norm_k) < 4 or norm_k in seen_titles:
+        continue
+      seen_titles.add(norm_k)
+      raw_entries.append((title, pnum))
+
+  if len(raw_entries) < 3:
+    return []
+
+  # Filter obvious OCR page-number outliers while allowing multi-part restarts
+  cleaned: list[tuple[str, int]] = []
+  last_p = 0
+  backtracks = 0
+  for title, pnum in raw_entries:
+    if pnum < last_p and last_p - pnum > 15:
+      # Allow at most 1 clean part/appendix reset (e.g. Appendix restarting at p. 1)
+      if pnum <= 10 and backtracks < 1:
+        backtracks += 1
+      else:
+        continue
+    cleaned.append((title, pnum))
+    last_p = pnum
+
+  return cleaned if len(cleaned) >= 3 else []
+
+
+def fetch_djvu_xml_page_text(server: str, dir_path: str, djvu_xml_name: str, leaf0: int) -> str:
+  """Fetches plain lines for one 0-based leaf via IA BookReaderGetTextWrapper DjVuXML."""
+  xml_path = f"{dir_path}/{djvu_xml_name}"
+  u = (
+      f"https://{server}/BookReader/BookReaderGetTextWrapper.php"
+      f"?path={urllib.parse.quote(xml_path)}&mode=djvu_xml&page={leaf0}"
+  )
+  raw = fetch_bytes(u, timeout=10).decode("utf-8", "replace")
+  if not raw.strip():
+    return ""
+  root = ET.fromstring(raw)
+  lines = []
+  for ln in root.iter("LINE"):
+    words = [(w.text or "").strip() for w in ln.iter("WORD")]
+    text = " ".join(w for w in words if w)
+    if text:
+      lines.append(text)
+  return "\n".join(lines)
+
+
+def load_ia_scandata_info(
+    ia_id: str, meta: dict
+) -> tuple[dict[int, int], list[int], int]:
+  """Returns (printed_page->leaf1 map, contents_leaf0_list, total_leaves) from _scandata.xml."""
+  files = meta.get("files", [])
+  scan_f = next((f["name"] for f in files if f.get("name", "").endswith("_scandata.xml")), None)
+  total_leaves = int((meta.get("metadata") or {}).get("imagecount") or 0)
+  if not scan_f:
+    return {}, [], total_leaves
   try:
-    meta = json.loads(fetch_bytes(f"https://archive.org/metadata/{ia_id}", timeout=12).decode())
+    raw = fetch_bytes(
+        f"https://archive.org/download/{ia_id}/{urllib.parse.quote(scan_f)}", timeout=14
+    )
+    root = ET.fromstring(raw)
+    raw_pairs: list[tuple[int, int]] = []
+    contents_leaves: list[int] = []
+    max_leaf = 0
+    for pg in root.iter("page"):
+      ln = pg.attrib.get("leafNum")
+      if not (ln and ln.isdigit()):
+        continue
+      leaf0 = int(ln)
+      leaf1 = leaf0 + 1
+      if leaf1 > max_leaf:
+        max_leaf = leaf1
+      pt = (pg.findtext("pageType") or "").strip().lower()
+      if pt == "contents":
+        contents_leaves.append(leaf0)
+      pn = (pg.findtext("pageNumber") or "").strip()
+      if pn.isdigit():
+        p_int = int(pn)
+        if p_int > 0:
+          raw_pairs.append((p_int, leaf1))
+
+    # Reject stray/out-of-sequence scandata page numbers (e.g. a back-of-book
+    # publisher catalogue page numbered "3" at leaf 722) via median offset check.
+    page_map: dict[int, int] = {}
+    if len(raw_pairs) >= 5:
+      offsets = sorted(lf - pn for pn, lf in raw_pairs)
+      med_off = offsets[len(offsets) // 2]
+      for pn, lf in raw_pairs:
+        if abs((lf - pn) - med_off) <= 45 and pn not in page_map:
+          page_map[pn] = lf
+    else:
+      for pn, lf in raw_pairs:
+        if pn not in page_map:
+          page_map[pn] = lf
+    return page_map, sorted(contents_leaves), max(total_leaves, max_leaf)
+  except Exception:
+    return {}, [], total_leaves
+
+
+def extract_auto_toc_for_ia(ia_id: str) -> tuple[str, list[dict]]:
+  """Generically extracts calibrated TOC entries for ANY Internet Archive book.
+
+  Works across all IA digitization pipelines:
+    1. Modern hOCR books (`_hocr_pageindex.json.gz` + `_hocr_searchtext.txt.gz`),
+       using codepoint-accurate slicing.
+    2. Legacy DLI / IGNCA / MBP / DjVu books via a single fast 36 KB HTTP Range
+       read of `_djvu.txt` (capturing the printed Table of Contents in front matter)
+       or `_scandata.xml` `Contents` leaves via BookReader DjVuXML.
+  """
+  try:
+    meta = json.loads(fetch_bytes(f"https://archive.org/metadata/{ia_id}", timeout=10).decode())
     files = meta.get("files", [])
     idx_f = next((f["name"] for f in files if f.get("name", "").endswith("_hocr_pageindex.json.gz")), None)
     txt_f = next((f["name"] for f in files if f.get("name", "").endswith("_hocr_searchtext.txt.gz")), None)
-    if not idx_f or not txt_f:
-      return f"ia:{ia_id}", []
-    pidx = json.loads(
-        gzip.decompress(
-            fetch_bytes(f"https://archive.org/download/{ia_id}/{urllib.parse.quote(idx_f)}", timeout=12)
-        )
-    )
-    tb = gzip.decompress(
-        fetch_bytes(f"https://archive.org/download/{ia_id}/{urllib.parse.quote(txt_f)}", timeout=16)
-    )
-    total_leaves = len(pidx)
-    toc_pages = []
-    for p in range(min(22, total_leaves)):
-      seg = tb[pidx[p][0]:pidx[p][1]].decode("utf-8", "replace")
-      if re.search(r"^\s*(?:TABLE\s+OF\s+)?CONTENTS\b", seg, re.I | re.M):
-        toc_pages.append(p)
-        # Include up to 3 continuation pages
-        for nxt in range(p + 1, min(p + 4, total_leaves)):
-          toc_pages.append(nxt)
-        break
-    if not toc_pages:
+    djvu_txt_f = next((f["name"] for f in files if f.get("name", "").endswith("_djvu.txt")), None)
+    djvu_xml_f = next((f["name"] for f in files if f.get("name", "").endswith("_djvu.xml")), None)
+    server = meta.get("d1") or meta.get("server") or ""
+    dir_path = meta.get("dir") or ""
+
+    page_map, scandata_contents, sc_total = load_ia_scandata_info(ia_id, meta)
+    toc_texts: list[str] = []
+    total_leaves = sc_total
+
+    if idx_f and txt_f:
+      pidx = json.loads(
+          gzip.decompress(
+              fetch_bytes(f"https://archive.org/download/{ia_id}/{urllib.parse.quote(idx_f)}", timeout=10)
+          )
+      )
+      tb = gzip.decompress(
+          fetch_bytes(f"https://archive.org/download/{ia_id}/{urllib.parse.quote(txt_f)}", timeout=14)
+      )
+      full_text = tb.decode("utf-8", "replace")
+      total_leaves = max(total_leaves, len(pidx))
+      max_end = max((e[1] for e in pidx if isinstance(e, list) and len(e) >= 2), default=0)
+      use_chars = abs(max_end - len(full_text)) <= abs(max_end - len(tb))
+
+      def get_leaf_text(p0: int) -> str:
+        if p0 < 0 or p0 >= len(pidx):
+          return ""
+        s, e = pidx[p0][0], pidx[p0][1]
+        return full_text[s:e] if use_chars else tb[s:e].decode("utf-8", "replace")
+
+      candidate_leaves = scandata_contents[:8] if scandata_contents else []
+      if not candidate_leaves:
+        for p in range(min(26, len(pidx))):
+          seg = get_leaf_text(p)
+          if TOC_PAGE_HEADER_RE.search(seg):
+            candidate_leaves = list(range(p, min(p + 6, len(pidx))))
+            break
+      toc_texts = [get_leaf_text(p) for p in candidate_leaves]
+    elif djvu_xml_f and server and dir_path and scandata_contents:
+      for p in scandata_contents[:6]:
+        try:
+          seg = fetch_djvu_xml_page_text(server, dir_path, djvu_xml_f, p)
+          if seg:
+            toc_texts.append(seg)
+        except Exception:
+          pass
+    elif djvu_txt_f:
+      # Fast 36 KB Range fetch on front-matter _djvu.txt catches DLI/IGNCA/MBP TOCs
+      head_txt = fetch_bytes(
+          f"https://archive.org/download/{ia_id}/{urllib.parse.quote(djvu_txt_f)}",
+          timeout=10,
+          headers_extra={"Range": "bytes=0-36863"},
+      ).decode("utf-8", "replace")
+      m_hdr = TOC_PAGE_HEADER_RE.search(head_txt)
+      if m_hdr:
+        # Slice a bounded ~14 KB window starting at the Contents header
+        toc_texts = [head_txt[m_hdr.start() : m_hdr.start() + 14000]]
+
+    if not toc_texts:
       return f"ia:{ia_id}", []
 
-    entries = []
-    seen_titles = set()
-    for p in toc_pages:
-      seg = tb[pidx[p][0]:pidx[p][1]].decode("utf-8", "replace")
-      for raw_line in seg.splitlines():
-        line = re.sub(r"\s+", " ", raw_line).strip()
-        m = TOC_LINE_RE.match(line)
-        if not m:
-          continue
-        title = re.sub(r"[\s.·•\-—]+$", "", m.group(1)).strip()
-        pnum = int(m.group(2))
-        if pnum < 1 or pnum > max(total_leaves, 1200) or len(title) < 8:
-          continue
-        norm_k = title.lower()
-        if norm_k in seen_titles:
-          continue
-        seen_titles.add(norm_k)
-        entries.append((title, pnum))
-
-    if len(entries) < 3:
+    entries = parse_toc_lines_generic(toc_texts, total_leaves)
+    if not entries:
       return f"ia:{ia_id}", []
 
-    page_map, sc_total = load_scandata_page_map(ia_id)
     out = [
         {
             "t": t,
             "p": str(p),
-            "l": map_printed_to_leaf(p, page_map, None, max(total_leaves, sc_total)),
+            "l": map_printed_to_leaf(p, page_map, None, total_leaves),
         }
-        for t, p in entries[:45]
+        for t, p in entries[:55]
     ]
     return f"ia:{ia_id}", out
   except Exception:
     return f"ia:{ia_id}", []
 
 
+def extract_iiif_structures_toc(item: dict) -> tuple[str, list[dict]]:
+  """Generically extracts TOC ranges from IIIF v2/v3 `manifest.structures`."""
+  key = f"{item['source']}:{item['sourceId']}"
+  manifest_url = item.get("manifestUrl") or ""
+  if not manifest_url:
+    return key, []
+  try:
+    m = json.loads(fetch_bytes(manifest_url, timeout=12).decode())
+    structures = m.get("structures") or []
+    if not structures:
+      return key, []
+    canvases = []
+    if isinstance(m.get("items"), list):
+      canvases = m["items"]
+    elif isinstance(m.get("sequences"), list) and m["sequences"]:
+      canvases = m["sequences"][0].get("canvases") or []
+    cid_to_leaf = {}
+    for idx, c in enumerate(canvases):
+      cid = str(c.get("id") or c.get("@id") or "").split("#")[0]
+      if cid:
+        cid_to_leaf[cid] = idx + 1
+    out = []
+    seen = set()
+    for node in structures:
+      if not isinstance(node, dict):
+        continue
+      lbl = node.get("label")
+      if isinstance(lbl, dict):
+        lbl = next((v[0] if isinstance(v, list) and v else str(v) for v in lbl.values() if v), "")
+      elif isinstance(lbl, list):
+        lbl = str(lbl[0]) if lbl else ""
+      lbl = str(lbl or "").strip()
+      if not lbl or re.match(r"^(?:top|cover|table of contents|contents|root|title page)$", lbl, re.I):
+        continue
+      leaf = 0
+      for cref in node.get("canvases") or node.get("items") or []:
+        raw_id = cref if isinstance(cref, str) else str((cref or {}).get("id") or (cref or {}).get("@id") or "")
+        leaf = cid_to_leaf.get(raw_id.split("#")[0], 0)
+        if leaf:
+          break
+      if leaf > 0 and (leaf, lbl.lower()) not in seen:
+        seen.add((leaf, lbl.lower()))
+        out.append({"t": lbl, "p": "", "l": leaf})
+    return key, out[:55] if len(out) >= 3 else []
+  except Exception:
+    return key, []
+
+
 def main() -> None:
   with open(EXT_CATALOG_PATH, encoding="utf-8") as f:
     ext = json.load(f)
-  ext_keys = {f"{it['source']}:{it['sourceId']}" for it in ext.get("items", [])}
+  items = ext.get("items", [])
+  ext_keys = {f"{it['source']}:{it['sourceId']}" for it in items}
 
   books: dict[str, list[dict]] = {}
 
-  # 1. Calibrate all curated flagship books that exist in our catalog
+  # 1. Calibrate verified curated fallback volumes present in our catalog
   active_curated = [spec for spec in CURATED_BOOK_SPECS if spec[0] in ext_keys]
-  print(f"Calibrating {len(active_curated)} curated TAS & Malabar reference volumes...")
-  with ThreadPoolExecutor(max_workers=6) as ex:
+  print(f"Calibrating {len(active_curated)} verified reference volumes...")
+  with ThreadPoolExecutor(max_workers=8) as ex:
     for item_key, entries, sc_count, total_l in ex.map(calibrate_curated_book, active_curated):
       if entries:
         books[item_key] = entries
         print(f"  [curated] {item_key}: {len(entries)} entries (scandata={sc_count}, leaves={total_l})")
 
-  # 2. Auto-extract TOCs for additional Kerala reference works in external_catalog.json
-  auto_ids = []
-  for it in ext.get("items", []):
-    if it["source"] != "ia":
-      continue
-    key = f"ia:{it['sourceId']}"
-    if key in books:
-      continue
-    title = (it.get("title") or "") + " " + (it.get("altTitle") or "")
-    if any(rx.search(title) for rx in AUTO_IA_CANDIDATE_PATTERNS):
-      auto_ids.append(it["sourceId"])
-  auto_ids = auto_ids[:25]
-  if auto_ids:
-    print(f"Auto-extracting TOCs from {len(auto_ids)} additional Kerala reference works...")
-    with ThreadPoolExecutor(max_workers=5) as ex:
-      for item_key, entries in ex.map(extract_auto_toc_for_ia, auto_ids):
+  # 2. Generic catalog-wide TOC extraction across ALL multi-page IA volumes
+  #    (series- and keyword-agnostic: prioritizes multi-volume works and 80-800pp
+  #     reference volumes over 1000pp unrelated catalogues).
+  title_prefix_counts: dict[str, int] = {}
+  for it in items:
+    if it.get("source") == "ia":
+      stem = re.sub(r"[\s,:\-–—]+(?:vol(?:ume)?s?\.?|parts?\.?|pt\.?|no\.?)\b.*$", "", str(it.get("title") or ""), flags=re.I).strip().lower()
+      if len(stem) >= 6:
+        title_prefix_counts[stem] = title_prefix_counts.get(stem, 0) + 1
+
+  def ia_priority(it: dict) -> tuple[int, int]:
+    stem = re.sub(r"[\s,:\-–—]+(?:vol(?:ume)?s?\.?|parts?\.?|pt\.?|no\.?)\b.*$", "", str(it.get("title") or ""), flags=re.I).strip().lower()
+    in_series = 1 if title_prefix_counts.get(stem, 0) >= 2 else 0
+    pp = int(it.get("pageCount") or 220)
+    in_sweet_spot = 1 if 80 <= pp <= 750 else 0
+    return (-in_series, -in_sweet_spot, -min(pp, 700))
+
+  ia_candidates = [
+      it for it in items
+      if it.get("source") == "ia"
+      and f"ia:{it['sourceId']}" not in books
+      and not str(it.get("sourceId", "")).startswith("bub_gb_")
+      and (it.get("pageCount") is None or int(it.get("pageCount") or 0) >= 50)
+  ]
+  ia_candidates.sort(key=ia_priority)
+  ia_ids = [it["sourceId"] for it in ia_candidates[:260]]
+  print(f"Generically scanning {len(ia_ids)} multi-page IA volumes for Tables of Contents...")
+  auto_ok = 0
+  with ThreadPoolExecutor(max_workers=16) as ex:
+    for item_key, entries in ex.map(extract_auto_toc_for_ia, ia_ids):
+      if entries:
+        books[item_key] = entries
+        auto_ok += 1
+        print(f"  [auto-ia] {item_key}: {len(entries)} entries")
+  print(f"  -> Auto-extracted TOCs from {auto_ok} IA volumes.")
+
+  # 3. Generic IIIF `structures` range extraction across Wellcome/BSB/EAP/Tuebingen
+  iiif_candidates = [
+      it for it in items
+      if it.get("source") in ("wc", "bsb", "tueb", "eap")
+      and it.get("manifestUrl")
+      and f"{it['source']}:{it['sourceId']}" not in books
+  ]
+  if iiif_candidates:
+    print(f"Scanning {len(iiif_candidates)} IIIF manifests for native `structures` TOCs...")
+    with ThreadPoolExecutor(max_workers=8) as ex:
+      for item_key, entries in ex.map(extract_iiif_structures_toc, iiif_candidates):
         if entries:
           books[item_key] = entries
-          print(f"  [auto]    {item_key}: {len(entries)} entries")
+          print(f"  [iiif]    {item_key}: {len(entries)} entries")
 
   entry_count = sum(len(v) for v in books.values())
   payload = {

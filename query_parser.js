@@ -3036,67 +3036,167 @@
   }
 
   /**
+   * Lowercases and strips Latin combining diacritics (U+0300..U+036F) while
+   * keeping an exact character-index map back to the original UTF-16 string.
+   * Preserves Indic vowel signs and virama untouched so Malayalam/Tamil
+   * codepoint matching stays exact.
+   *
+   * Example:
+   *   foldLatinDiacriticsWithMap('Tiruvallā')
+   *     -> { folded: 'tiruvalla', startMap: [0..8], endMap: [1..9] }
+   */
+  function foldLatinDiacriticsWithMap(str) {
+    const raw = String(str || '');
+    let folded = '';
+    const startMap = [];
+    const endMap = [];
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+      const code = ch.charCodeAt(0);
+      if (code >= 0x0300 && code <= 0x036f) {
+        if (endMap.length > 0) endMap[endMap.length - 1] = i + 1;
+        continue;
+      }
+      const decomp =
+        code > 127 && code < 0x0900 ? ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : ch;
+      const low = decomp.toLowerCase();
+      for (let k = 0; k < low.length; k++) {
+        folded += low[k];
+        startMap.push(i);
+        endMap.push(i + 1);
+      }
+    }
+    return { folded, startMap, endMap };
+  }
+
+  function foldLatinDiacritics(str) {
+    return foldLatinDiacriticsWithMap(str).folded;
+  }
+
+  function expandOcrSearchTerms(rawQuery) {
+    const baseList = Array.isArray(rawQuery)
+      ? rawQuery.map((q) => String(q || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+      : [String(rawQuery || '').replace(/\s+/g, ' ').trim()].filter(Boolean);
+    const out = [];
+    const seen = new Set();
+    const push = (t, isFallback) => {
+      const f = foldLatinDiacritics(t).replace(/\s+/g, ' ').trim();
+      if (!f || seen.has(f)) return;
+      seen.add(f);
+      out.push({ raw: t, folded: f, isFallback: Boolean(isFallback) });
+    };
+    for (let i = 0; i < baseList.length; i++) {
+      const q = baseList[i];
+      push(q, false);
+      if (/[a-z]/i.test(q)) {
+        const low = foldLatinDiacritics(q);
+        const deAsp = low
+          .replace(/\bth/g, 't')
+          .replace(/th(?=[aeiou])/g, 't')
+          .replace(/dh(?=[aeiou])/g, 'd')
+          .replace(/bh(?=[aeiou])/g, 'b')
+          .replace(/kh(?=[aeiou])/g, 'k')
+          .replace(/gh(?=[aeiou])/g, 'g')
+          .replace(/oo/g, 'u')
+          .replace(/ee/g, 'i');
+        if (deAsp !== low && deAsp.length >= 3) push(deAsp, true);
+        if (!low.includes(' ') && low.length >= 6 && low.endsWith('s') && !low.endsWith('ss')) {
+          push(low.slice(0, -1), true);
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
    * Searches parsed whole-book OCR pages for `rawQuery` (exact Unicode codepoints
-   * for Indic scripts, case-insensitive for Latin, whitespace-normalized).
+   * for Indic scripts, case- & diacritic-insensitive for Latin, with generic
+   * transliteration fallback when literal search returns 0 matches).
    * Returns `{ query, matches: [{ canvas, pageId, hits, snippet }], totalHits, pageMap }`.
    */
   function searchOcrBookPages(pages, rawQuery) {
-    const query = String(rawQuery || '')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const query = Array.isArray(rawQuery)
+      ? rawQuery.map((q) => String(q || '').trim()).filter(Boolean).join(' ')
+      : String(rawQuery || '')
+          .replace(/\s+/g, ' ')
+          .trim();
     const pageMap = new Map();
     if (!query || !Array.isArray(pages) || !pages.length) {
       return { query, matches: [], totalHits: 0, pageMap };
     }
-    const qLower = query.toLowerCase();
-    const qLen = qLower.length;
-    const matches = [];
-    let totalHits = 0;
-    for (let i = 0; i < pages.length; i++) {
-      const pg = pages[i];
-      if (!pg || !pg.lower) continue;
-      let pos = 0;
-      let hits = 0;
-      let firstIdx = -1;
-      while ((pos = pg.lower.indexOf(qLower, pos)) !== -1) {
-        if (firstIdx < 0) firstIdx = pos;
-        hits++;
-        pos += qLen;
+
+    const terms = expandOcrSearchTerms(rawQuery);
+    const primaryTerms = terms.filter((t) => !t.isFallback);
+    const fallbackTerms = terms.filter((t) => t.isFallback);
+
+    const runWithTerms = (termList) => {
+      const matches = [];
+      const pMap = new Map();
+      let totalHits = 0;
+      for (let i = 0; i < pages.length; i++) {
+        const pg = pages[i];
+        if (!pg || (!pg.lower && !pg.text)) continue;
+        if (pg.folded === undefined) {
+          pg.folded = foldLatinDiacritics(pg.text || pg.lower);
+        }
+        const hay = pg.folded;
+        let hits = 0;
+        let firstIdx = -1;
+        let firstLen = 0;
+        for (let t = 0; t < termList.length; t++) {
+          const needle = termList[t].folded;
+          const nLen = needle.length;
+          if (!nLen) continue;
+          let pos = 0;
+          while ((pos = hay.indexOf(needle, pos)) !== -1) {
+            if (firstIdx < 0 || pos < firstIdx) {
+              firstIdx = pos;
+              firstLen = nLen;
+            }
+            hits++;
+            pos += nLen;
+          }
+        }
+        if (hits > 0) {
+          const rawTxt = pg.text || '';
+          const start = Math.max(0, firstIdx - 24);
+          const end = Math.min(rawTxt.length, firstIdx + firstLen + 36);
+          const snippet =
+            (start > 0 ? '…' : '') + rawTxt.slice(start, end).trim() + (end < rawTxt.length ? '…' : '');
+          const rec = {
+            canvas: pg.canvas,
+            pageId: pg.pageId,
+            hits,
+            snippet,
+          };
+          matches.push(rec);
+          pMap.set(pg.canvas, rec);
+          totalHits += hits;
+        }
       }
-      if (hits > 0) {
-        const start = Math.max(0, firstIdx - 24);
-        const end = Math.min(pg.text.length, firstIdx + qLen + 36);
-        const snippet =
-          (start > 0 ? '…' : '') + pg.text.slice(start, end).trim() + (end < pg.text.length ? '…' : '');
-        const rec = {
-          canvas: pg.canvas,
-          pageId: pg.pageId,
-          hits,
-          snippet,
-        };
-        matches.push(rec);
-        pageMap.set(pg.canvas, rec);
-        totalHits += hits;
-      }
-    }
-    return { query, matches, totalHits, pageMap };
+      return { query, matches, totalHits, pageMap: pMap };
+    };
+
+    const res = runWithTerms(primaryTerms);
+    if (res.matches.length > 0 || !fallbackTerms.length) return res;
+    return runWithTerms([...primaryTerms, ...fallbackTerms]);
   }
 
   /**
    * Locates exact character highlight intervals `[start, end]` on each rendered
-   * OCR line for `rawQuery`, covering both intra-line hits and words/phrases that
-   * wrap across adjacent lines (either hyphen-less `break="no"` or space-joined).
+   * OCR line for `rawQuery` (string or array of terms), covering:
+   *   1. Direct intra-line & cross-line exact + Latin diacritic-folded matches
+   *      (e.g. `Tiruvalla` highlights `Tiruvallā` cleanly on exact character spans).
+   *   2. Generic transliteration/spelling fallbacks (`Thiruvalla` -> `Tiruvallā`)
+   *      and cross-script phonetic token matching (`തിരുവല്ല` -> `Tiruvallā`) when
+   *      literal matching finds no hits on the page.
    */
   function findOcrLineMatchRanges(lines, rawQuery) {
     const byLineId = new Map();
-    const query = String(rawQuery || '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!query || !Array.isArray(lines) || !lines.length) {
+    const terms = expandOcrSearchTerms(rawQuery);
+    if (!terms.length || !Array.isArray(lines) || !lines.length) {
       return { byLineId, firstLineId: '', hitCount: 0 };
     }
-    const qLower = query.toLowerCase();
-    const qLen = qLower.length;
     const addRange = (lineId, start, end) => {
       if (!(end > start)) return;
       let arr = byLineId.get(lineId);
@@ -3114,56 +3214,119 @@
       if (!firstLineId) firstLineId = lineId;
     };
 
-    // Pass 1: direct intra-line matches
-    for (let i = 0; i < lines.length; i++) {
-      const ln = lines[i];
-      if (!ln || !ln.text) continue;
-      const lower = ln.text.toLowerCase();
-      let pos = 0;
-      while ((pos = lower.indexOf(qLower, pos)) !== -1) {
-        addRange(ln.id, pos, pos + qLen);
-        recordHit(ln.id);
-        pos += qLen;
-      }
-    }
+    const foldedLines = lines.map((ln) =>
+      ln && ln.text ? foldLatinDiacriticsWithMap(ln.text) : { folded: '', startMap: [], endMap: [] }
+    );
 
-    // Pass 2: cross-line boundary matches (no-space word wrap and single-space phrase wrap)
-    for (let i = 0; i + 1 < lines.length; i++) {
-      const a = lines[i];
-      const b = lines[i + 1];
-      if (!a || !b || !a.text || !b.text) continue;
-      const aLow = a.text.toLowerCase();
-      const bLow = b.text.toLowerCase();
-      const aLen = aLow.length;
+    const matchSingleNeedle = (needle) => {
+      const qLen = needle.length;
+      if (!qLen) return 0;
+      let found = 0;
 
-      // Zero-gap wrap (e.g. `പരി` + `ജ്ഞാനം` matching `പരിജ്ഞാനം`)
-      const noGap = aLow + bLow;
-      let pos = Math.max(0, aLen - qLen + 1);
-      while ((pos = noGap.indexOf(qLower, pos)) !== -1 && pos < aLen) {
-        const end = pos + qLen;
-        if (end > aLen) {
-          addRange(a.id, pos, aLen);
-          addRange(b.id, 0, Math.min(bLenSafe(b.text), end - aLen));
-          recordHit(a.id);
-          pos = end;
-        } else {
-          pos += 1;
+      // Pass 1: direct intra-line matches (diacritic-folded with exact original indices)
+      for (let i = 0; i < lines.length; i++) {
+        const ln = lines[i];
+        const fl = foldedLines[i];
+        if (!ln || !fl.folded) continue;
+        let pos = 0;
+        while ((pos = fl.folded.indexOf(needle, pos)) !== -1) {
+          const origStart = fl.startMap[pos];
+          const origEnd = fl.endMap[pos + qLen - 1];
+          addRange(ln.id, origStart, origEnd);
+          recordHit(ln.id);
+          found++;
+          pos += qLen;
         }
       }
 
-      // Single-space phrase wrap (only needed when query contains whitespace)
-      if (qLower.indexOf(' ') >= 0) {
-        const spJoin = `${aLow} ${bLow}`;
-        let spPos = Math.max(0, aLen - qLen + 1);
-        while ((spPos = spJoin.indexOf(qLower, spPos)) !== -1 && spPos < aLen) {
-          const end = spPos + qLen;
-          if (end > aLen + 1) {
-            addRange(a.id, spPos, aLen);
-            addRange(b.id, 0, Math.min(bLenSafe(b.text), end - aLen - 1));
+      // Pass 2: cross-line boundary matches (no-space word wrap and single-space phrase wrap)
+      for (let i = 0; i + 1 < lines.length; i++) {
+        const a = lines[i];
+        const b = lines[i + 1];
+        const fa = foldedLines[i];
+        const fb = foldedLines[i + 1];
+        if (!a || !b || !fa.folded || !fb.folded) continue;
+        const aLen = fa.folded.length;
+
+        const noGap = fa.folded + fb.folded;
+        let pos = Math.max(0, aLen - qLen + 1);
+        while ((pos = noGap.indexOf(needle, pos)) !== -1 && pos < aLen) {
+          const end = pos + qLen;
+          if (end > aLen) {
+            const bEndIdx = Math.min(fb.endMap.length - 1, end - aLen - 1);
+            addRange(a.id, fa.startMap[pos], a.text.length);
+            if (bEndIdx >= 0) addRange(b.id, 0, fb.endMap[bEndIdx]);
             recordHit(a.id);
-            spPos = end;
+            found++;
+            pos = end;
           } else {
-            spPos += 1;
+            pos += 1;
+          }
+        }
+
+        if (needle.indexOf(' ') >= 0) {
+          const spJoin = `${fa.folded} ${fb.folded}`;
+          let spPos = Math.max(0, aLen - qLen + 1);
+          while ((spPos = spJoin.indexOf(needle, spPos)) !== -1 && spPos < aLen) {
+            const end = spPos + qLen;
+            if (end > aLen + 1) {
+              const bEndIdx = Math.min(fb.endMap.length - 1, end - aLen - 2);
+              addRange(a.id, fa.startMap[spPos], a.text.length);
+              if (bEndIdx >= 0) addRange(b.id, 0, fb.endMap[bEndIdx]);
+              recordHit(a.id);
+              found++;
+              spPos = end;
+            } else {
+              spPos += 1;
+            }
+          }
+        }
+      }
+      return found;
+    };
+
+    const baseList = Array.isArray(rawQuery)
+      ? rawQuery.map((q) => String(q || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+      : [String(rawQuery || '').replace(/\s+/g, ' ').trim()].filter(Boolean);
+
+    for (let b = 0; b < baseList.length; b++) {
+      const termGroup = expandOcrSearchTerms(baseList[b]);
+      const primary = termGroup.filter((t) => !t.isFallback);
+      const fallback = termGroup.filter((t) => t.isFallback);
+      let termFound = 0;
+      for (let i = 0; i < primary.length; i++) {
+        termFound += matchSingleNeedle(primary[i].folded);
+      }
+      if (termFound === 0) {
+        for (let i = 0; i < fallback.length; i++) {
+          termFound += matchSingleNeedle(fallback[i].folded);
+        }
+      }
+      // Pass 3: Cross-script phonetic token fallback per term when literal/spelling passes found 0 hits
+      if (termFound === 0) {
+        const words = baseList[b].split(/\s+/).filter((w) => w.length >= 3);
+        const targetKeys = [];
+        for (let w = 0; w < words.length; w++) {
+          const pk = phoneticKey(words[w]);
+          if (pk && pk.length >= 4) targetKeys.push(pk);
+        }
+        if (targetKeys.length > 0) {
+          const tokenRe = /[\p{L}\u0D00-\u0D7F\u0B80-\u0BFF\u0900-\u097F]+/gu;
+          for (let i = 0; i < lines.length; i++) {
+            const ln = lines[i];
+            if (!ln || !ln.text) continue;
+            tokenRe.lastIndex = 0;
+            let m;
+            while ((m = tokenRe.exec(ln.text)) !== null) {
+              const tok = m[0];
+              if (tok.length < 4) continue;
+              const tokPk = phoneticKey(tok);
+              if (!tokPk || tokPk.length < 4) continue;
+              if (targetKeys.some((tk) => tokPk === tk || tokPk.startsWith(tk) || tk.startsWith(tokPk))) {
+                addRange(ln.id, m.index, m.index + tok.length);
+                recordHit(ln.id);
+              }
+            }
           }
         }
       }

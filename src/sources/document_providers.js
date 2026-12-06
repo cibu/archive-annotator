@@ -109,15 +109,33 @@
         }
       : null;
 
-    // Discover CORS-accessible OCR derivative files
+    // Discover CORS-accessible OCR derivative files & BookReader DjVuXML metadata
+    const findFileEntry = (re) => files.find((x) => x && re.test(String(x.name || ''))) || null;
     const findFile = (re) => {
-      const f = files.find((x) => x && re.test(String(x.name || '')));
+      const f = findFileEntry(re);
       return f ? `https://archive.org/download/${encodeURIComponent(id)}/${encodeURIComponent(f.name)}` : '';
     };
+    const djvuXmlEntry = findFileEntry(/_djvu\.xml$/i);
+    const hocrTxtEntry = findFileEntry(/_hocr_searchtext\.txt\.gz$/i);
+    const djvuTxtEntry = findFileEntry(/_djvu\.txt$/i);
+    const abbyyEntry = findFileEntry(/_abbyy\.gz$/i);
+    const stemSource = hocrTxtEntry || djvuXmlEntry || djvuTxtEntry || abbyyEntry;
+    const insideDocStem = stemSource
+      ? String(stemSource.name)
+          .replace(/_hocr_searchtext\.txt\.gz$/i, '')
+          .replace(/_djvu\.xml$/i, '')
+          .replace(/_djvu\.txt$/i, '')
+          .replace(/_abbyy\.gz$/i, '')
+      : '';
     const ocrFiles = {
       pageIndexUrl: findFile(/_hocr_pageindex\.json\.gz$/i),
       searchTextUrl: findFile(/_hocr_searchtext\.txt\.gz$/i),
       djvuTxtUrl: findFile(/_djvu\.txt$/i),
+      djvuXmlName: djvuXmlEntry ? String(djvuXmlEntry.name) : '',
+      server: String((rawMeta && (rawMeta.d1 || rawMeta.server)) || ''),
+      dir: String((rawMeta && rawMeta.dir) || ''),
+      insideDocStem,
+      totalPages: parsedManifest.pages.length || 0,
     };
 
     const metaCells = [];
@@ -141,9 +159,13 @@
         : String(md.description || '').trim(),
       metaCells,
       pages: parsedManifest.pages || [],
+      toc: parsedManifest.toc || [],
       iiifManifest: manifestUrl,
       pdfFile,
-      ocrMeta: ocrFiles.pageIndexUrl || ocrFiles.djvuTxtUrl ? { kind: 'ia', id, ...ocrFiles } : null,
+      ocrMeta:
+        ocrFiles.pageIndexUrl || ocrFiles.djvuXmlName || ocrFiles.djvuTxtUrl
+          ? { kind: 'ia', id, ...ocrFiles }
+          : null,
       thumbnail: `https://archive.org/services/img/${encodeURIComponent(id)}`,
       itemUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
       externalLinks: [],
@@ -434,6 +456,7 @@
       abstract: resolvedAbstract || parsed.summary || '',
       metaCells,
       pages: parsed.pages || [],
+      toc: parsed.toc || [],
       iiifManifest: manifestUrl,
       pdfFile,
       ocrMeta,
