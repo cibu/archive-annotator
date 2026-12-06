@@ -326,6 +326,22 @@
     return item;
   }
 
+  function rebuildSeriesAndCopyLinks() {
+    P.linkEditionCopies(ITEMS);
+    SERIES_MAP_ALL = new Map();
+    const coalescedAll = P.coalesceEditionCopies(ITEMS);
+    for (let i = 0; i < coalescedAll.length; i++) {
+      const it = coalescedAll[i];
+      const sk = it.seriesInfo.key;
+      let list = SERIES_MAP_ALL.get(sk);
+      if (!list) {
+        list = [];
+        SERIES_MAP_ALL.set(sk, list);
+      }
+      list.push(it);
+    }
+  }
+
   function loadCatalogPayload(payload) {
     CATALOG = payload;
     const gpuraItems = (payload.rows || []).map(hydrateRow);
@@ -340,19 +356,12 @@
     });
     ITEMS_BY_ID = new Map();
     ITEMS_BY_SLUG = new Map();
-    SERIES_MAP_ALL = new Map();
     for (let i = 0; i < ITEMS.length; i++) {
       const it = ITEMS[i];
       ITEMS_BY_ID.set(it.id, it);
       if (it.slug) ITEMS_BY_SLUG.set(it.slug, it);
-      const sk = it.seriesInfo.key;
-      let list = SERIES_MAP_ALL.get(sk);
-      if (!list) {
-        list = [];
-        SERIES_MAP_ALL.set(sk, list);
-      }
-      list.push(it);
     }
+    rebuildSeriesAndCopyLinks();
     phoneticHydratedCount = 0;
     scheduleIdlePhoneticIndexing();
   }
@@ -370,13 +379,6 @@
       const it = extItems[i];
       ITEMS.push(it);
       ITEMS_BY_ID.set(it.id, it);
-      const sk = it.seriesInfo.key;
-      let list = SERIES_MAP_ALL.get(sk);
-      if (!list) {
-        list = [];
-        SERIES_MAP_ALL.set(sk, list);
-      }
-      list.push(it);
     }
     ITEMS.sort((a, b) => {
       const aNull = a.year === null;
@@ -385,6 +387,7 @@
       if (a.year !== b.year) return a.year - b.year;
       return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
     });
+    rebuildSeriesAndCopyLinks();
     // Reset pointer so newly merged items also get idle phonetic indexing
     phoneticHydratedCount = 0;
     scheduleIdlePhoneticIndexing();
@@ -1431,7 +1434,8 @@
   }
 
   function updateHeaderStatus(syncNote) {
-    const countStr = `${ITEMS.length.toLocaleString()} items`;
+    const uniqueCount = P.coalesceEditionCopies(ITEMS).length;
+    const countStr = `${uniqueCount.toLocaleString()} items`;
     if (syncNote) {
       elMetaLine.textContent = `${countStr} · ${syncNote}`;
       elMetaLine.classList.add('is-syncing');
@@ -1441,8 +1445,8 @@
     }
     if (elFooterSync) {
       elFooterSync.textContent = CATALOG.syncedAt
-        ? `${ITEMS.length.toLocaleString()} items indexed · Updated ${CATALOG.syncedAt}`
-        : `${ITEMS.length.toLocaleString()} items indexed`;
+        ? `${uniqueCount.toLocaleString()} editions (${ITEMS.length.toLocaleString()} copies) · Updated ${CATALOG.syncedAt}`
+        : `${uniqueCount.toLocaleString()} editions indexed`;
     }
   }
 
@@ -2432,9 +2436,13 @@
 
     sortItemsList(matched, f.sortBy, f.sortOrder);
 
+    const coalescedMatched = P.coalesceEditionCopies(matched);
+    const coalescedNonYear = P.coalesceEditionCopies(nonYearMatched);
+
     state.untypedMatchesCount = extraUntyped;
-    state.nonYearMatchedItems = nonYearMatched;
-    state.matchedItems = f.limit ? matched.slice(0, f.limit) : matched;
+    state.rawMatchedItems = matched;
+    state.nonYearMatchedItems = coalescedNonYear;
+    state.matchedItems = f.limit ? coalescedMatched.slice(0, f.limit) : coalescedMatched;
     state.groupedRows = P.groupSimilarItems(state.matchedItems);
     applySortAndColumns();
     if (!opts.preserveLimit) {
@@ -3098,7 +3106,7 @@
     }
 
     // 2a. Archive Sources (gpura.org, archive.org, ml.wikisource.org, etc.) -> Pop-Out SVG Donut + 3-State Legend
-    const srcPeerItems = hasSourceInteract ? computePeerItems('source') : matched;
+    const srcPeerItems = hasSourceInteract ? computePeerItems('source') : (state.rawMatchedItems || matched);
     const srcBuckets = new Map();
     for (let i = 0; i < srcPeerItems.length; i++) {
       const it = srcPeerItems[i];
@@ -12395,6 +12403,11 @@
     activeViewerControls = {
       isFullscreen: isViewerFullscreen,
       exitFullscreen,
+      getViewState: () => ({
+        page: activeIdx + 1,
+        zoom: zoomPct,
+        fullscreen: isViewerFullscreen(),
+      }),
       getSuggestContext: getViewerSuggestContext,
       toggleAnnotTool: (tool) => {
         if (pdfUseNative) return false;
@@ -12545,6 +12558,7 @@
       enterFullscreen(false);
     } else if (
       deepLink &&
+      !deepLink.silent &&
       (startPage > 1 ||
         zoomPct !== 100 ||
         pendingViewport ||
@@ -12583,6 +12597,7 @@
 
     if (
       deepLink &&
+      !deepLink.silent &&
       (annotations.length > 0 ||
         zoomPct !== 100 ||
         pendingViewport ||
@@ -12906,10 +12921,24 @@
     });
   }
 
+  function findModalNavIndex(itemId) {
+    const list = state.modalNavList;
+    const direct = list.indexOf(String(itemId));
+    if (direct >= 0) return direct;
+    const it = getItemById(itemId);
+    if (it && Array.isArray(it.editionCopies)) {
+      for (let i = 0; i < it.editionCopies.length; i++) {
+        const hit = list.indexOf(String(it.editionCopies[i].id));
+        if (hit >= 0) return hit;
+      }
+    }
+    return -1;
+  }
+
   function updateModalNavControls(itemId) {
     if (!elModalNav || !elModalPrev || !elModalNext || !elModalPos) return;
     const list = state.modalNavList;
-    const idx = list.indexOf(String(itemId));
+    const idx = findModalNavIndex(itemId);
     if (idx < 0 || list.length <= 1) {
       elModalNav.classList.add('is-hidden');
       return;
@@ -12923,7 +12952,7 @@
   function stepModalItem(delta) {
     if (state.modalItemId === null) return;
     const list = state.modalNavList;
-    const idx = list.indexOf(state.modalItemId);
+    const idx = findModalNavIndex(state.modalItemId);
     if (idx < 0) return;
     const nextIdx = idx + delta;
     if (nextIdx >= 0 && nextIdx < list.length) {
@@ -13044,6 +13073,9 @@
       : '';
 
     const siblings = SERIES_MAP_ALL.get(it.seriesInfo.key) || [];
+    const isSiblingCurrent = (sib) =>
+      sib.id === it.id ||
+      (Array.isArray(sib.editionCopies) && sib.editionCopies.some((c) => c.id === it.id));
     const seriesSection =
       siblings.length > 1
         ? `
@@ -13058,13 +13090,30 @@
                       ? P.stripLeadingYearPrefix(sib.seriesInfo.issueLabel, sib.year)
                       : sib.displayTitle
                   }`;
-                  return `<button type="button" class="sibling-btn${sib.id === it.id ? ' is-current' : ''}" data-jump-item="${escapeHtml(sib.id)}">${formatScriptHtml(lbl)}</button>`;
+                  return `<button type="button" class="sibling-btn${isSiblingCurrent(sib) ? ' is-current' : ''}" data-jump-item="${escapeHtml(sib.id)}">${formatScriptHtml(lbl)}</button>`;
                 })
                 .join('')}
             </div>
           </div>
         `
         : '';
+
+    const editionCopies = Array.isArray(it.editionCopies) && it.editionCopies.length > 1 ? it.editionCopies : null;
+    const copySwitcherHtml = editionCopies
+      ? `<div class="modal-copy-switcher" role="group" aria-label="Switch archive copy">
+          <span class="modal-copy-label">Copy</span>
+          ${editionCopies
+            .map((copy) => {
+              const isCur = copy.id === it.id;
+              const lbl = getSourceFacetLabel(copy.source);
+              const hasProofOcr = copy.source === 'ws' || (copy.source === 'gpura' && Boolean(copy.slug && ocrIndexReady && lookupOcrCorpusItem(copy.slug)));
+              const ocrTag = hasProofOcr ? '<span class="modal-copy-ocr-tag">OCR</span>' : '';
+              const ppHint = copy.pageCount ? ` (${copy.pageCount.toLocaleString()} pp)` : '';
+              return `<button type="button" class="modal-copy-btn${isCur ? ' is-active' : ''}" aria-pressed="${isCur ? 'true' : 'false'}" data-switch-copy-id="${escapeHtml(copy.id)}" title="View copy on ${escapeHtml(lbl)}${escapeHtml(ppHint)}${hasProofOcr ? ' with text OCR' : ''}">${escapeHtml(lbl)}${ocrTag}</button>`;
+            })
+            .join('')}
+        </div>`
+      : '';
 
     if (activeViewerControls) {
       activeViewerControls.cleanup();
@@ -13092,16 +13141,31 @@
       openModalCard.classList.toggle('is-expanded', Boolean(willExpandForOcr));
     }
 
-    const mirrorsHtml =
-      Array.isArray(it.mirrors) && it.mirrors.length > 0
-        ? it.mirrors
-            .map((m) => {
-              const mKey = Sources.makeItemKey(m.source, m.sourceId);
-              const mLink = Sources.getArchiveLink({ source: m.source, sourceId: m.sourceId, itemUrl: m.url || '' });
-              return `<button type="button" class="meta-pill-btn" data-open-mirror-key="${escapeHtml(mKey)}" title="Switch viewer to copy on ${escapeHtml(mLink.name)}"><span>${escapeHtml(m.label || mLink.label)}</span></button>`;
-            })
-            .join('')
-        : '';
+    const mirrorBtns = [];
+    const seenMirrorKeys = new Set([it.id]);
+    if (editionCopies) {
+      editionCopies.forEach((copy) => {
+        if (seenMirrorKeys.has(copy.id)) return;
+        seenMirrorKeys.add(copy.id);
+        const cLink = Sources.getArchiveLink(copy);
+        const ppNote = copy.pageCount ? ` (${copy.pageCount} pp)` : '';
+        mirrorBtns.push(
+          `<button type="button" class="meta-pill-btn" data-switch-copy-id="${escapeHtml(copy.id)}" title="Switch viewer to copy on ${escapeHtml(cLink.name)}"><span>${escapeHtml(getSourceFacetLabel(copy.source))}${escapeHtml(ppNote)}</span></button>`
+        );
+      });
+    }
+    if (Array.isArray(it.mirrors) && it.mirrors.length > 0) {
+      it.mirrors.forEach((m) => {
+        const mKey = Sources.makeItemKey(m.source, m.sourceId);
+        if (seenMirrorKeys.has(mKey)) return;
+        seenMirrorKeys.add(mKey);
+        const mLink = Sources.getArchiveLink({ source: m.source, sourceId: m.sourceId, itemUrl: m.url || '' });
+        mirrorBtns.push(
+          `<button type="button" class="meta-pill-btn" data-open-mirror-key="${escapeHtml(mKey)}" title="Switch viewer to copy on ${escapeHtml(mLink.name)}"><span>${escapeHtml(m.label || mLink.label)}</span></button>`
+        );
+      });
+    }
+    const mirrorsHtml = mirrorBtns.join('');
 
     const localMetaCells = [
       renderMetaCell('Publication Year', escapeHtml(yearDisplay)),
@@ -13148,6 +13212,7 @@
               </span>
               ${heroAuthorsHtml}
             </div>
+            ${copySwitcherHtml}
           </div>
         </div>
         <div class="modal-hero-side">
@@ -13202,6 +13267,28 @@
       btn.addEventListener('click', () => {
         const parsed = Sources.parseExternalUrl(btn.dataset.openMirrorKey || '');
         if (parsed) openExternalTarget(parsed);
+      });
+    });
+    elModalContent.querySelectorAll('[data-switch-copy-id]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const targetId = btn.dataset.switchCopyId;
+        if (!targetId || targetId === state.modalItemId) return;
+        const curView =
+          activeViewerControls && activeViewerControls.getViewState
+            ? activeViewerControls.getViewState()
+            : null;
+        openItemModal(
+          targetId,
+          curView
+            ? {
+                page: curView.page,
+                zoom: curView.zoom,
+                fullscreen: curView.fullscreen,
+                viewMode: 'iiif',
+                silent: true,
+              }
+            : undefined
+        );
       });
     });
     pushFocusScope('item-modal', openModalCard || elModalBackdrop, elModalClose);

@@ -727,6 +727,169 @@
     };
   }
 
+  const EDITION_ML_ORD_NUM = {
+    'ഒന്നാം': 1,
+    'രണ്ടാം': 2,
+    'മൂന്നാം': 3,
+    'നാലാം': 4,
+    'അഞ്ചാം': 5,
+    'ആറാം': 6,
+    'ഏഴാം': 7,
+    'എട്ടാം': 8,
+    'ഒമ്പതാം': 9,
+    'പത്താം': 10,
+  };
+  const EDITION_ROMAN_NUM = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10 };
+  const EDITION_SOURCE_PRIORITY = {
+    gpura: 0,
+    ws: 1,
+    ia: 2,
+    wc: 3,
+    tueb: 4,
+    bsb: 5,
+    eap: 6,
+    iiif: 7,
+    pdf: 8,
+  };
+
+  /**
+   * Extracts an explicit volume/part number (1..N, or 0 if unnumbered) so two
+   * distinct volumes published in the same year (e.g. Part 1 vs. Part 2) are
+   * never mistakenly merged as duplicate copies of the same edition.
+   */
+  function extractEditionPartNum(item) {
+    const info = (item && item.seriesInfo) || {};
+    const stripped = `${info.issueLabel || ''} ${(item && item.title) || ''}`.replace(
+      /\b(?:1[5-9]\d{2}|20[0-2]\d)\b/g,
+      ' '
+    );
+    for (const [word, num] of Object.entries(EDITION_ML_ORD_NUM)) {
+      if (new RegExp(`${word}\\s*(?:ഭാഗം|വാല്യം|ഖണ്ഡം|പുസ്തകം|ലക്കം|സംപുടം)`).test(stripped)) {
+        return num;
+      }
+    }
+    const mlNum = stripped.match(/(?:ഭാഗം|വാല്യം|ഖണ്ഡം|പുസ്തകം|ലക്കം|സംപുടം)\s*[-:.]?\s*(\d{1,3})/);
+    if (mlNum) return Number(mlNum[1]);
+    const mlOrd = stripped.match(/(\d{1,2})\s*-?\s*ാം\s*(?:ഭാഗം|വാല്യം|ഖണ്ഡം|പുസ്തകം)/);
+    if (mlOrd) return Number(mlOrd[1]);
+    const enVol = stripped.match(
+      /\b(?:vol(?:ume)?\.?|part\.?|pt\.?|no\.?|book|bk\.?)\s*[-:.#]?\s*(\d{1,3}|[ivx]{1,4})\b/i
+    );
+    if (enVol) {
+      const raw = enVol[1].toLowerCase();
+      return /^\d+$/.test(raw) ? Number(raw) : EDITION_ROMAN_NUM[raw] || 0;
+    }
+    return 0;
+  }
+
+  function areEditionPageCountsCompatible(a, b) {
+    if (!a.pageCount || !b.pageCount) return true;
+    const diff = Math.abs(a.pageCount - b.pageCount);
+    const tol = Math.max(12, Math.round(Math.min(a.pageCount, b.pageCount) * 0.12));
+    return diff <= tol;
+  }
+
+  /**
+   * Links exact same-edition copies held across different archives (e.g.
+   * 1874 Keralolpathi on gpura.org 120 pp and ml.wikisource.org 121 pp).
+   * Attaches a priority-ordered `item.editionCopies` array on every member of
+   * a 2+ archive cluster (and `null` on singleton editions).
+   */
+  function linkEditionCopies(items) {
+    if (!Array.isArray(items)) return [];
+    const byKeyYear = new Map();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      it.editionCopies = null;
+      if (!it || it.year === null || it.year === undefined || !it.seriesInfo) continue;
+      if (it.seriesInfo.key.startsWith('single:')) continue;
+      const ky = `${it.seriesInfo.key}|${it.year}`;
+      let list = byKeyYear.get(ky);
+      if (!list) {
+        list = [];
+        byKeyYear.set(ky, list);
+      }
+      list.push(it);
+    }
+
+    const clustersOut = [];
+    byKeyYear.forEach((list) => {
+      if (list.length < 2) return;
+      const srcSet = new Set(list.map((x) => x.source || 'gpura'));
+      if (srcSet.size < 2) return;
+
+      const withMeta = list.map((it) => ({ it, partNum: extractEditionPartNum(it) }));
+      const clusters = [];
+      for (let i = 0; i < withMeta.length; i++) {
+        const cur = withMeta[i];
+        const curSrc = cur.it.source || 'gpura';
+        let placed = false;
+        for (let c = 0; c < clusters.length; c++) {
+          const cl = clusters[c];
+          if (cl.some((x) => (x.it.source || 'gpura') === curSrc)) continue;
+          const ok = cl.every((x) => {
+            if (x.partNum !== cur.partNum) {
+              if (x.partNum > 0 && cur.partNum > 0) return false;
+              if (!x.it.pageCount || !cur.it.pageCount || !areEditionPageCountsCompatible(x.it, cur.it)) {
+                return false;
+              }
+            }
+            return areEditionPageCountsCompatible(x.it, cur.it);
+          });
+          if (ok) {
+            cl.push(cur);
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) clusters.push([cur]);
+      }
+
+      for (let c = 0; c < clusters.length; c++) {
+        if (clusters[c].length < 2) continue;
+        const members = clusters[c]
+          .map((x) => x.it)
+          .sort((a, b) => {
+            const pa = EDITION_SOURCE_PRIORITY[a.source || 'gpura'] ?? 99;
+            const pb = EDITION_SOURCE_PRIORITY[b.source || 'gpura'] ?? 99;
+            return pa !== pb ? pa - pb : String(a.id).localeCompare(String(b.id));
+          });
+        for (let m = 0; m < members.length; m++) {
+          members[m].editionCopies = members;
+        }
+        clustersOut.push(members);
+      }
+    });
+    return clustersOut;
+  }
+
+  /**
+   * Collapses any items belonging to the same multi-archive `editionCopies`
+   * cluster into one displayed row, picking the highest-priority copy among
+   * the items present in `items` (so filtering to `ml.wikisource.org` surfaces
+   * the Wikisource copy, while unfiltered views show one clean primary row).
+   */
+  function coalesceEditionCopies(items) {
+    if (!Array.isArray(items) || items.length <= 1) return Array.isArray(items) ? items.slice() : [];
+    const presentIds = new Set(items.map((it) => it && it.id));
+    const emittedClusters = new Set();
+    const out = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it) continue;
+      const cluster = it.editionCopies;
+      if (!Array.isArray(cluster) || cluster.length < 2) {
+        out.push(it);
+        continue;
+      }
+      if (emittedClusters.has(cluster)) continue;
+      emittedClusters.add(cluster);
+      const best = cluster.find((c) => presentIds.has(c.id)) || it;
+      out.push(best);
+    }
+    return out;
+  }
+
   /**
    * Strips redundant leading punctuation/underscores/dashes/invisible format
    * characters and any leading publication-year prefix that duplicates the Year
@@ -3127,6 +3290,9 @@
     matchesPhoneticQuery,
     splitForHighlight,
     extractSeriesInfo,
+    extractEditionPartNum,
+    linkEditionCopies,
+    coalesceEditionCopies,
     stripLeadingYearPrefix,
     groupSimilarItems,
     emptyFilter,

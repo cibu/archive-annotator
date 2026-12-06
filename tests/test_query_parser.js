@@ -1031,6 +1031,36 @@ assert.equal(blankF.seriesLabel, '');
   const kera = P.extractSeriesInfo('കേരളോല്പത്തി (1874)', 'ws:CiXIV125.pdf');
   assert.equal(kera.displayTitle, 'കേരളോല്പത്തി');
   assert.equal(kera.issueLabel, 'കേരളോല്പത്തി');
+
+  // Same-edition multi-archive copy linking & coalescing
+  const mockItems = [
+    { id: '411', source: 'gpura', title: 'കേരളോല്പത്തി', year: 1874, pageCount: 120 },
+    { id: 'ws:CiXIV125.pdf', source: 'ws', title: 'കേരളോല്പത്തി (1874)', year: 1874, pageCount: 121 },
+    { id: '373', source: 'gpura', title: 'സത്യവേദകഥകൾ ഭാഗം 1', year: 1869, pageCount: 170 },
+    { id: 'ws:CiXIV128-1.pdf', source: 'ws', title: 'സത്യവേദകഥകൾ ഒന്നാം ഖണ്ഡം', year: 1869, pageCount: 171 },
+    { id: 'ws:CiXIV128-2.pdf', source: 'ws', title: 'സത്യവേദകഥകൾ രണ്ടാം ഖണ്ഡം', year: 1869, pageCount: 141 },
+    { id: '15039', source: 'gpura', title: 'Travancore Archeological Series Vol. III-Part. I- K.V. Subrahmanya Aiyar', year: 1921, pageCount: 230 },
+    { id: 'ia:in.ernet.dli.2015.325385', source: 'ia', title: 'Travancore Archaeological Series', year: 1921, pageCount: null },
+  ].map((it) => ({ ...it, seriesInfo: P.extractSeriesInfo(it.title, it.id) }));
+
+  P.linkEditionCopies(mockItems);
+  // 1874 Keralolpathi merges cleanly (gpura first, ws second)
+  assert.equal(mockItems[0].editionCopies.length, 2);
+  assert.equal(mockItems[0].editionCopies[0].id, '411');
+  assert.equal(mockItems[0].editionCopies[1].id, 'ws:CiXIV125.pdf');
+  assert.equal(mockItems[1].editionCopies, mockItems[0].editionCopies);
+  // 1869 Sathyavedakathakal Part 1 merges, while Part 2 stays separate!
+  assert.equal(mockItems[2].editionCopies.length, 2);
+  assert.equal(mockItems[4].editionCopies, null);
+  // 1921 TAS Vol III (230 pp) and unnumbered IA item (null pp) stay separate!
+  assert.equal(mockItems[5].editionCopies, null);
+  assert.equal(mockItems[6].editionCopies, null);
+  // Coalescing collapses unfiltered list from 7 -> 5 while preserving filtered ws view
+  assert.equal(P.coalesceEditionCopies(mockItems).length, 5);
+  assert.deepEqual(
+    P.coalesceEditionCopies(mockItems.filter((x) => x.source === 'ws')).map((x) => x.id),
+    ['ws:CiXIV125.pdf', 'ws:CiXIV128-1.pdf', 'ws:CiXIV128-2.pdf']
+  );
 }
 
-console.log(`All ${cases.length + 168} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);
+console.log(`All ${cases.length + 178} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);
