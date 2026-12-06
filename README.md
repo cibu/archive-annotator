@@ -21,22 +21,28 @@ index.html                         Editorial UI shell (Light & Dark themes)
 style.css                          Editorial typography, charts & viewer styles
 catalog_data.js                    Granthappura base catalog snapshot
 data/external_catalog.json         Async-loaded curated dual-PD external catalog
+data/toc_index.json                Pre-extracted calibrated Table of Contents index
+data/pagefind/                     Static Pagefind OCR search shards (indic + latin) & manifest
 query_parser.js                    Natural-language, Malayalam/Manglish phonetic parser, series coalescing & v1-v4 permalinks
 src/
   sources/registry.js              Canonical archive registry, string keys, URL canonicalizer, citations & actions
   sources/iiif_parser.js           Universal IIIF Presentation v2/v3 parser, Image v2/v3 URL builder & Commons buckets
   sources/document_providers.js    Strategy-pattern DocumentProvider adapters (IA, Wikisource, EAP, Wellcome, BSB, Tuebingen, IIIF, PDF)
-  sources/ocr_providers.js         Multi-source OCR adapters (IA gzip UTF-8 byte-sliced OCR, Wikisource proofread text, BSB hOCR)
+  sources/ocr_providers.js         Multi-source OCR adapters (IA DjVuXML/hOCR codepoint-sliced OCR, Wikisource proofread text, BSB hOCR)
+  sources/content_search.js        TOC section matching & live cross-volume OCR search (IA inside.php, Wikisource, Gpura)
+  sources/pagefind_search.js       Lazy dual-shard Pagefind WASM client (exactDiacritics for Indic, diacritic-folding for Latin)
   permalink_v5.js                  Collision-free ?p=~<b64u> v5 multi-archive permalink codec (100% compatible with v1-v4)
   ui/open_url_dialog.js            Open & Annotate Any URL dialog with Google Books mirror resolver
 app.js                             Catalog hydration, charts, table/grid views, viewer & cross-pane annotator
 scripts/
   sync_catalog.py                  Refreshes Granthappura base snapshot (catalog_data.js)
   sync_external.py                 Curates & deduplicates dual-PD external catalog (data/external_catalog.json)
+  extract_toc.py                   Extracts & calibrates book Tables of Contents (data/toc_index.json)
+  build_pagefind_shards.py         Builds incremental static Pagefind OCR shards (data/pagefind/)
   serve_cloudtop.py                Local static + live-proxy dev server
 tests/
-  test_query_parser.js             192 parser, phonetic, series, OCR & legacy permalink assertions
-  test_multi_archive.js            Multi-archive registry, IIIF v2/v3, OCR & v5 permalink tests
+  test_query_parser.js             Parser, phonetic, series, OCR & legacy permalink assertions
+  test_multi_archive.js            Multi-archive registry, IIIF v2/v3, OCR, TOC, Pagefind & v5 permalink tests
 ```
 
 ## Running Locally & Testing
@@ -47,9 +53,10 @@ node tests/test_query_parser.js
 node tests/test_multi_archive.js
 ```
 
-## Refreshing Catalog Snapshots
+## Refreshing Catalog & Search Indexes
 
 ```bash
 python3 scripts/sync_catalog.py --fetch-api --merge-existing catalog_data.js --output catalog_data.js
 python3 scripts/sync_external.py
+python3 scripts/build_pagefind_shards.py --scope pilot --skip-if-unchanged
 ```

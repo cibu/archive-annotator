@@ -1,0 +1,79 @@
+name: Rebuild Pagefind OCR Search Shards
+
+on:
+  schedule:
+    # Weekly Sunday 03:00 UTC check for newly added Granthappura Corpus or catalog books
+    - cron: '0 3 * * 0'
+  push:
+    branches: [main]
+    paths:
+      - 'data/external_catalog.json'
+      - 'scripts/build_pagefind_shards.py'
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Index scope (pilot or full)'
+        required: false
+        default: 'pilot'
+        type: choice
+        options:
+          - pilot
+          - full
+      force:
+        description: 'Force rebuild even if upstream manifest fingerprint is unchanged'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rebuild-pagefind
+  cancel-in-progress: false
+
+jobs:
+  build-shards:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Restore incremental OCR book cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/archive_annotator_pf_cache
+          key: pagefind-ocr-cache-v1-${{ github.run_id }}
+          restore-keys: |
+            pagefind-ocr-cache-v1-
+
+      - name: Build Pagefind shards
+        run: |
+          SCOPE="${{ github.event.inputs.scope || 'pilot' }}"
+          EXTRA_ARGS=""
+          if [ "${{ github.event.inputs.force }}" != "true" ]; then
+            EXTRA_ARGS="--skip-if-unchanged"
+          fi
+          python3 scripts/build_pagefind_shards.py \
+            --scope "$SCOPE" \
+            --cache-dir /tmp/archive_annotator_pf_cache \
+            $EXTRA_ARGS
+
+      - name: Commit updated shards if changed
+        run: |
+          if git status --porcelain data/pagefind | grep -q .; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add data/pagefind
+            BOOKS=$(python3 -c "import json; print(json.load(open('data/pagefind/manifest.json'))['totalBooks'])")
+            PAGES=$(python3 -c "import json; print(json.load(open('data/pagefind/manifest.json'))['totalPages'])")
+            git commit -m "Update Pagefind OCR shards (${BOOKS} books, ${PAGES} pages)"
+            git push
+          else
+            echo "No shard changes to commit."
+          fi

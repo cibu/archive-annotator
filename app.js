@@ -7,6 +7,7 @@
   const DocProviders = window.ArchiveDocuments;
   const OcrProviders = window.ArchiveOcr;
   const ContentSearch = window.ArchiveContentSearch;
+  const PagefindSearch = window.ArchivePagefindSearch;
   const UrlDialog = window.ArchiveUrlDialog;
 
   let CATALOG = window.GPURA_CATALOG || {
@@ -4646,6 +4647,9 @@
     if (it.source === 'gpura' && it.slug && ocrIndexReady && lookupOcrCorpusItem(it.slug)) {
       return true;
     }
+    if (Array.isArray(it.copies) && it.copies.some((c) => c && c !== it && isItemFullTextSearchable(c))) {
+      return true;
+    }
     return false;
   }
 
@@ -4684,8 +4688,82 @@
     `;
   }
 
-  async function runLiveInsideSearch({ items, query, resultsEl, statusEl, stopBtn, slotKey }) {
-    if (!ContentSearch || !resultsEl || !statusEl) return;
+  function resolvePagefindItem(metaId, metaSlug) {
+    const idStr = String(metaId || '').trim();
+    if (idStr && ITEMS_BY_ID.has(idStr)) return ITEMS_BY_ID.get(idStr);
+    const slugStr = String(metaSlug || '').trim();
+    if (slugStr && ITEMS_BY_SLUG.has(slugStr)) return ITEMS_BY_SLUG.get(slugStr);
+    if (slugStr && ITEMS_BY_ID.has(`ia:${slugStr}`)) return ITEMS_BY_ID.get(`ia:${slugStr}`);
+    if (idStr.startsWith('gpura:') && ITEMS_BY_SLUG.has(idStr.slice(6))) {
+      return ITEMS_BY_SLUG.get(idStr.slice(6));
+    }
+    return null;
+  }
+
+  let emptyPfTimer = null;
+
+  function scheduleEmptyPagefindSearch(rawQuery) {
+    if (emptyPfTimer) {
+      clearTimeout(emptyPfTimer);
+      emptyPfTimer = null;
+    }
+    abortInsideSearch('empty-pf');
+    const clean = String(rawQuery || '').trim();
+    if (!clean || !PagefindSearch) return;
+
+    emptyPfTimer = setTimeout(async () => {
+      emptyPfTimer = null;
+      const statusEl = document.getElementById('empty-pf-status');
+      const resultsEl = document.getElementById('empty-pf-results');
+      if (!statusEl || !resultsEl || state.query.trim() !== clean) return;
+
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      if (ctrl) state.insideSearchAborts.set('empty-pf', ctrl);
+      statusEl.textContent = `Searching full OCR text index for “${clean}”…`;
+
+      try {
+        const res = await PagefindSearch.search(clean, {
+          signal: ctrl ? ctrl.signal : undefined,
+          resolveItem: resolvePagefindItem,
+          maxBooks: 15,
+          maxSnippetsPerBook: 4,
+        });
+        if (ctrl && ctrl.signal.aborted) return;
+        if (!document.body.contains(resultsEl)) return;
+        if (!res || !res.available) {
+          statusEl.textContent = '';
+          resultsEl.classList.add('is-hidden');
+          return;
+        }
+        if (!res.results.length) {
+          statusEl.textContent = `0 matches in ${res.indexedBooks} indexed OCR volumes (${res.elapsedMs}ms). Try Wikisource or Internet Archive full text below.`;
+          resultsEl.classList.add('is-hidden');
+          return;
+        }
+        const totalPages = res.results.reduce((acc, r) => acc + r.pageCountHits, 0);
+        const variantHint =
+          res.matchedVariants && res.matchedVariants.length && res.matchedVariants[0].toLowerCase() !== clean.toLowerCase()
+            ? ` (matched “${res.matchedVariants[0]}”)`
+            : '';
+        statusEl.textContent = `Found ${totalPages} matching ${totalPages === 1 ? 'page' : 'pages'} across ${res.results.length} of ${res.indexedBooks} indexed OCR volumes${variantHint} (${res.elapsedMs}ms)`;
+        resultsEl.innerHTML = res.results
+          .map((bookRes) => renderInsideBookMatchCardHtml(bookRes, clean))
+          .join('');
+        resultsEl.classList.remove('is-hidden');
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') {
+          if (statusEl) statusEl.textContent = '';
+        }
+      } finally {
+        if (state.insideSearchAborts.get('empty-pf') === ctrl) {
+          state.insideSearchAborts.delete('empty-pf');
+        }
+      }
+    }, 160);
+  }
+
+  async function runLiveInsideSearch({ items, query, resultsEl, statusEl, stopBtn, slotKey, useGlobalIndex }) {
+    if ((!ContentSearch && !PagefindSearch) || !resultsEl || !statusEl) return;
     const clean = String(query || '').trim();
     if (!clean) {
       statusEl.textContent = 'Enter a place, name, or phrase to search inside full text.';
@@ -4695,6 +4773,92 @@
     const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     if (ctrl) state.insideSearchAborts.set(slotKey, ctrl);
     if (stopBtn) stopBtn.classList.remove('is-hidden');
+
+    resultsEl.innerHTML = '';
+    resultsEl.classList.remove('is-hidden');
+
+    // 1. Instant local Pagefind shard lookup (global or scoped to narrowed volumes)
+    let pfManifest = null;
+    if (PagefindSearch) {
+      pfManifest = await PagefindSearch.loadManifest().catch(() => null);
+      if (ctrl && ctrl.signal.aborted) return;
+    }
+
+    if (useGlobalIndex) {
+      if (!pfManifest) {
+        if (stopBtn) stopBtn.classList.add('is-hidden');
+        resultsEl.classList.add('is-hidden');
+        statusEl.textContent = 'Narrow results to 80 volumes or fewer to search live upstream OCR.';
+        return;
+      }
+      const f = state.filter || {};
+      const hasUserFilter = Boolean(
+        state.query.trim() ||
+        f.yearMin !== null ||
+        f.yearMax !== null ||
+        f.pagesMin !== null ||
+        f.pagesMax !== null ||
+        f.multilingual ||
+        f.authorQuery ||
+        f.script ||
+        f.seriesKey ||
+        f.seriesMode ||
+        (f.types && f.types.length) ||
+        (f.excludeTypes && f.excludeTypes.length) ||
+        (f.languages && f.languages.length) ||
+        (f.excludeLanguages && f.excludeLanguages.length) ||
+        (f.sources && f.sources.length) ||
+        (f.excludeSources && f.excludeSources.length) ||
+        (f.collections && f.collections.length) ||
+        (f.excludeCollections && f.excludeCollections.length) ||
+        (f.excludeAuthors && f.excludeAuthors.length) ||
+        (f.scripts && f.scripts.length) ||
+        (f.excludeScripts && f.excludeScripts.length)
+      );
+      let restrictIds = null;
+      if (hasUserFilter && Array.isArray(items) && items.length > 0) {
+        restrictIds = new Set();
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          if (!it) continue;
+          restrictIds.add(String(it.id));
+          if (Array.isArray(it.copies)) {
+            for (let c = 0; c < it.copies.length; c++) {
+              if (it.copies[c] && it.copies[c].id) restrictIds.add(String(it.copies[c].id));
+            }
+          }
+        }
+      }
+      statusEl.textContent = `Searching indexed OCR texts (${pfManifest.totalBooks} volumes)…`;
+      try {
+        const pfRes = await PagefindSearch.search(clean, {
+          signal: ctrl ? ctrl.signal : undefined,
+          restrictIds,
+          resolveItem: resolvePagefindItem,
+          maxBooks: 25,
+          maxSnippetsPerBook: 4,
+        });
+        if (ctrl && ctrl.signal.aborted) return;
+        if (!pfRes.results.length) {
+          resultsEl.innerHTML = `<div class="inside-book-card"><span class="inside-hit-snippet">No indexed OCR hits found for “${escapeHtml(clean)}” across ${pfRes.indexedBooks} indexed volumes. Narrow to a series to run live archive search.</span></div>`;
+          statusEl.textContent = `0 hits in ${pfRes.indexedBooks} indexed volumes (${pfRes.elapsedMs}ms)`;
+        } else {
+          const pagesHit = pfRes.results.reduce((acc, r) => acc + r.pageCountHits, 0);
+          resultsEl.innerHTML = pfRes.results
+            .map((bookRes) => renderInsideBookMatchCardHtml(bookRes, clean))
+            .join('');
+          statusEl.textContent = `Found ${pagesHit} matching ${pagesHit === 1 ? 'page' : 'pages'} across ${pfRes.results.length} of ${pfRes.indexedBooks} indexed volumes (${pfRes.elapsedMs}ms)`;
+        }
+      } catch (err) {
+        if (!err || err.name !== 'AbortError') {
+          statusEl.textContent = 'Full-text index search failed.';
+        }
+      } finally {
+        if (state.insideSearchAborts.get(slotKey) === ctrl) state.insideSearchAborts.delete(slotKey);
+        if (stopBtn) stopBtn.classList.add('is-hidden');
+      }
+      return;
+    }
 
     // Ensure Gpura OCR index is loaded if any gpura.org items are in scope
     if (items.some((x) => x && x.source === 'gpura') && !ocrIndexReady) {
@@ -4711,15 +4875,76 @@
       return;
     }
 
+    let renderedBooks = 0;
+    let totalHitCount = 0;
+    const renderedIds = new Set();
+
+    // Hybrid acceleration: check static Pagefind shards first for any volumes in scope
+    let liveQueue = searchable;
+    if (pfManifest && pfManifest.allBookIds && pfManifest.allBookIds.size > 0) {
+      const pfScopeIds = new Set();
+      const notInShard = [];
+      for (let i = 0; i < searchable.length; i++) {
+        const it = searchable[i];
+        const copyIds = [String(it.id)];
+        if (Array.isArray(it.copies)) {
+          for (let c = 0; c < it.copies.length; c++) {
+            if (it.copies[c] && it.copies[c].id) copyIds.push(String(it.copies[c].id));
+          }
+        }
+        const matchedCopyId = copyIds.find((cid) => pfManifest.allBookIds.has(cid));
+        if (matchedCopyId) {
+          copyIds.forEach((cid) => pfScopeIds.add(cid));
+        } else {
+          notInShard.push(it);
+        }
+      }
+      if (pfScopeIds.size > 0) {
+        statusEl.textContent = `Searching ${pfScopeIds.size} indexed ${pfScopeIds.size === 1 ? 'volume' : 'volumes'}…`;
+        try {
+          const pfRes = await PagefindSearch.search(clean, {
+            signal: ctrl ? ctrl.signal : undefined,
+            restrictIds: pfScopeIds,
+            resolveItem: resolvePagefindItem,
+            maxBooks: pfScopeIds.size,
+            maxSnippetsPerBook: 4,
+          });
+          if (ctrl && ctrl.signal.aborted) return;
+          for (let i = 0; i < pfRes.results.length; i++) {
+            const br = pfRes.results[i];
+            renderedBooks++;
+            totalHitCount += br.totalHits;
+            renderedIds.add(String(br.item.id));
+            resultsEl.insertAdjacentHTML('beforeend', renderInsideBookMatchCardHtml(br, clean));
+          }
+        } catch (err) {
+          if (err && err.name === 'AbortError') return;
+        }
+        liveQueue = notInShard;
+      }
+    }
+
+    if (!liveQueue.length) {
+      if (renderedBooks === 0) {
+        resultsEl.innerHTML = `<div class="inside-book-card"><span class="inside-hit-snippet">No full-text OCR hits found for “${escapeHtml(clean)}” across ${searchable.length} searchable ${searchable.length === 1 ? 'volume' : 'volumes'}. Try an alternate spelling or shorter root word.</span></div>`;
+        statusEl.textContent = `0 hits across ${searchable.length} indexed ${searchable.length === 1 ? 'volume' : 'volumes'}`;
+      } else {
+        statusEl.textContent = `Found ${totalHitCount} ${totalHitCount === 1 ? 'hit' : 'hits'} across ${renderedBooks} of ${searchable.length} indexed ${searchable.length === 1 ? 'volume' : 'volumes'}`;
+      }
+      if (state.insideSearchAborts.get(slotKey) === ctrl) state.insideSearchAborts.delete(slotKey);
+      if (stopBtn) stopBtn.classList.add('is-hidden');
+      return;
+    }
+
     const variants = ContentSearch.expandQueryVariants(clean);
     const variantNote = variants.length > 1 ? ` (also checking "${variants[1]}")` : '';
-    resultsEl.innerHTML = '';
-    resultsEl.classList.remove('is-hidden');
-    statusEl.textContent = `Searching inside ${searchable.length} ${searchable.length === 1 ? 'volume' : 'volumes'}${variantNote}…`;
+    const indexedDone = searchable.length - liveQueue.length;
+    statusEl.textContent = indexedDone
+      ? `Checked ${indexedDone} indexed · searching ${liveQueue.length} live ${liveQueue.length === 1 ? 'volume' : 'volumes'}${variantNote}…`
+      : `Searching inside ${liveQueue.length} ${liveQueue.length === 1 ? 'volume' : 'volumes'}${variantNote}…`;
 
-    let renderedBooks = 0;
     try {
-      const summary = await ContentSearch.searchInsideItems(searchable, clean, {
+      const summary = await ContentSearch.searchInsideItems(liveQueue, clean, {
         signal: ctrl ? ctrl.signal : undefined,
         concurrency: 5,
         maxSnippetsPerBook: 4,
@@ -4728,12 +4953,15 @@
         searchGpuraOcrBook: (fullText, q) => P.searchOcrBook(fullText, q),
         onBookMatch: (bookRes) => {
           if (ctrl && ctrl.signal.aborted) return;
+          if (renderedIds.has(String(bookRes.item.id))) return;
+          renderedIds.add(String(bookRes.item.id));
           renderedBooks++;
+          totalHitCount += bookRes.totalHits;
           resultsEl.insertAdjacentHTML('beforeend', renderInsideBookMatchCardHtml(bookRes, clean));
         },
-        onProgress: ({ done, total, matchedBooks, totalHits }) => {
+        onProgress: ({ done, total }) => {
           if (ctrl && ctrl.signal.aborted) return;
-          statusEl.textContent = `Searched ${done} / ${total} · ${totalHits} ${totalHits === 1 ? 'hit' : 'hits'} in ${matchedBooks} ${matchedBooks === 1 ? 'volume' : 'volumes'}`;
+          statusEl.textContent = `Searched ${indexedDone + done} / ${indexedDone + total} · ${totalHitCount} ${totalHitCount === 1 ? 'hit' : 'hits'} in ${renderedBooks} ${renderedBooks === 1 ? 'volume' : 'volumes'}`;
         },
       });
       if (ctrl && ctrl.signal.aborted) {
@@ -4742,7 +4970,7 @@
         resultsEl.innerHTML = `<div class="inside-book-card"><span class="inside-hit-snippet">No full-text OCR hits found for “${escapeHtml(clean)}” across ${searchable.length} searchable ${searchable.length === 1 ? 'volume' : 'volumes'}. Try an alternate spelling or shorter root word.</span></div>`;
         statusEl.textContent = `0 hits across ${searchable.length} ${searchable.length === 1 ? 'volume' : 'volumes'}`;
       } else {
-        statusEl.textContent = `Found ${summary.totalHits} ${summary.totalHits === 1 ? 'hit' : 'hits'} across ${renderedBooks} of ${searchable.length} ${searchable.length === 1 ? 'volume' : 'volumes'}`;
+        statusEl.textContent = `Found ${totalHitCount} ${totalHitCount === 1 ? 'hit' : 'hits'} across ${renderedBooks} of ${searchable.length} ${searchable.length === 1 ? 'volume' : 'volumes'}`;
       }
     } catch (err) {
       if (!err || err.name !== 'AbortError') {
@@ -5434,16 +5662,17 @@
       elBtnUntyped.classList.add('is-hidden');
     }
 
-    // Show "Search inside text" button when results are narrowed to 1..80 volumes
-    const canSearchInsideResults =
-      Boolean(ContentSearch) && totalItems >= 1 && totalItems <= 80;
+    // Show "Search inside text" button (Pagefind-backed globally, or live hybrid for 1..80 volumes)
+    const isNarrowScope = Boolean(ContentSearch) && totalItems >= 1 && totalItems <= 80;
+    const canSearchInsideResults = isNarrowScope || (Boolean(PagefindSearch) && totalItems >= 1);
     if (elBtnSearchInside) {
       elBtnSearchInside.classList.toggle('is-hidden', !canSearchInsideResults);
       if (canSearchInsideResults) {
-        const lbl =
-          totalItems === 1
+        const lbl = isNarrowScope
+          ? totalItems === 1
             ? 'Search inside this volume'
-            : `Search inside ${totalItems} volumes`;
+            : `Search inside ${totalItems} volumes`
+          : 'Search full text';
         const lblEl = elBtnSearchInside.querySelector('#btn-search-inside-label') || elBtnSearchInside.querySelector('span');
         if (lblEl) lblEl.textContent = lbl;
       } else {
@@ -5473,13 +5702,15 @@
       ? `https://archive.org/search?query=${encodeURIComponent(emptyQueryText)}&sin=TXT`
       : '';
     const emptyWsFallbackHtml =
-      emptyQueryText && ContentSearch
+      emptyQueryText && (ContentSearch || PagefindSearch)
         ? `<div class="empty-ws-search-wrap">
-             <div class="empty-ws-btn-row" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center">
+             <div id="empty-pf-status" class="inside-search-status" aria-live="polite"></div>
+             <div id="empty-pf-results" class="inside-search-results is-hidden" style="width:100%;max-width:760px;text-align:left"></div>
+             <div class="empty-ws-btn-row" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:6px">
                <button type="button" class="btn-secondary" id="btn-empty-ws-search">Search “${escapeHtml(emptyQueryText)}” inside Malayalam Wikisource texts</button>
                <a class="btn-secondary" href="${escapeHtml(iaFtsUrl)}" target="_blank" rel="noopener noreferrer" title="Search full book text across Internet Archive (paste any result URL into Open URL to read & annotate here)">Search inside Internet Archive texts ↗</a>
              </div>
-             <div class="inside-search-status" style="white-space:normal;max-width:620px;line-height:1.45">Tip: the main bar searches titles, authors, and indexed Tables of Contents. To search full OCR text live inside Archive Annotator, narrow to a series or up to 80 volumes first and use <strong>Search inside volumes</strong>.</div>
+             <div class="inside-search-status" style="white-space:normal;max-width:620px;line-height:1.45">Tip: the main bar searches titles, authors, indexed Tables of Contents, and indexed OCR full text. For books not yet in the OCR index, narrow to a series or up to 80 volumes and use <strong>Search inside volumes</strong>.</div>
              <div id="empty-ws-status" class="inside-search-status" aria-live="polite"></div>
              <div id="empty-ws-results" class="inside-search-results is-hidden" style="width:100%;max-width:760px;text-align:left"></div>
            </div>`
@@ -5491,7 +5722,7 @@
       renderTableHeader(cols);
 
       if (slice.length === 0) {
-        elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">No matching archive titles or indexed sections. Try broadening the years, spelling, or search inside a series.${emptyWsFallbackHtml}</td></tr>`;
+        elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">No matching archive titles or indexed sections.${emptyWsFallbackHtml}</td></tr>`;
       } else {
         elTbody.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms);
       }
@@ -5504,6 +5735,12 @@
       } else {
         elGridWrap.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms);
       }
+    }
+
+    if (slice.length === 0 && emptyQueryText && PagefindSearch) {
+      scheduleEmptyPagefindSearch(emptyQueryText);
+    } else {
+      scheduleEmptyPagefindSearch('');
     }
 
     state.renderedCount = slice.length;
@@ -16000,7 +16237,7 @@
       }
     };
 
-    // Toolbar "Search inside N volumes" toggle + panel form
+    // Toolbar "Search inside N volumes" / "Search full text" toggle + panel form
     if (elBtnSearchInside && elResultsInsidePanel) {
       elBtnSearchInside.addEventListener('click', () => {
         state.insideSearchPanelOpen = !state.insideSearchPanelOpen;
@@ -16008,6 +16245,9 @@
         elBtnSearchInside.setAttribute('aria-expanded', String(state.insideSearchPanelOpen));
         elResultsInsidePanel.classList.toggle('is-hidden', !state.insideSearchPanelOpen);
         if (state.insideSearchPanelOpen && elResultsInsideInput) {
+          if (!elResultsInsideInput.value.trim() && state.query.trim()) {
+            elResultsInsideInput.value = state.query.trim();
+          }
           elResultsInsideInput.focus({ preventScroll: true });
         } else {
           abortInsideSearch('results');
@@ -16024,6 +16264,7 @@
           statusEl: elResultsInsideStatus,
           stopBtn: elResultsInsideStop,
           slotKey: 'results',
+          useGlobalIndex: state.matchedItems.length > 80,
         });
       });
     }

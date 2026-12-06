@@ -15,6 +15,7 @@ const Iiif = require('../src/sources/iiif_parser.js');
 const Ocr = require('../src/sources/ocr_providers.js');
 const PermV5 = require('../src/permalink_v5.js');
 const ContentSearch = require('../src/sources/content_search.js');
+const PagefindSearch = require('../src/sources/pagefind_search.js');
 
 let passed = 0;
 function check(label, fn) {
@@ -463,6 +464,62 @@ check('findOcrLineMatchRanges highlights diacritics, de-aspirated transliteratio
   const r5 = P.findOcrLineMatchRanges(lines, 'Keralolpathi');
   assert.equal(r5.hitCount, 1);
   assert.equal(r5.firstLineId, 'l3');
+});
+
+// 8. Static Pagefind shard client helpers & manifest integrity
+check('PagefindSearch normalizes Malayalam chillu, /nta/, dot-reph, and joiners identically to Python builder', () => {
+  assert.equal(PagefindSearch.hasIndicScript('അക്ഷരകാണ്ഡം'), true);
+  assert.equal(PagefindSearch.hasIndicScript('Royal Asiatic Society'), false);
+  // Legacy ZWJ chillu (ന + ് + ZWJ -> ൻ), ൻ്റെ / ൻെറ -> ന്റെ, dot-reph ◌ൎ -> ർ, strip ZWNJ
+  assert.equal(PagefindSearch.normalizeQueryForIndex('പുത്രന്\u200d'), 'പുത്രൻ');
+  assert.equal(PagefindSearch.normalizeQueryForIndex('നിൻ്റെ നിൻെറ മാൎജെരി റൈസ്\u200c'), 'നിന്റെ നിന്റെ മാർജെരി റൈസ്');
+});
+
+check('PagefindSearch parses #p-N anchors, sanitizes snippet HTML, and rejects reverse-prefix noise', () => {
+  assert.equal(PagefindSearch.parseAnchorPage('p-95', '81-100'), 95);
+  assert.equal(PagefindSearch.parseAnchorPage('', '81-100'), 81);
+  assert.equal(
+    PagefindSearch.sanitizeSnippetHtml('hello <mark>Royal</mark> <script>alert(1)</script> Society'),
+    'hello <mark>Royal</mark> alert(1) Society'
+  );
+  // Must block noisy partial-prefix fallback (Thiruvalla matching OCR garbage "th«ir")
+  assert.equal(PagefindSearch.snippetMatchesQuery('are <mark>th«ir</mark> Slaves', 'Thiruvalla', false), false);
+  // Must allow diacritic-folded exact/prefix matches and Malayalam agglutinative suffixes
+  assert.equal(PagefindSearch.snippetMatchesQuery('Illam at <mark>Tiruvallā</mark> temple', 'Tiruvalla', false), true);
+  assert.equal(PagefindSearch.snippetMatchesQuery('സ്കാൾക്കാസ <mark>വ്യവഹാരങ്ങളും</mark>', 'വ്യവഹാര', true), true);
+  assert.equal(PagefindSearch.snippetMatchesQuery('fragment <mark>അ</mark> noise', 'അക്ഷരകാണ്ഡം', true), false);
+});
+
+check('PagefindSearch builds quoted-first Latin passes with colonial variants and Indic exact passes', () => {
+  const phrasePasses = PagefindSearch.buildSearchPasses('Royal Asiatic Society', false);
+  assert.equal(phrasePasses[0].term, '"Royal Asiatic Society"');
+  assert.equal(phrasePasses[0].exactPhrase, true);
+
+  const colonialPasses = PagefindSearch.buildSearchPasses('Thiruvalla', false);
+  assert.equal(colonialPasses[0].term, '"Thiruvalla"');
+  assert.ok(colonialPasses.some((p) => p.term.toLowerCase() === '"tiruvalla"'), 'must quote colonial variant');
+
+  const mlPasses = PagefindSearch.buildSearchPasses('നിൻ്റെ', true);
+  assert.equal(mlPasses.length, 1);
+  assert.equal(mlPasses[0].term, 'നിന്റെ');
+});
+
+check('Built data/pagefind/manifest.json is valid and covers Pilot 1 indic + latin shards', () => {
+  const manPath = path.join(__dirname, '..', 'data', 'pagefind', 'manifest.json');
+  const man = JSON.parse(fs.readFileSync(manPath, 'utf8'));
+  assert.ok(man.totalBooks >= 200, `expected >= 200 indexed books, got ${man.totalBooks}`);
+  assert.ok(man.totalPages >= 20000, `expected >= 20000 indexed pages, got ${man.totalPages}`);
+  const indic = man.shards.find((s) => s.id === 'indic');
+  const latin = man.shards.find((s) => s.id === 'latin');
+  assert.ok(indic && indic.books >= 100 && indic.defaultExactDiacritics === true);
+  assert.ok(latin && latin.books >= 100 && latin.defaultExactDiacritics === false);
+  assert.ok(
+    latin.bookIds.includes('ia:tmuw_travancore-archaeological-series-volume-ii-by-t-a-gopinatha-rao-archaeology'),
+    'TAS Vol II must be indexed in latin shard'
+  );
+  // Verify unused Pagefind UI assets were stripped
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'data', 'pagefind', 'indic', 'pagefind-ui.js')), false);
+  assert.equal(fs.existsSync(path.join(__dirname, '..', 'data', 'pagefind', 'latin', 'pagefind.js')), true);
 });
 
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);
