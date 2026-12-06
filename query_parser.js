@@ -574,9 +574,19 @@
   const INLINE_VOL_RE =
     /\s*[-–—:,]\s*(?:vol(?:ume)?\.?|part\.?|pt\.?|book|bk\.?|grade|standard|std\.?)\s*(?:[\dIVXLCDM]+)\s*(?=[-–—:,])/gi;
   const INLINE_ML_VOL_RE = new RegExp(
-    `\\s*[-–—:,\\s]+(?:${ML_ORD}\\s+)?(?:വാല്യം|ഭാഗം|പുസ്തകം|ലക്കം|ഖണ്ഡം)(?:\\s*[\\d\\u0D66-\\u0D6F]+)?\\s*(?=[-–—:,])`,
+    `\\s*[-–—:,\\s]+(?:(?:${ML_ORD})\\s*)?(?:വാല്യം|ഭാഗം|പുസ്തകം|ലക്കം|ഖണ്ഡം)(?:\\s*[\\d\\u0D66-\\u0D6F]+)?\\s*(?=[-–—:,])`,
     'gi'
   );
+  // Parenthesized volume/part/issue markers anywhere in the title
+  // (e.g. "പഴഞ്ചൊല്ലുകൾ കൈയെഴുത്ത് (വാല്യം 1) - ഹെർമൻ ഗുണ്ടർട്ട്",
+  //  "ചൈനയിൽ നിന്ന് (ഒന്നാം ഭാഗം) - അന്നാ ലൂയി സ്ട്രോങ്",
+  //  "Proceedings ... Volume XII (No. I to VIII)").
+  const PAREN_ML_VOL_RE = new RegExp(
+    `\\s*\\(\\s*((?:(?:${ML_ORD})\\s*)?(?:പുസ്തകം|ലക്കം|വാല്യം|ഭാഗം|ഖണ്ഡം|സംപുടം|പതിപ്പ്|പതിപ്പു്|ലക്കങ്ങൾ|ബുക്ക്|നമ്പർ)(?:\\s*[-–—:.]?\\s*[\\d\\u0D66-\\u0D6Fa-zA-Z\\-–—/.,&\\s]*)?)\\s*\\)`,
+    'gi'
+  );
+  const PAREN_EN_VOL_RE =
+    /\s*\(\s*((?:\d+(?:st|nd|rd|th)\s+)?(?:vol(?:ume)?s?\.?|no\.?|nos\.?|issue|part\.?|pt\.?|book|bk\.?|num(?:ber)?|series|ser\.?|fasc(?:icle)?\.?|tome)(?:\s*[-–—:.#]?\s*(?:[\dIVXLCDM]+(?:\s*(?:[-–—/&,]|to)\s*[\dIVXLCDM]+)*|\d{4}))?)\s*\)/gi;
 
   // Volume/part markers followed by a trailing author/editor attribution
   // (e.g. "Travancore Archeological Series Vol. III-Part. I- K.V. Subrahmanya Aiyar"
@@ -595,7 +605,7 @@
   // words like "ആഴ്ചപ്പതിപ്പ്" are never clipped mid-word.
   const SERIES_TAIL_RES = [
     new RegExp(
-      `(?:^|[\\s,:(\\-–—]+)(?:${ML_ORD}\\s+)?(?:പുസ്തകം|ലക്കം|വാല്യം|ഭാഗം|ഖണ്ഡം|സംപുടം|അദ്ധ്യായം|പതിപ്പ്|പതിപ്പു്|ലക്കങ്ങൾ|വൎഷം|വർഷം|സ്റ്റാൻഡേർഡ്|ക്ലാസ്|ക്ലാസ്സ്|ഗ്രേഡ്|ബുക്ക്|നമ്പർ)(?:\\s*[-–—:.]?\\s*[\\d\\u0D66-\\u0D6Fa-zA-Z\\-–—/.,\\s]*)?$`,
+      `(?:^|[\\s,:(\\-–—]+)(?:(?:${ML_ORD})\\s*)?(?:പുസ്തകം|ലക്കം|വാല്യം|ഭാഗം|ഖണ്ഡം|സംപുടം|അദ്ധ്യായം|പതിപ്പ്|പതിപ്പു്|ലക്കങ്ങൾ|വൎഷം|വർഷം|സ്റ്റാൻഡേർഡ്|ക്ലാസ്|ക്ലാസ്സ്|ഗ്രേഡ്|ബുക്ക്|നമ്പർ)(?:\\s*[-–—:.]?\\s*[\\d\\u0D66-\\u0D6Fa-zA-Z\\-–—/.,\\s]*)?\\s*\\)?$`,
       'i'
     ),
     /(?:^|[\s,:(\-–—]+)(?:\d+(?:st|nd|rd|th)\s+)?(?:vol(?:ume)?s?\.?|no\.?|nos\.?|issue|part\.?|pt\.?|book|bk\.?|num(?:ber)?|edition|ed\.?|edn\.?|grade|standard|std\.?|class|fasc(?:icle)?\.?|tome)(?:\s*[-–—:.#]?\s*(?:[\dIVXLCDM]+(?:\s*[-–—/&,]\s*[\dIVXLCDM]+)*|\d{4})?)\s*\)?$/i,
@@ -608,6 +618,19 @@
     /\s*[-–—:,#]+\s*(?:\d{1,4}|[IVX]{1,5})\s*$/,
     /\s+\d{1,3}\s*$/,
   ];
+
+  function trimTrailingSeriesPunct(str) {
+    let out = String(str || '').replace(/[\s\-–—:,.;/(\[]+$/, '').trim();
+    // Only strip trailing `)` / `]` when unbalanced so genuine subtitles like
+    // "വിശപ്പിൻ്റെ വിളി (സിനിമാ പാട്ടുപുസ്തകം)" stay intact.
+    while (out.endsWith(')') && (out.match(/\)/g) || []).length > (out.match(/\(/g) || []).length) {
+      out = out.slice(0, -1).replace(/[\s\-–—:,.;/(\[]+$/, '').trim();
+    }
+    while (out.endsWith(']') && (out.match(/\]/g) || []).length > (out.match(/\[/g) || []).length) {
+      out = out.slice(0, -1).replace(/[\s\-–—:,.;/(\[]+$/, '').trim();
+    }
+    return out;
+  }
 
   /**
    * Extracts a canonical series stem, display label, and issue/volume suffix
@@ -627,7 +650,30 @@
       s = strippedAuthorTail;
     }
 
-    s = s.replace(INLINE_VOL_RE, ' ').replace(INLINE_ML_VOL_RE, ' ');
+    const inlineIssueTokens = [];
+    const collectParen = (re) => {
+      s = s.replace(re, (_m, inner) => {
+        const t = trimLeadingTitleNoise(inner);
+        if (t) inlineIssueTokens.push(t);
+        return ' ';
+      });
+    };
+    collectParen(PAREN_ML_VOL_RE);
+    collectParen(PAREN_EN_VOL_RE);
+
+    s = s
+      .replace(INLINE_VOL_RE, (m) => {
+        const t = trimLeadingTitleNoise(m);
+        if (t) inlineIssueTokens.push(t);
+        return ' ';
+      })
+      .replace(INLINE_ML_VOL_RE, (m) => {
+        const t = trimLeadingTitleNoise(m);
+        if (t) inlineIssueTokens.push(t);
+        return ' ';
+      })
+      .replace(/\s+/g, ' ')
+      .trim();
 
     for (let pass = 0; pass < 4; pass++) {
       const prev = s;
@@ -637,7 +683,7 @@
           s = candidate;
         }
       }
-      s = s.replace(/[\s\-–—:,.;/()\[\]]+$/, '').trim();
+      s = trimTrailingSeriesPunct(s);
       if (s === prev) break;
     }
 
@@ -665,6 +711,8 @@
     if (displayStem && afterLead.toLowerCase().startsWith(displayStem.toLowerCase())) {
       const tail = trimLeadingTitleNoise(afterLead.slice(displayStem.length));
       if (tail) issueLabel = tail;
+    } else if (inlineIssueTokens.length > 0) {
+      issueLabel = inlineIssueTokens.join(' · ');
     }
 
     return {

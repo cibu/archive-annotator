@@ -1006,4 +1006,26 @@ assert.equal(blankF.seriesLabel, '');
   assert.ok(partialOcr.indices.includes(15));
 }
 
-console.log(`All ${cases.length + 157} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);
+// 13. Parenthesized inline Malayalam & English volume markers + balanced subtitle parens
+{
+  const b1 = P.extractSeriesInfo('ബൈബിൾ/ക്രിസ്തുമത സംബന്ധമായ കൈയെഴുത്ത് പ്രതി (വാല്യം 1) - ഹെർമൻ ഗുണ്ടർട്ട്', '213');
+  const b2 = P.extractSeriesInfo('ബൈബിൾ/ക്രിസ്തുമത സംബന്ധമായ കൈയെഴുത്ത് പ്രതി (വാല്യം 2) - ഹെർമൻ ഗുണ്ടർട്ട്', '214');
+  assert.equal(b1.key, b2.key);
+  assert.equal(b1.displayTitle, 'ബൈബിൾ/ക്രിസ്തുമത സംബന്ധമായ കൈയെഴുത്ത് പ്രതി - ഹെർമൻ ഗുണ്ടർട്ട്');
+  assert.equal(b1.issueLabel, 'വാല്യം 1');
+  assert.equal(b2.issueLabel, 'വാല്യം 2');
+
+  const p1 = P.extractSeriesInfo('പഴഞ്ചൊല്ലുകൾ കൈയെഴുത്ത് (വാല്യം 1) - ഹെർമൻ ഗുണ്ടർട്ട്', '216');
+  const p2 = P.extractSeriesInfo('പഴഞ്ചൊല്ലുകൾ കൈയെഴുത്ത് (വാല്യം 2) - ഹെർമൻ ഗുണ്ടർട്ട്', '217');
+  assert.equal(p1.key, p2.key);
+  assert.equal(p1.displayTitle, 'പഴഞ്ചൊല്ലുകൾ കൈയെഴുത്ത് - ഹെർമൻ ഗുണ്ടർട്ട്');
+  assert.equal(p1.issueLabel, 'വാല്യം 1');
+
+  const ord = P.extractSeriesInfo('പ്രകൃതി പാഠപ്രവേശിക (രണ്ടാം ഭാഗം)', '953');
+  assert.equal(ord.displayTitle, 'പ്രകൃതി പാഠപ്രവേശിക');
+
+  const balanced = P.extractSeriesInfo('കേരള നാടകം (ഗുണ്ടർട്ടിൻ്റെ നോട്ടുപുസ്തകം)', '139');
+  assert.equal(balanced.displayTitle, 'കേരള നാടകം (ഗുണ്ടർട്ടിൻ്റെ നോട്ടുപുസ്തകം)');
+}
+
+console.log(`All ${cases.length + 166} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);
