@@ -237,8 +237,12 @@
     if (!raw.trim()) return '';
     if (typeof DOMParser !== 'undefined') {
       const doc = new DOMParser().parseFromString(raw, 'text/html');
-      doc.querySelectorAll('.prp-page-header, .prp-page-footer, style, script, .mw-editsection').forEach((n) => n.remove());
-      const content = doc.querySelector('.prp-page-content') || doc.querySelector('.mw-parser-output') || doc.body;
+      doc.querySelectorAll('.prp-page-qualityheader, .prp-page-header, .prp-page-footer, style, script, .mw-editsection').forEach((n) => n.remove());
+      const content =
+        doc.querySelector('.pagetext') ||
+        doc.querySelector('.prp-page-content') ||
+        doc.querySelector('.mw-parser-output') ||
+        doc.body;
       // Preserve paragraph boundaries from <p>, <br>, <div>, <li>
       content.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
       const blocks = [];

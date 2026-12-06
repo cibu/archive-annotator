@@ -158,6 +158,32 @@
     };
   }
 
+  function cleanWikiValue(raw) {
+    return String(raw || '')
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/\[\[(?:[^|\]]*\|)?([^\]]+)\]\]/g, '$1')
+      .replace(/\{\{[^{}]*\}\}/g, '')
+      .replace(/'''?/g, '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^:+/, '')
+      .trim();
+  }
+
+  function parseWikisourceIndexWikitext(wikitext) {
+    const out = {};
+    const lines = String(wikitext || '').split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(/^\s*\|\s*([A-Za-z_]+)\s*=\s*(.*)$/);
+      if (!m) continue;
+      const key = m[1].toLowerCase();
+      const val = cleanWikiValue(m[2]);
+      if (val) out[key] = val;
+    }
+    return out;
+  }
+
   /**
    * Resolves a Malayalam (or multilingual) Wikisource Index / Wikimedia Commons
    * multi-page PDF or DjVu (`ws:<file>`).
@@ -178,12 +204,62 @@
         origin: '*',
       }).toString();
 
-    const data = await fetchJsonPolite(commonsUrl, { timeoutMs: 15000 });
-    const pagesObj = (data && data.query && data.query.pages) || {};
+    const indexUrl = ws.wikiHost
+      ? `https://${ws.wikiHost}/w/api.php?` +
+        new URLSearchParams({
+          action: 'query',
+          titles: `${ws.indexNs}:${ws.file}`,
+          prop: 'revisions',
+          rvprop: 'content',
+          rvslots: 'main',
+          format: 'json',
+          origin: '*',
+        }).toString()
+      : '';
+
+    const [commonsData, indexData] = await Promise.all([
+      fetchJsonPolite(commonsUrl, { timeoutMs: 15000 }),
+      indexUrl ? fetchJsonPolite(indexUrl, { timeoutMs: 12000, retries: 1 }).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const pagesObj = (commonsData && commonsData.query && commonsData.query.pages) || {};
     const firstPage = Object.values(pagesObj)[0] || {};
     const info = Array.isArray(firstPage.imageinfo) ? firstPage.imageinfo[0] : null;
     if (!info) {
       throw new Error(`File "${ws.file}" not found on Wikimedia Commons`);
+    }
+
+    // Parse authoritative title/author/year from the Wikisource Index page template
+    let idxFields = {};
+    if (indexData && indexData.query && indexData.query.pages) {
+      const idxPage = Object.values(indexData.query.pages)[0];
+      const rev = idxPage && Array.isArray(idxPage.revisions) ? idxPage.revisions[0] : null;
+      const wt = (rev && rev.slots && rev.slots.main && rev.slots.main['*']) || '';
+      if (wt) idxFields = parseWikisourceIndexWikitext(wt);
+    }
+
+    let wdTitle = '';
+    if (!idxFields.title && idxFields.wikidata_item && /^Q\d+$/.test(idxFields.wikidata_item)) {
+      try {
+        const wdUrl =
+          'https://www.wikidata.org/w/api.php?' +
+          new URLSearchParams({
+            action: 'wbgetentities',
+            ids: idxFields.wikidata_item,
+            props: 'labels|claims',
+            languages: 'ml|en',
+            format: 'json',
+            origin: '*',
+          }).toString();
+        const wd = await fetchJsonPolite(wdUrl, { timeoutMs: 10000, retries: 0 });
+        const ent = wd && wd.entities && wd.entities[idxFields.wikidata_item];
+        const p1476 = ent && ent.claims && ent.claims.P1476 && ent.claims.P1476[0];
+        const pTitle = p1476 && p1476.mainsnak && p1476.mainsnak.datavalue && p1476.mainsnak.datavalue.value && p1476.mainsnak.datavalue.value.text;
+        wdTitle =
+          pTitle ||
+          (ent && ent.labels && ((ent.labels.ml && ent.labels.ml.value) || (ent.labels.en && ent.labels.en.value))) ||
+          '';
+      } catch (_) {}
     }
 
     const totalPages = Math.max(1, Number(info.pagecount) || 1);
@@ -206,11 +282,13 @@
 
     const ext = info.extmetadata || {};
     const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    const desc = stripTags(ext.ImageDescription && ext.ImageDescription.value);
-    const artist = stripTags(ext.Artist && ext.Artist.value);
+    const desc = String((ext.ImageDescription && ext.ImageDescription.value) || '').trim();
+    const artist = stripTags(ext.Artist && ext.Artist.value).replace(/\s*\[[^\]]+\]/g, '').trim();
     const license = stripTags(ext.LicenseShortName && ext.LicenseShortName.value);
 
     const metaCells = [];
+    if (idxFields.publisher) metaCells.push({ label: 'Publisher', value: idxFields.publisher });
+    if (idxFields.printer) metaCells.push({ label: 'Printer', value: idxFields.printer });
     if (license) metaCells.push({ label: 'License', value: license });
     if (info.mime) metaCells.push({ label: 'Source Format', value: `${info.mime} (${totalPages} pp)` });
     metaCells.push({ label: 'Commons File', value: ws.file });
@@ -220,12 +298,19 @@
         ? { url: info.url, size: Number(info.size) || 0, format: 'PDF', corsBlocked: false }
         : null;
 
+    const idxAuthors = [idxFields.author, idxFields.editor, idxFields.translator].filter(Boolean);
+    const resolvedTitle =
+      idxFields.title ||
+      wdTitle ||
+      (item.displayTitle && item.displayTitle !== item.sourceId ? item.displayTitle : '') ||
+      ws.file.replace(/\.(pdf|djvu)$/i, '').replace(/[_-]+/g, ' ');
+
     const link = Sources.getArchiveLink(item);
     return {
       source: 'ws',
-      title: item.displayTitle || ws.file.replace(/\.(pdf|djvu)$/i, '').replace(/[_-]+/g, ' '),
-      year: item.year || extractYearNum(ws.file) || null,
-      authors: item.authors && item.authors.length ? item.authors : artist ? [artist] : [],
+      title: resolvedTitle,
+      year: extractYearNum(idxFields.year) || item.year || extractYearNum(ws.file) || null,
+      authors: item.authors && item.authors.length ? item.authors : idxAuthors.length ? idxAuthors : artist ? [artist] : [],
       abstract: desc,
       metaCells,
       pages,

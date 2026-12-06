@@ -393,6 +393,20 @@ def fetch_json(url: str, timeout: int = 20) -> dict:
     return json.loads(resp.read().decode("utf-8", "replace"))
 
 
+def post_form_json(url: str, params: dict, timeout: int = 25) -> dict:
+  body = urllib.parse.urlencode(params).encode("utf-8")
+  req = urllib.request.Request(
+      url,
+      data=body,
+      headers={
+          "User-Agent": "ArchiveAnnotatorSync/1.0 (+https://cibu.github.io/archive-annotator/)",
+          "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+      },
+  )
+  with urllib.request.urlopen(req, timeout=timeout, context=CTX) as resp:
+    return json.loads(resp.read().decode("utf-8", "replace"))
+
+
 def norm_dedup_key(title: str) -> str:
   s = PREFIX_YEAR_RE.sub("", (title or "").strip()).lower()
   s = re.sub(r"\btrvancore\b", "travancore", s)
@@ -558,6 +572,133 @@ def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int 
   return items
 
 
+def clean_wikitext_value(raw: str) -> str:
+  """Strips MediaWiki link syntax, templates, comments, and tags from a field."""
+  s = re.sub(r"<!--[\s\S]*?-->", "", str(raw or ""))
+  s = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", s)
+  s = re.sub(r"\{\{[^{}]*\}\}", "", s)
+  s = re.sub(r"'''?", "", s)
+  s = re.sub(r"<[^>]+>", " ", s)
+  return re.sub(r"\s+", " ", s).strip().lstrip(":").strip()
+
+
+def parse_wikisource_index_wikitext(wikitext: str) -> dict[str, str]:
+  """Extracts key=value parameters from a Wikisource Index template page."""
+  fields: dict[str, str] = {}
+  for line in str(wikitext or "").splitlines():
+    m = re.match(r"^\s*\|\s*([A-Za-z_]+)\s*=\s*(.*)$", line)
+    if not m:
+      continue
+    k = m.group(1).lower()
+    v = clean_wikitext_value(m.group(2))
+    if v:
+      fields[k] = v
+  return fields
+
+
+def clean_commons_authors(raw_artist: str, title: str = "") -> list[str]:
+  """Splits multi-line Commons Artist metadata and strips role suffixes."""
+  if not raw_artist:
+    return []
+  text = re.sub(r"<br\s*/?>|</p>|</div>|</li>", "\n", raw_artist, flags=re.I)
+  text = re.sub(r"<[^>]+>", " ", text)
+  out: list[str] = []
+  seen: set[str] = set()
+  norm_t = norm_dedup_key(title) if title else ""
+  for part in re.split(r"[\r\n;|]+", text):
+    p = re.sub(r"\s*\[[^\]]+\]", "", part)
+    p = re.sub(r"\s+", " ", p).strip(" ,.-")
+    if not p or len(p) > 85:
+      continue
+    if norm_t and norm_dedup_key(p) == norm_t:
+      continue
+    lk = p.lower()
+    if lk not in seen:
+      seen.add(lk)
+      out.append(p)
+  return out[:4]
+
+
+def fetch_wikisource_index_and_wikidata(index_files: list[str]) -> tuple[dict[str, dict[str, str]], dict[str, dict]]:
+  """Batch-fetches ml.wikisource Index template fields and linked Wikidata items."""
+  index_meta: dict[str, dict[str, str]] = {}
+  qids: set[str] = set()
+  batch_size = 45
+  for i in range(0, len(index_files), batch_size):
+    batch = index_files[i : i + batch_size]
+    params = {
+        "action": "query",
+        "titles": "|".join(f"സൂചിക:{f}" for f in batch),
+        "prop": "revisions",
+        "rvprop": "content",
+        "rvslots": "main",
+        "format": "json",
+    }
+    try:
+      data = post_form_json("https://ml.wikisource.org/w/api.php", params)
+    except Exception as exc:
+      print(f"[warn] ml.wikisource index batch {i} failed: {exc}", file=sys.stderr)
+      continue
+    for pg in ((data.get("query") or {}).get("pages") or {}).values():
+      if "missing" in pg:
+        continue
+      raw_t = str(pg.get("title") or "")
+      fname = raw_t.split(":", 1)[1].replace(" ", "_") if ":" in raw_t else raw_t.replace(" ", "_")
+      rev = (pg.get("revisions") or [{}])[0]
+      wt = ((rev.get("slots") or {}).get("main") or {}).get("*") or ""
+      if not wt:
+        continue
+      fields = parse_wikisource_index_wikitext(wt)
+      index_meta[fname] = fields
+      qid = fields.get("wikidata_item", "")
+      if re.match(r"^Q\d+$", qid):
+        qids.add(qid)
+
+  wd_meta: dict[str, dict] = {}
+  qid_list = sorted(qids)
+  for i in range(0, len(qid_list), 45):
+    chunk = qid_list[i : i + 45]
+    params = {
+        "action": "wbgetentities",
+        "ids": "|".join(chunk),
+        "props": "labels|claims",
+        "languages": "ml|en",
+        "format": "json",
+    }
+    try:
+      data = fetch_json("https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode(params))
+    except Exception as exc:
+      print(f"[warn] wikidata batch {i} failed: {exc}", file=sys.stderr)
+      continue
+    for qid, ent in (data.get("entities") or {}).items():
+      labels = ent.get("labels") or {}
+      claims = ent.get("claims") or {}
+      ml_title = ""
+      en_title = ""
+      for c in claims.get("P1476") or []:
+        val = ((c.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
+        t_txt = str(val.get("text") or "").strip()
+        t_lang = str(val.get("language") or "").lower()
+        if t_txt and t_lang == "ml" and not ml_title:
+          ml_title = t_txt
+        elif t_txt and t_lang == "en" and not en_title:
+          en_title = t_txt
+      ml_lbl = str((labels.get("ml") or {}).get("value") or "").strip()
+      en_lbl = str((labels.get("en") or {}).get("value") or "").strip()
+      pub_year = None
+      for c in claims.get("P577") or []:
+        t_raw = str(((c.get("mainsnak") or {}).get("datavalue") or {}).get("value", {}).get("time") or "")
+        pub_year = extract_year(t_raw)
+        if pub_year:
+          break
+      wd_meta[qid] = {
+          "ml": ml_title or ml_lbl,
+          "en": en_title or en_lbl,
+          "year": pub_year,
+      }
+  return index_meta, wd_meta
+
+
 def harvest_ml_wikisource(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
   """Harvests verified proofread public-domain books from Malayalam Wikisource."""
   index_files: list[str] = []
@@ -587,7 +728,10 @@ def harvest_ml_wikisource(seen_ids: set[str], gpura_keys: set[tuple[str, int | N
     if not apcontinue:
       break
 
-  # Batch-fetch Commons metadata + categories (40 files per request) to skip
+  # Fetch authoritative book titles/years/authors from Wikisource Index templates & Wikidata.
+  index_meta, wd_meta = fetch_wikisource_index_and_wikidata(index_files)
+
+  # Batch-fetch Commons metadata + categories (35 files per request) to skip
   # `Books from gpura.org` and verify public-domain / Gundert Legacy provenance.
   items: list[dict] = []
   batch_size = 35
@@ -598,14 +742,14 @@ def harvest_ml_wikisource(seen_ids: set[str], gpura_keys: set[tuple[str, int | N
         "action": "query",
         "titles": titles_param,
         "prop": "imageinfo|categories",
-        "iiprop": "size|mime|pagecount|extmetadata",
+        "iiprop": "url|size|mime|pagecount|extmetadata",
         "iiurlwidth": "500",
         "iiurlparam": "page1-500px",
         "cllimit": "500",
         "format": "json",
     }
     try:
-      data = fetch_json("https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params))
+      data = post_form_json("https://commons.wikimedia.org/w/api.php", params)
     except Exception as exc:
       print(f"[warn] commons batch {i} failed: {exc}", file=sys.stderr)
       continue
@@ -625,42 +769,78 @@ def harvest_ml_wikisource(seen_ids: set[str], gpura_keys: set[tuple[str, int | N
       ext = ii.get("extmetadata") or {}
       lic = str((ext.get("LicenseShortName") or {}).get("value") or "").lower()
       desc = re.sub(r"<[^>]+>", " ", str((ext.get("ImageDescription") or {}).get("value") or "")).strip()
-      artist = re.sub(r"<[^>]+>", " ", str((ext.get("Artist") or {}).get("value") or "")).strip()
+      raw_artist = str((ext.get("Artist") or {}).get("value") or "")
       date_val = re.sub(r"<[^>]+>", " ", str((ext.get("DateTimeOriginal") or {}).get("value") or "")).strip()
 
+      idx_f = index_meta.get(fname, {})
+      wd_f = wd_meta.get(idx_f.get("wikidata_item", ""), {})
+
       is_gundert = any("gundert" in c or "tübingen" in c or "tuebingen" in c for c in cats) or bool(
-          re.match(r"^(?:11E|13E|MaI|CiXII)", fname)
+          re.match(r"^(?:11E|13E|MaI|CiXII|CiXIV|GaXXXIV|GkIX)", fname)
       )
-      year = extract_year(date_val) or extract_year(fname) or extract_year(desc)
+      year = (
+          extract_year(idx_f.get("year"))
+          or wd_f.get("year")
+          or extract_year(date_val)
+          or extract_year(fname)
+          or extract_year(desc)
+      )
       is_pd = is_gundert or (year is not None and year <= 1900) or ("public domain" in lic and (year is None or year <= 1925))
       if not is_pd:
         continue
 
-      clean_title = re.sub(r"\.(pdf|djvu)$", "", fname, flags=re.I).replace("_", " ").strip()
-      if desc and len(desc) <= 140 and (MALAYALAM_RE.search(desc) or re.match(r"^(?:11E|13E)", fname)):
-        clean_title = desc
+      # Authoritative title priority: Wikisource Index |Title= -> Wikidata P1476/label -> clean filename stem
+      # Never use Commons ImageDescription (which is an abstract/blurb) as the book title.
+      stem_title = re.sub(r"\.(pdf|djvu)$", "", fname, flags=re.I).replace("_", " ").strip()
+      idx_title = idx_f.get("title", "")
+      if idx_title and idx_f.get("volume") and idx_f["volume"].lower() not in idx_title.lower():
+        idx_title = f"{idx_title}, {idx_f['volume']}"
+      wd_ml = wd_f.get("ml", "")
+      wd_en = wd_f.get("en", "")
+      clean_title = idx_title or wd_ml or wd_en or stem_title
+
+      alt_title = ""
+      if wd_en and norm_dedup_key(wd_en) != norm_dedup_key(clean_title):
+        alt_title = wd_en
+      elif wd_ml and norm_dedup_key(wd_ml) != norm_dedup_key(clean_title):
+        alt_title = wd_ml
+
       dk = norm_dedup_key(clean_title)
       if (dk, year) in gpura_keys or (dk, None) in gpura_keys:
         continue
 
+      idx_authors = []
+      for role_key in ("author", "editor", "translator"):
+        val = idx_f.get(role_key, "")
+        if val:
+          for a in re.split(r"[,;/]+", val):
+            a_clean = a.strip()
+            if a_clean and a_clean not in idx_authors:
+              idx_authors.append(a_clean)
+      authors = idx_authors or clean_commons_authors(raw_artist, clean_title) or (
+          ["Hermann Gundert Collection"] if is_gundert else []
+      )
+
       thumb = str(ii.get("thumburl") or "").split("?")[0]
       page_count = int(ii["pagecount"]) if ii.get("pagecount") else None
-      lang, langs = normalize_lang("mal", clean_title)
+      lang, langs = normalize_lang("mal", f"{clean_title} {alt_title}")
       seen_ids.add(f"ws:{fname}")
-      items.append({
+      rec = {
           "source": "ws",
           "sourceId": fname,
           "title": clean_title,
-          "altTitle": f"{fname} (Malayalam Wikisource)",
           "year": year,
           "type": "book",
           "lang": lang,
           "langs": langs,
-          "authors": [artist[:80]] if artist and len(artist) < 85 else (["Hermann Gundert Collection"] if is_gundert else []),
+          "authors": authors[:4],
           "pageCount": page_count,
           "thumb": thumb,
           "pdBasis": "allowlist" if is_gundert else "pre1901",
-      })
+      }
+      if alt_title:
+        rec["altTitle"] = alt_title
+      items.append(rec)
   print(f"  [ml.wikisource] +{len(items)} proofread PD books (scanned {len(index_files)} Index pages)")
   return items
 
