@@ -707,10 +707,15 @@
     }
 
     // Derive concise issue/volume sub-label for expanded rows inside a group.
+    // Never reduce the sub-label to a bare year like "(1874)" or "1885" that
+    // merely duplicates the Year column; keep the series title instead.
+    const BARE_YEAR_ONLY_RE = /^\(?\s*(?:1[5-9]\d{2}|20[0-2]\d)\s*(?:CE|AD)?\s*\)?$/i;
     let issueLabel = afterLead;
     if (displayStem && afterLead.toLowerCase().startsWith(displayStem.toLowerCase())) {
       const tail = trimLeadingTitleNoise(afterLead.slice(displayStem.length));
-      if (tail) issueLabel = tail;
+      if (tail) {
+        issueLabel = BARE_YEAR_ONLY_RE.test(tail) ? displayStem : tail;
+      }
     } else if (inlineIssueTokens.length > 0) {
       issueLabel = inlineIssueTokens.join(' · ');
     }

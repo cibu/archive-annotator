@@ -1026,6 +1026,11 @@ assert.equal(blankF.seriesLabel, '');
 
   const balanced = P.extractSeriesInfo('കേരള നാടകം (ഗുണ്ടർട്ടിൻ്റെ നോട്ടുപുസ്തകം)', '139');
   assert.equal(balanced.displayTitle, 'കേരള നാടകം (ഗുണ്ടർട്ടിൻ്റെ നോട്ടുപുസ്തകം)');
+
+  // Bare trailing year "(1874)" must never replace the document title as issueLabel
+  const kera = P.extractSeriesInfo('കേരളോല്പത്തി (1874)', 'ws:CiXIV125.pdf');
+  assert.equal(kera.displayTitle, 'കേരളോല്പത്തി');
+  assert.equal(kera.issueLabel, 'കേരളോല്പത്തി');
 }
 
-console.log(`All ${cases.length + 166} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);
+console.log(`All ${cases.length + 168} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);

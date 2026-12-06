@@ -4576,10 +4576,7 @@
       for (let i = 0; i < children.length; i++) {
         const it = children[i];
         const yrHtml = it.year !== null ? `${it.year}${it.yearInferred ? '*' : ''}` : '—';
-        const subTitleRaw =
-          it.seriesInfo.issueLabel && it.seriesInfo.issueLabel !== group.title
-            ? it.seriesInfo.issueLabel
-            : it.displayTitle;
+        const subTitleRaw = it.seriesInfo.issueLabel || it.displayTitle;
         const subTitle = P.stripLeadingYearPrefix(subTitleRaw, it.year);
         const childAuthorsHtml = renderClickableAuthorsHtml(it.authors, hlTerms);
         const typeLbl = P.MEDIA_TYPE_LABELS[it.type] || it.type;
