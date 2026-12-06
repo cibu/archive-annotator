@@ -136,7 +136,9 @@
       title: joinMetaVal(md.title) || parsedManifest.title || item.displayTitle || id,
       year: extractYearNum(md.date || md.year) || item.year || null,
       authors: authors.length ? authors : item.authors || [],
-      abstract: joinMetaVal(md.description),
+      abstract: Array.isArray(md.description)
+        ? md.description.filter(Boolean).join('\n\n')
+        : String(md.description || '').trim(),
       metaCells,
       pages: parsedManifest.pages || [],
       iiifManifest: manifestUrl,

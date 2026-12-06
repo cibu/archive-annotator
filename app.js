@@ -1607,6 +1607,8 @@
     f.multilingual = Boolean(f.multilingual);
     if (!Array.isArray(f.collections)) f.collections = [];
     if (!Array.isArray(f.excludeCollections)) f.excludeCollections = [];
+    if (!Array.isArray(f.sources)) f.sources = [];
+    if (!Array.isArray(f.excludeSources)) f.excludeSources = [];
     if (typeof f.pagesMin !== 'number' || Number.isNaN(f.pagesMin)) f.pagesMin = null;
     if (typeof f.pagesMax !== 'number' || Number.isNaN(f.pagesMax)) f.pagesMax = null;
     if (!Array.isArray(f.excludeAuthors)) f.excludeAuthors = [];
@@ -1637,6 +1639,8 @@
         multilingual: f.multilingual,
         collections: f.collections,
         excludeCollections: f.excludeCollections,
+        sources: f.sources,
+        excludeSources: f.excludeSources,
         pagesMin: f.pagesMin,
         pagesMax: f.pagesMax,
         yearMin: f.yearMin,
@@ -1668,6 +1672,8 @@
     'multi',
     'col',
     'xcol',
+    'src',
+    'xsrc',
     'minp',
     'maxp',
     'from',
@@ -1726,6 +1732,15 @@
     const xcolStr = f.excludeCollections.join(',');
     if (xcolStr !== base.excludeCollections.join(',')) {
       params.set('xcol', xcolStr || 'none');
+    }
+
+    const srcStr = f.sources.join(',');
+    if (srcStr !== base.sources.join(',')) {
+      params.set('src', srcStr || 'all');
+    }
+    const xsrcStr = f.excludeSources.join(',');
+    if (xsrcStr !== base.excludeSources.join(',')) {
+      params.set('xsrc', xsrcStr || 'none');
     }
 
     if (f.pagesMin !== base.pagesMin) {
@@ -1904,6 +1919,14 @@
       const v = params.get('xcol').trim();
       f.excludeCollections = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
     }
+    if (params.has('src')) {
+      const v = params.get('src').trim();
+      f.sources = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
+    if (params.has('xsrc')) {
+      const v = params.get('xsrc').trim();
+      f.excludeSources = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
     if (params.has('minp')) {
       const v = params.get('minp').trim();
       const n = parseInt(v, 10);
@@ -2013,6 +2036,15 @@
         f.excludeCollections.length > 0 &&
         item.colIds.some((c) => f.excludeCollections.includes(c))
       ) {
+        return false;
+      }
+    }
+    if (ignoreFacet !== 'source') {
+      const srcCode = item.source || 'gpura';
+      if (f.sources.length > 0 && !f.sources.includes(srcCode)) {
+        return false;
+      }
+      if (f.excludeSources.length > 0 && f.excludeSources.includes(srcCode)) {
         return false;
       }
     }
@@ -2611,6 +2643,30 @@
       );
     }
 
+    if (f.sources.length > 0) {
+      const names = f.sources.map((sc) => getSourceFacetLabel(sc)).join(' + ');
+      addChip('Source', names, () => {
+        f.sources = [];
+        if (f.excludeSources.length === 0) state.chartAnchoredFacets.delete('source');
+        executeFilter(true);
+      });
+    }
+
+    for (const exS of f.excludeSources) {
+      addChip(
+        'Exclude source',
+        getSourceFacetLabel(exS),
+        () => {
+          f.excludeSources = f.excludeSources.filter((x) => x !== exS);
+          if (f.sources.length === 0 && f.excludeSources.length === 0) {
+            state.chartAnchoredFacets.delete('source');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
     if (f.pagesMin !== null || f.pagesMax !== null) {
       let pageText = '';
       if (f.pagesMin !== null && f.pagesMax !== null) {
@@ -2805,6 +2861,25 @@
     other: 'var(--mute)',
   };
 
+  const SOURCE_COLORS = {
+    gpura: 'var(--teal)',
+    ia: 'var(--indigo)',
+    ws: 'var(--saff)',
+    wc: 'var(--red)',
+    tueb: 'var(--green)',
+    eap: 'var(--chart-6)',
+    bsb: 'var(--teal-d)',
+    iiif: 'var(--soft)',
+    pdf: 'var(--mute)',
+  };
+
+  function getSourceFacetLabel(code) {
+    const key = String(code || 'gpura').toLowerCase();
+    if (key === 'tueb') return 'ub.uni-tuebingen.de';
+    const meta = Sources && Sources.SOURCE_REGISTRY ? Sources.SOURCE_REGISTRY[key] : null;
+    return (meta && (meta.shortHost || meta.name)) || key;
+  }
+
   function hasUsefulVariation(entries, total, requireCommonality) {
     if (entries.length < 2 || total < 2) return false;
     const topCount = entries[0][1];
@@ -2910,6 +2985,10 @@
       state.chartAnchoredFacets.has('collection') ||
       f.collections.length > 0 ||
       f.excludeCollections.length > 0;
+    const hasSourceInteract =
+      state.chartAnchoredFacets.has('source') ||
+      f.sources.length > 0 ||
+      f.excludeSources.length > 0;
     const hasPagesInteract =
       state.chartAnchoredFacets.has('pages') ||
       f.pagesMin !== null ||
@@ -3012,6 +3091,53 @@
             state.chartAnchoredFacets.add('lang');
           } else {
             state.chartAnchoredFacets.delete('lang');
+          }
+          executeFilter(true);
+        },
+      });
+    }
+
+    // 2a. Archive Sources (gpura.org, archive.org, ml.wikisource.org, etc.) -> Pop-Out SVG Donut + 3-State Legend
+    const srcPeerItems = hasSourceInteract ? computePeerItems('source') : matched;
+    const srcBuckets = new Map();
+    for (let i = 0; i < srcPeerItems.length; i++) {
+      const it = srcPeerItems[i];
+      const sc = it.source || 'gpura';
+      let arr = srcBuckets.get(sc);
+      if (!arr) {
+        arr = [];
+        srcBuckets.set(sc, arr);
+      }
+      arr.push(it);
+    }
+    const srcSorted = [...srcBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
+    if (hasSourceInteract || srcSorted.length >= 2) {
+      specs.push({
+        facetKey: 'source',
+        title: 'Sources',
+        widget: 'donut',
+        unitLabel: 'sources',
+        priority: hasSourceInteract ? 0 : 2.2,
+        hint: '',
+        total: srcPeerItems.length,
+        entries: srcSorted.map(([sc, arr]) => ({
+          key: sc,
+          label: getSourceFacetLabel(sc),
+          value: arr.length,
+          items: arr,
+          color: SOURCE_COLORS[sc] || 'var(--teal)',
+          state: f.sources.includes(sc)
+            ? 'selected'
+            : f.excludeSources.includes(sc)
+              ? 'excluded'
+              : 'neutral',
+        })),
+        onClick: (srcKey) => {
+          cycleThreeStateList(f.sources, f.excludeSources, srcKey);
+          if (f.sources.length > 0 || f.excludeSources.length > 0) {
+            state.chartAnchoredFacets.add('source');
+          } else {
+            state.chartAnchoredFacets.delete('source');
           }
           executeFilter(true);
         },
@@ -3364,7 +3490,7 @@
     return specs;
   }
 
-  const THREE_STATE_FACETS = new Set(['type', 'lang', 'collection', 'author', 'script']);
+  const THREE_STATE_FACETS = new Set(['type', 'lang', 'source', 'collection', 'author', 'script']);
 
   function formatFacetActionCue(itemState, isThreeState) {
     if (!isThreeState) {
@@ -12484,13 +12610,92 @@
     return `<div class="meta-cell${spanWide ? ' is-wide' : ''}"><div class="meta-k">${escapeHtml(label)}</div><div class="meta-v">${valueHtml}</div></div>`;
   }
 
+  /**
+   * Converts archive abstracts and metadata values (which may contain HTML markup
+   * such as Internet Archive `<p><b>...</b> <a href="...">...</a><br /></p>` or
+   * HTML entities) into safe, cleanly formatted HTML with Malayalam typography.
+   * Only `<strong>`, `<em>`, `<br>`, `<p>`, and safe `http(s)` `<a>` links are
+   * preserved; all scripts, styles, event handlers, and unsafe schemes are dropped.
+   */
+  function sanitizeRichTextHtml(rawText, opts) {
+    const inline = Boolean(opts && opts.inline);
+    const raw = String(rawText || '').trim();
+    if (!raw) return '';
+
+    const hasMarkupOrEntity = /<[a-z!/][^>]*>|&(?:#\d+|#x[\da-f]+|[a-z]+);/i.test(raw);
+    if (!hasMarkupOrEntity || typeof DOMParser === 'undefined') {
+      const escaped = formatScriptHtml(raw);
+      if (inline) return escaped.replace(/\s*\n+\s*/g, ' ');
+      return escaped
+        .split(/\n{2,}/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+        .map((p) => `<p>${p.replace(/\n/g, '<br />')}</p>`)
+        .join('');
+    }
+
+    const DROP_TAGS = new Set(['SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'SVG', 'MATH', 'TEMPLATE', 'NOSCRIPT']);
+    const BLOCK_TAGS = new Set(['P', 'DIV', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'TR', 'DT', 'DD']);
+    const doc = new DOMParser().parseFromString(raw, 'text/html');
+
+    const serializeNode = (node) => {
+      if (!node) return '';
+      if (node.nodeType === 3) {
+        const txt = String(node.nodeValue || '').replace(/\u00a0/g, ' ');
+        return formatScriptHtml(txt);
+      }
+      if (node.nodeType !== 1) return '';
+      const tag = node.tagName;
+      if (DROP_TAGS.has(tag)) return '';
+      if (tag === 'BR') return inline ? ' · ' : '<br />';
+
+      let inner = '';
+      for (let i = 0; i < node.childNodes.length; i++) {
+        inner += serializeNode(node.childNodes[i]);
+      }
+
+      if (tag === 'A') {
+        const href = String(node.getAttribute('href') || '').trim();
+        if (/^https?:\/\//i.test(href)) {
+          return `<a class="modal-ext-inline" href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${inner || escapeHtml(href)}</a>`;
+        }
+        return inner;
+      }
+      if (tag === 'B' || tag === 'STRONG') {
+        return inner.trim() ? `<strong>${inner}</strong>` : '';
+      }
+      if (tag === 'I' || tag === 'EM') {
+        return inner.trim() ? `<em>${inner}</em>` : '';
+      }
+      if (BLOCK_TAGS.has(tag)) {
+        const trimmed = inner.replace(/^(?:\s|<br\s*\/?>)+|(?:\s|<br\s*\/?>)+$/gi, '');
+        if (!trimmed) return '';
+        return inline ? `${trimmed} ` : `<p>${trimmed}</p>`;
+      }
+      return inner;
+    };
+
+    let out = '';
+    for (let i = 0; i < doc.body.childNodes.length; i++) {
+      out += serializeNode(doc.body.childNodes[i]);
+    }
+    out = out.trim();
+    if (!out) return '';
+    if (inline) {
+      return out.replace(/(?:\s*·\s*){2,}/g, ' · ').replace(/\s{2,}/g, ' ').trim();
+    }
+    return out
+      .replace(/(<br\s*\/?>\s*){3,}/gi, '<br /><br />')
+      .replace(/<p>\s*<\/p>/gi, '');
+  }
+
   function renderAbstractHtml(abstractText) {
-    const clean = String(abstractText || '').trim();
-    if (!clean) return '';
+    const rendered = sanitizeRichTextHtml(abstractText, { inline: false });
+    if (!rendered) return '';
     return `
       <div class="modal-abstract">
         <div class="modal-abstract-label">Abstract</div>
-        <p class="modal-abstract-text">${formatScriptHtml(clean)}</p>
+        <div class="modal-abstract-text">${rendered}</div>
       </div>
     `;
   }
@@ -13136,7 +13341,7 @@
 
           if (metaGrid && Array.isArray(ext.metaCells) && ext.metaCells.length) {
             const extraHtml = ext.metaCells
-              .map((c) => renderMetaCell(c.label, formatScriptHtml(c.value)))
+              .map((c) => renderMetaCell(c.label, sanitizeRichTextHtml(c.value, { inline: true })))
               .join('');
             metaGrid.insertAdjacentHTML('beforeend', extraHtml);
           }
@@ -13871,6 +14076,7 @@
               <strong>Switchable lenses:</strong>
               <span class="guide-tag">Media Types</span>
               <span class="guide-tag">Languages</span>
+              <span class="guide-tag">Sources</span>
               <span class="guide-tag">Title Scripts</span>
               <span class="guide-tag">Collections</span>
               <span class="guide-tag">Page Count</span>

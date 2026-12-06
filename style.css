@@ -3115,6 +3115,15 @@ mark.match-hl {
   font-size: 13px;
   line-height: 1.58;
   color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.modal-abstract-text p {
+  margin: 0 0 6px;
+}
+
+.modal-abstract-text p:last-child {
+  margin-bottom: 0;
 }
 
 .modal-ext-sources {

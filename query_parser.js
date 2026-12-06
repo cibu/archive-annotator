@@ -781,6 +781,8 @@
       multilingual: false,
       collections: [],
       excludeCollections: [],
+      sources: [],
+      excludeSources: [],
       pagesMin: null,
       pagesMax: null,
       yearMin: null,
