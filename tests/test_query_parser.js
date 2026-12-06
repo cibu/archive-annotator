@@ -1,0 +1,1009 @@
+const assert = require('node:assert/strict');
+const P = require('../query_parser.js');
+
+// 1. Natural-language bibliographic query parsing
+const cases = [
+  {
+    q: 'all the books from 1896 onwards for 10 years in the increasing time order',
+    expect: {
+      types: ['book'],
+      yearMin: 1896,
+      yearMax: 1905,
+      yearSpanAltMax: 1906,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'periodicals between 1920 and 1935 newest first',
+    expect: {
+      types: ['periodical'],
+      yearMin: 1920,
+      yearMax: 1935,
+      sortBy: 'year',
+      sortOrder: 'desc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'English books before 1900 in chronological order',
+    expect: {
+      types: ['book'],
+      languages: ['en'],
+      yearMin: null,
+      yearMax: 1899,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'Malayalam books by Hermann Gundert',
+    expect: {
+      types: ['book'],
+      languages: ['ml'],
+      authorQuery: 'Hermann Gundert',
+      keywords: [],
+    },
+  },
+  {
+    q: 'oldest 15 Sanskrit manuscripts',
+    expect: {
+      types: ['manuscript'],
+      languages: ['sa'],
+      limit: 15,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'magazines from the 1920s about women',
+    expect: {
+      types: ['periodical'],
+      yearMin: 1920,
+      yearMax: 1929,
+      keywords: ['women'],
+    },
+  },
+  {
+    q: 'late 19th century books on dictionary',
+    expect: {
+      types: ['book'],
+      yearMin: 1867,
+      yearMax: 1900,
+      keywords: ['dictionary'],
+    },
+  },
+  {
+    q: 'non-Malayalam books from 1850 to 1900 alphabetically',
+    expect: {
+      types: ['book'],
+      excludeLanguages: ['ml'],
+      yearMin: 1850,
+      yearMax: 1900,
+      sortBy: 'title',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'books from Kollavarsham 1071 onwards for a decade',
+    expect: {
+      types: ['book'],
+      yearMin: 1896,
+      yearMax: 1905,
+      kollavarshamNote: 'ME 1071 = CE 1896',
+      keywords: [],
+    },
+  },
+  {
+    q: '10 years before 1947 newspapers',
+    expect: {
+      types: ['newspaper'],
+      yearMin: 1937,
+      yearMax: 1946,
+      keywords: [],
+    },
+  },
+  {
+    q: 'books and periodicals after 1950 and up to 1960 in decreasing time order',
+    expect: {
+      types: ['book', 'periodical'],
+      yearMin: 1951,
+      yearMax: 1960,
+      sortBy: 'year',
+      sortOrder: 'desc',
+      keywords: [],
+    },
+  },
+  {
+    q: '1897 സഭാപ്രാർത്ഥനാ പുസ്തകങ്ങൾ',
+    expect: {
+      types: ['book'],
+      yearMin: 1897,
+      yearMax: 1897,
+      keywords: ['സഭാപ്രാർത്ഥനാ'],
+    },
+  },
+  {
+    q: 'books written by gundert in 1800s',
+    expect: {
+      types: ['book'],
+      yearMin: 1800,
+      yearMax: 1899,
+      yearSpanAltMax: 1809,
+      authorQuery: 'gundert',
+      keywords: [],
+    },
+  },
+  {
+    q: 'first book written by gundert',
+    expect: {
+      types: ['book'],
+      authorQuery: 'gundert',
+      sortBy: 'year',
+      sortOrder: 'asc',
+      limit: 1,
+      keywords: [],
+    },
+  },
+  {
+    q: 'what is the oldest Malayalam book by gundert?',
+    expect: {
+      types: ['book'],
+      languages: ['ml'],
+      authorQuery: 'gundert',
+      sortBy: 'year',
+      sortOrder: 'asc',
+      limit: 1,
+      keywords: [],
+    },
+  },
+  {
+    q: 'latest book written by kerala varma',
+    expect: {
+      types: ['book'],
+      authorQuery: 'kerala varma',
+      sortBy: 'year',
+      sortOrder: 'desc',
+      limit: 1,
+      keywords: [],
+    },
+  },
+  {
+    q: 'oldest books by gundert in late 1800s',
+    expect: {
+      types: ['book'],
+      authorQuery: 'gundert',
+      yearMin: 1867,
+      yearMax: 1899,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      limit: null,
+      keywords: [],
+    },
+  },
+  {
+    q: 'first five periodicals in 1900s',
+    expect: {
+      types: ['periodical'],
+      yearMin: 1900,
+      yearMax: 1999,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      limit: 5,
+      keywords: [],
+    },
+  },
+  {
+    q: "gundert's books",
+    expect: {
+      types: ['book'],
+      keywords: ['gundert'],
+    },
+  },
+  {
+    q: 'books over 300 pages before 1900',
+    expect: {
+      types: ['book'],
+      pagesMin: 301,
+      pagesMax: null,
+      yearMax: 1899,
+      keywords: [],
+    },
+  },
+  {
+    q: 'Malayalam periodicals under 30 pages in 1890s',
+    expect: {
+      types: ['periodical'],
+      languages: ['ml'],
+      pagesMin: null,
+      pagesMax: 29,
+      yearMin: 1890,
+      yearMax: 1899,
+      keywords: [],
+    },
+  },
+  {
+    q: 'books between 100 and 250 pages',
+    expect: {
+      types: ['book'],
+      pagesMin: 100,
+      pagesMax: 250,
+      keywords: [],
+    },
+  },
+  {
+    q: 'longest 10 Malayalam books before 1920',
+    expect: {
+      types: ['book'],
+      languages: ['ml'],
+      yearMax: 1919,
+      sortBy: 'pages',
+      sortOrder: 'desc',
+      limit: 10,
+      keywords: [],
+    },
+  },
+  {
+    q: 'shortest Malayalam book',
+    expect: {
+      types: ['book'],
+      languages: ['ml'],
+      sortBy: 'pages',
+      sortOrder: 'asc',
+      limit: 1,
+      keywords: [],
+    },
+  },
+  {
+    q: 'recently added Malayalam books',
+    expect: {
+      types: ['book'],
+      languages: ['ml'],
+      sortBy: 'added',
+      sortOrder: 'desc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'textbooks before 1950 oldest first',
+    expect: {
+      collections: ['52'],
+      yearMax: 1949,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'Malayalam novels over 200 pages before 1960',
+    expect: {
+      collections: ['86'],
+      pagesMin: 201,
+      yearMax: 1959,
+      keywords: [],
+    },
+  },
+  {
+    q: 'film songbooks from 1950 to 1970 oldest first',
+    expect: {
+      collections: ['58'],
+      types: [],
+      yearMin: 1950,
+      yearMax: 1970,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'Gundert Legacy Project before 1900 oldest first',
+    expect: {
+      collections: ['63'],
+      yearMax: 1899,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'bilingual books before 1900 oldest first',
+    expect: {
+      types: ['book'],
+      multilingual: true,
+      yearMax: 1899,
+      sortBy: 'year',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'rare documents oldest first',
+    expect: {
+      collections: ['902'],
+      types: [],
+      sortBy: 'year',
+      sortOrder: 'asc',
+      keywords: [],
+    },
+  },
+  {
+    q: 'featured books',
+    expect: {
+      collections: ['901'],
+      types: ['book'],
+      keywords: [],
+    },
+  },
+  {
+    q: 'oldest rare document',
+    expect: {
+      collections: ['902'],
+      sortBy: 'year',
+      sortOrder: 'asc',
+      limit: 1,
+      keywords: [],
+    },
+  },
+  {
+    q: 'books about rare plants',
+    expect: {
+      collections: [],
+      types: ['book'],
+      keywords: ['rare', 'plants'],
+    },
+  },
+  {
+    q: 'books about poetry before 1950',
+    expect: {
+      types: ['book'],
+      collections: [],
+      yearMax: 1949,
+      keywords: ['poetry'],
+    },
+  },
+];
+
+for (const c of cases) {
+  const got = P.parseWithGrammar(c.q);
+  for (const [k, v] of Object.entries(c.expect)) {
+    assert.deepEqual(got[k], v, `Query "${c.q}" key "${k}" mismatch`);
+  }
+}
+
+// 2. Malayalam historical orthography normalization
+assert.equal(
+  P.normalizeSearchText('സഭാപ്രാൎത്ഥനാപുസ്തകം'),
+  P.normalizeSearchText('സഭാപ്രാർത്ഥനാപുസ്തകം')
+);
+assert.equal(
+  P.normalizeSearchText('യേശുക്രിസ്തുവിൻ്റെ'),
+  P.normalizeSearchText('യേശുക്രിസ്തുവിന്റെ')
+);
+
+// 3. Phonetic matching across native Malayalam and Romanized spelling variants
+const padmaNative = P.buildPhoneticProfile('1933 - കോമളം - എസ്സ്. പത്മനാഭമേനോൻ');
+const padmaSpaced = P.buildPhoneticProfile('1937 - History Of Kerala - K.P. Padmanabha Menon കെ.പി. പദ്മനാഭ മേനോൻ');
+assert.equal(P.matchesPhoneticQuery('pathmanabha', padmaNative), true);
+assert.equal(P.matchesPhoneticQuery('padmanabha', padmaNative), true);
+assert.equal(P.matchesPhoneticQuery('പദ്മനാഭ', padmaNative), true);
+assert.equal(P.matchesPhoneticQuery('pathmanabha menon', padmaNative), true);
+assert.equal(P.matchesPhoneticQuery('പത്മനാഭമേനോൻ', padmaSpaced), true);
+
+const chanduProfile = P.buildPhoneticProfile('1889 ഇന്ദുലെഖാ ഒ. ചന്തുമെനൊൻ');
+assert.equal(P.matchesPhoneticQuery('indhulekha', chanduProfile), true);
+assert.equal(P.matchesPhoneticQuery('ചന്ദുമേനോൻ', chanduProfile), true);
+assert.equal(P.matchesPhoneticQuery('chanthu menon', chanduProfile), true);
+
+const panickerProfile = P.buildPhoneticProfile('1947 - പ്രേമജാലം - പി. മാധവപ്പണിക്കർ');
+assert.equal(P.matchesPhoneticQuery('panicker', panickerProfile), true);
+assert.equal(P.matchesPhoneticQuery('panikkar', panickerProfile), true);
+
+const sreeProfile = P.buildPhoneticProfile('1904 - സുന്ദൊപസുന്ദ യുദ്ധം - ശ്രീകണ്ഠേശ്വരം ജി. പത്മനാഭപിള്ള');
+assert.equal(P.matchesPhoneticQuery('sreekandeswaram', sreeProfile), true);
+assert.equal(P.matchesPhoneticQuery('sreekanteswaram', sreeProfile), true);
+
+const vaikomProfile = P.buildPhoneticProfile('1950 - വനരോദനം - വൈക്കം കെ. രവിവർമ്മ');
+assert.equal(P.matchesPhoneticQuery('vaikom', vaikomProfile), true);
+assert.equal(P.matchesPhoneticQuery('vaikkam', vaikomProfile), true);
+
+// Prevent cross-word boundary false positives ("താരഹാരം ഉള്ളൂർ" must NOT match "mooloor")
+const ulloorProfile = P.buildPhoneticProfile('1925 - താരഹാരം - ഉള്ളൂർ എസ്. പരമേശ്വരയ്യർ');
+assert.equal(P.matchesPhoneticQuery('mooloor', ulloorProfile), false);
+assert.equal(P.matchesPhoneticQuery('ulloor', ulloorProfile), true);
+
+// Geminate nasal digraphs (ങ്ങ, ഞ്ഞ), syllabic-r (കൃ), palatal nasal (ഞ്ച), ജ്ഞ, വാര്യർ
+const geethaProfile = P.buildPhoneticProfile('1880 ക്രിസ്താത്മീയ ഗീതങ്ങൾ');
+assert.equal(P.matchesPhoneticQuery('geethanga', geethaProfile), true);
+assert.equal(P.matchesPhoneticQuery('geethangal', geethaProfile), true);
+assert.equal(P.matchesPhoneticQuery('githangal', geethaProfile), true);
+
+const thenguProfile = P.buildPhoneticProfile('1970 – തെങ്ങുകൃഷിക്കു് ഒരു കലണ്ടർ – കേരള ഫാം ഇൻഫർമേഷൻ ബ്യൂറോ');
+assert.equal(P.matchesPhoneticQuery('thenguk', thenguProfile), true);
+assert.equal(P.matchesPhoneticQuery('thengukrishi', thenguProfile), true);
+assert.equal(P.matchesPhoneticQuery('thengukrushi', thenguProfile), true);
+assert.equal(P.matchesPhoneticQuery('തെങ്ങുകൃ', thenguProfile), true);
+
+const kunjiProfile = P.buildPhoneticProfile('കുഞ്ഞിക്കുട്ടൻ തമ്പുരാൻ');
+assert.equal(P.matchesPhoneticQuery('kunjikkuttan', kunjiProfile), true);
+assert.equal(P.matchesPhoneticQuery('kunhikkuttan', kunjiProfile), true);
+
+const panchaProfile = P.buildPhoneticProfile('1887 - പഞ്ചതന്ത്രം');
+assert.equal(P.matchesPhoneticQuery('panchathanthram', panchaProfile), true);
+assert.equal(P.matchesPhoneticQuery('panjathanthram', panchaProfile), true);
+
+const jnanaProfile = P.buildPhoneticProfile('ജ്ഞാനപീഠം');
+assert.equal(P.matchesPhoneticQuery('jnanapitham', jnanaProfile), true);
+assert.equal(P.matchesPhoneticQuery('gnanapeedam', jnanaProfile), true);
+
+const unnayProfile = P.buildPhoneticProfile('ഉണ്ണായിവാര്യർ');
+assert.equal(P.matchesPhoneticQuery('unnayi variyar', unnayProfile), true);
+
+// 4. Series coalescing tests
+const mep1 = P.extractSeriesInfo('1896 മലങ്കര ഇടവക പത്രിക പുസ്തകം 5 ലക്കം 1', 1);
+const mep2 = P.extractSeriesInfo('1897 മലങ്കര ഇടവക പത്രിക പുസ്തകം 6 ലക്കം 2', 2);
+assert.equal(mep1.key, mep2.key);
+assert.equal(mep1.displayTitle, 'മലങ്കര ഇടവക പത്രിക');
+assert.equal(mep1.issueLabel, 'പുസ്തകം 5 ലക്കം 1');
+
+const karm1 = P.extractSeriesInfo('1905 - കൎമ്മെല കുസുമം - പുസ്തകം ൩ ലക്കം ൬', 3);
+const karm2 = P.extractSeriesInfo('1920 - മാർച്ച് - കർമ്മെലകുസുമം മാസിക - പുസ്തകം 12', 4);
+assert.equal(karm1.key, karm2.key);
+
+// Must NOT clip compound words like "ആഴ്ചപ്പതിപ്പ്"
+const weekly = P.extractSeriesInfo('1934 - മലയാളരാജ്യം ആഴ്ചപ്പതിപ്പ് - ലക്കം 12', 5);
+assert.equal(weekly.displayTitle, 'മലയാളരാജ്യം ആഴ്ചപ്പതിപ്പ്');
+
+// Multi-volume books with inline volume numbers coalesce cleanly
+const hok2 = P.extractSeriesInfo('1929-History Of Kerala-Volume II - K.P. Padmanabha Menon', 6);
+const hok4 = P.extractSeriesInfo('1937 - History Of Kerala - Volume IV - K.P. Padmanabha Menon', 7);
+assert.equal(hok2.key, hok4.key);
+
+// 5. Redundant leading year-prefix stripping
+assert.equal(
+  P.stripLeadingYearPrefix('1940 – ഭാഷാപോഷിണി ചിത്രമാസിക – പുസ്തകം 44 ലക്കം 9', 1940),
+  'ഭാഷാപോഷിണി ചിത്രമാസിക – പുസ്തകം 44 ലക്കം 9'
+);
+assert.equal(P.stripLeadingYearPrefix('1940 ഏ.ആർ.പി. ബാലപാഠം', 1940), 'ഏ.ആർ.പി. ബാലപാഠം');
+assert.equal(
+  P.stripLeadingYearPrefix('1690 Hortus Malabaricus - Volume 10', 1690),
+  'Hortus Malabaricus - Volume 10'
+);
+assert.equal(P.stripLeadingYearPrefix('1961 - 24 വടക്കൻ പാട്ടുകൾ', 1961), '24 വടക്കൻ പാട്ടുകൾ');
+assert.equal(
+  P.stripLeadingYearPrefix('1936 -11 ാം പീയൂസ് മാർപ്പാപ്പാ തിരുമനസ്സിലെ തിരുവെഴുത്ത്', 1936),
+  '11 ാം പീയൂസ് മാർപ്പാപ്പാ തിരുമനസ്സിലെ തിരുവെഴുത്ത്'
+);
+assert.equal(
+  P.stripLeadingYearPrefix('1937-06 - സഞ്ജയൻ – ജൂൺ – പുസ്തകം 02 ലക്കം 05', 1937),
+  'സഞ്ജയൻ – ജൂൺ – പുസ്തകം 02 ലക്കം 05'
+);
+assert.equal(
+  P.stripLeadingYearPrefix('1796-1804 Tellicherry Records Manuscript Vol. 1', 1796),
+  '1796-1804 Tellicherry Records Manuscript Vol. 1'
+);
+assert.equal(
+  P.stripLeadingYearPrefix('2000ാമാണ്ടോടെ എല്ലാവർക്കും ആരോഗ്യം', 1989),
+  '2000ാമാണ്ടോടെ എല്ലാവർക്കും ആരോഗ്യം'
+);
+assert.equal(
+  P.stripLeadingYearPrefix('1968 - 1951-ലെ നയ പ്രഖ്യാപനം', 1968),
+  '1951-ലെ നയ പ്രഖ്യാപനം'
+);
+assert.equal(
+  P.stripLeadingYearPrefix('1959_ഭരതനാട്യം_ബാലസരസ്വതി_ഡോ രാഘവൻ', 1959),
+  'ഭരതനാട്യം_ബാലസരസ്വതി_ഡോ രാഘവൻ'
+);
+assert.equal(
+  P.stripLeadingYearPrefix('1935 \u200C- ലക്ഷ്മീഭായി മാസിക 1110 ഇടവം', 1935),
+  'ലക്ഷ്മീഭായി മാസിക 1110 ഇടവം'
+);
+assert.equal(P.stripLeadingYearPrefix('  __ -  മലയാളം നിഘണ്ടു', null), 'മലയാളം നിഘണ്ടു');
+assert.equal(
+  P.extractSeriesInfo('1935 \u200C- ലക്ഷ്മീഭായി മാസിക പുസ്തകം 31 ലക്കം 02', 16287).displayTitle,
+  'ലക്ഷ്മീഭായി മാസിക'
+);
+
+// 6. Malayalam sort phrase & cross-script phonetic match highlighting
+const mlSort = P.parseWithGrammar('1890s Malayalam periodicals കാലക്രമത്തിൽ');
+assert.deepEqual(mlSort.types, ['periodical']);
+assert.deepEqual(mlSort.languages, ['ml']);
+assert.equal(mlSort.yearMin, 1890);
+assert.equal(mlSort.yearMax, 1899);
+assert.deepEqual(mlSort.keywords, []);
+
+const hlMl = P.splitForHighlight('കോമളം - എസ്സ്. പത്മനാഭമേനോൻ', ['pathmanabha']);
+assert.equal(
+  hlMl.filter((s) => s.match).map((s) => s.text).join(' '),
+  'പത്മനാഭമേനോൻ'
+);
+const hlEn = P.splitForHighlight('History Of Kerala - K.P. Padmanabha Menon', ['പത്മനാഭമേനോൻ']);
+assert.equal(
+  hlEn.filter((s) => s.match).map((s) => s.text).join(' '),
+  'Padmanabha Menon'
+);
+assert.equal(
+  hlMl.map((s) => s.text).join(''),
+  'കോമളം - എസ്സ്. പത്മനാഭമേനോൻ'
+);
+// Single-word >=7-char queries must NOT spill highlights onto the following word
+assert.equal(
+  P.splitForHighlight('മനോരമ - എ.ഡി. ഹരിശർമ്മ', ['manorama'])
+    .filter((s) => s.match)
+    .map((s) => s.text)
+    .join(' '),
+  'മനോരമ'
+);
+assert.equal(
+  P.splitForHighlight('മലയാള മനോരമ വാർഷികപ്പതിപ്പ്', ['manorama'])
+    .filter((s) => s.match)
+    .map((s) => s.text)
+    .join(' '),
+  'മനോരമ'
+);
+assert.equal(
+  P.splitForHighlight('Mathrubhoomi Azhchapathipp', ['മാതൃഭൂമി'])
+    .filter((s) => s.match)
+    .map((s) => s.text)
+    .join(' '),
+  'Mathrubhoomi'
+);
+
+// 7. Page/PDF annotation (shapes + Unicode text) & viewport permalink codec
+const sampleAnn = [
+  { page: 3, type: 'b', x1: 220.4, y1: 410.2, x2: 560.6, y2: 495, color: 'r' },
+  { page: 3, type: 'a', x1: 680, y1: 580, x2: 565, y2: 460, color: 't' },
+  { page: 18, type: 'u', x1: 120, y1: 310, x2: 480, y2: 310, color: 's' },
+  { page: 18, type: 't', x1: 410, y1: 520, color: 'k', text: 'Stacked ൻ്റ conjunct (1902)' },
+];
+const encodedAnn = P.serializeAnnotations(sampleAnn);
+assert.equal(new URLSearchParams({ ann: encodedAnn }).toString(), `ann=${encodedAnn}`);
+assert.deepEqual(P.parseAnnotations(encodedAnn), [
+  { page: 3, type: 'b', x1: 220, y1: 410, x2: 561, y2: 495, color: 'r' },
+  { page: 3, type: 'a', x1: 680, y1: 580, x2: 565, y2: 460, color: 't' },
+  { page: 18, type: 'u', x1: 120, y1: 310, x2: 480, y2: 310, color: 's' },
+  { page: 18, type: 't', x1: 410, y1: 520, color: 'k', text: 'Stacked ൻ്റ conjunct (1902)' },
+]);
+// Malformed, empty-text, out-of-range, and tiny degenerate marks are sanitized safely
+assert.deepEqual(
+  P.parseAnnotations('bad_1-b.50.50.52.51.r_2:a.10.20.1500.900.k~9-x.10.10.90.90.r_4-t.10.10.r.***'),
+  [{ page: 2, type: 'a', x1: 10, y1: 20, x2: 1000, y2: 900, color: 'k' }]
+);
+// Viewport center serialization & sanitization
+assert.equal(P.serializeViewportParam({ vx: 620.4, vy: 715.6 }), '620.716');
+assert.deepEqual(P.parseViewportParam('620.716'), { vx: 620, vy: 716 });
+assert.equal(P.parseViewportParam('invalid'), null);
+
+// 8. Bit-packed ultra-short document permalink codec (?p=<token>)
+const compactSimple = P.encodeDocPermalink({ itemId: 833, mode: 'iiif', page: 1, zoomPct: 100 });
+assert.ok(compactSimple.length <= 4, `Expected <=4 chars for item 833 p.1, got ${compactSimple.length}: ${compactSimple}`);
+assert.equal(new URLSearchParams({ p: compactSimple }).toString(), `p=${compactSimple}`);
+assert.deepEqual(P.decodeDocPermalink(compactSimple), {
+  itemId: 833,
+  viewMode: 'iiif',
+  page: 1,
+  zoom: 100,
+  viewport: null,
+  fullscreen: false,
+  annotations: [],
+});
+
+const compactRich = P.encodeDocPermalink({
+  itemId: 15869,
+  mode: 'iiif',
+  page: 18,
+  zoomPct: 1200,
+  viewport: { vx: 480, vy: 520 },
+  fullscreen: true,
+  annotations: [
+    { page: 18, type: 'b', x1: 440, y1: 480, x2: 520, y2: 540, color: 'r' },
+    { page: 18, type: 'u', x1: 120, y1: 310, x2: 480, y2: 310, color: 's' },
+    { page: 18, type: 'a', x1: 680, y1: 580, x2: 565, y2: 460, color: 't' },
+    { page: 18, type: 't', x1: 410, y1: 520, color: 'k', text: 'Stacked ൻ്റ conjunct (1902)' },
+    { page: 3, type: 't', x1: 100, y1: 200, color: 'r', text: 'ഇവിടെ ൻ്റ കൂട്ടക്ഷരം' },
+  ],
+});
+assert.equal(new URLSearchParams({ p: compactRich }).toString(), `p=${compactRich}`);
+assert.deepEqual(P.decodeDocPermalink(compactRich), {
+  itemId: 15869,
+  viewMode: 'iiif',
+  page: 18,
+  zoom: 1200,
+  viewport: { vx: 480, vy: 520 },
+  fullscreen: true,
+  annotations: [
+    { page: 18, type: 'b', x1: 440, y1: 480, x2: 520, y2: 540, color: 'r' },
+    { page: 18, type: 'u', x1: 120, y1: 310, x2: 480, y2: 310, color: 's' },
+    { page: 18, type: 'a', x1: 680, y1: 580, x2: 565, y2: 460, color: 't' },
+    { page: 18, type: 't', x1: 410, y1: 520, color: 'k', text: 'Stacked ൻ്റ conjunct (1902)' },
+    { page: 3, type: 't', x1: 100, y1: 200, color: 'r', text: 'ഇവിടെ ൻ്റ കൂട്ടക്ഷരം' },
+  ],
+});
+
+// High beta ID (>1,000,000), PDF mode, large page number, & non-Malayalam UTF-8 fallback
+const compactPdf = P.encodeDocPermalink({
+  itemId: 1021825,
+  mode: 'pdf',
+  page: 493,
+  zoomPct: 650,
+  viewport: { vx: 215, vy: 890 },
+  fullscreen: false,
+  annotations: [{ page: 493, type: 't', x1: 50, y1: 90, color: 't', text: 'தமிழ் / देवनागरी ✓' }],
+});
+assert.deepEqual(P.decodeDocPermalink(compactPdf), {
+  itemId: 1021825,
+  viewMode: 'pdf',
+  page: 493,
+  zoom: 650,
+  viewport: { vx: 215, vy: 890 },
+  fullscreen: false,
+  annotations: [{ page: 493, type: 't', x1: 50, y1: 90, color: 't', text: 'தமிழ் / देवनागरी ✓' }],
+});
+
+// Corrupted/truncated tokens reject cleanly without throwing
+assert.equal(P.decodeDocPermalink(''), null);
+assert.equal(P.decodeDocPermalink('!!!'), null);
+assert.equal(P.decodeDocPermalink(compactRich.slice(0, 6)), null);
+assert.equal(P.decodeDocPermalink(compactSimple + 'ZZZZ'), null);
+
+// 9. OCR text layer helpers (Gpura Corpus book and page JSON)
+const ocrBookIndex = P.indexOcrBookPages({
+  pages: [
+    { id: 'p001', canvas: 1, lines: 12 },
+    { id: 'p002', canvas: 2, lines: 0 },
+    { id: 'p006', lines: 30 }, // canvas number read from the page id
+    { id: '', canvas: 9, lines: 4 }, // unusable: no page id
+  ],
+});
+assert.deepEqual(ocrBookIndex.textCanvases, [1, 6]);
+assert.deepEqual(ocrBookIndex.pagesByCanvas.get(6), { id: 'p006', lines: 30 });
+assert.equal(ocrBookIndex.pagesByCanvas.has(9), false);
+assert.deepEqual(P.indexOcrBookPages(null).textCanvases, []);
+
+const ocrPage = P.normalizeOcrPage({
+  width: 1751,
+  height: 2643,
+  unplaced: 2,
+  regions: [
+    {
+      type: 'heading',
+      production: 'printed',
+      lines: [{ id: 'l1', bbox: [651, 935, 338, 65], text: 'ബാല്യകാലം', src: 'sarvam' }],
+    },
+    {
+      type: 'paragraph',
+      production: 'handwritten',
+      lines: [
+        { id: 'l2', bbox: [66, 1179, 1501, 73], text: ' പിങ്കൺഷയാർ ', src: 'tesseract' },
+        { id: 'l3', bbox: [0, 0, 0, 10], text: 'ന്യ', src: 'sarvam', unclear: true },
+        { id: 'l4', bbox: [70, 1300, 900, 60], text: '   ', src: 'sarvam' },
+      ],
+    },
+    { type: 'damage', lines: [] },
+  ],
+});
+assert.equal(ocrPage.regions.length, 2); // the empty `damage` region is dropped
+assert.equal(ocrPage.lines.length, 3); // the whitespace-only line is dropped
+assert.equal(ocrPage.lines[1].text, 'പിങ്കൺഷയാർ');
+assert.equal(ocrPage.lines[1].uncertain, true); // Tesseract-only reading
+assert.equal(ocrPage.lines[2].bbox, null); // zero-width box rejected
+assert.equal(ocrPage.lines[2].uncertain, true); // marked `unclear` by the corpus
+assert.equal(ocrPage.uncertainCount, 2);
+assert.deepEqual(ocrPage.sourceCounts, { sarvam: 2, tesseract: 1 });
+assert.equal(ocrPage.regions[1].handwritten, true);
+assert.equal(ocrPage.unplaced, 2);
+assert.equal(P.findOcrLineAt(ocrPage, 700, 960).id, 'l1');
+assert.equal(P.findOcrLineAt(ocrPage, 10, 10), null);
+// Overlapping boxes: the smaller (more specific) line wins
+const ocrOverlap = P.normalizeOcrPage({
+  width: 1000,
+  height: 1000,
+  regions: [
+    {
+      type: 'paragraph',
+      lines: [
+        { id: 'wide', bbox: [0, 100, 1000, 80], text: 'ഒരു നീണ്ട വരി', src: 'gpura' },
+        { id: 'dropcap', bbox: [10, 90, 60, 120], text: 'ക', src: 'gpura' },
+      ],
+    },
+  ],
+});
+assert.equal(P.findOcrLineAt(ocrOverlap, 30, 150).id, 'dropcap');
+assert.equal(P.findOcrLineAt(ocrOverlap, 500, 150).id, 'wide');
+
+// OCR typography estimation scales proportionally with rendered scan size and clamps safely
+const ocrNewtonSample = P.normalizeOcrPage({
+  width: 1751,
+  height: 2643,
+  regions: [
+    { type: 'heading', lines: [{ id: 'h1', bbox: [70, 411, 1464, 140], text: 'സർ ഐസക് ന്യൂട്ടൻ' }] },
+    {
+      type: 'paragraph',
+      lines: [
+        { id: 'b1', bbox: [224, 1089, 1345, 80], text: 'ഇംഗ്ലണ്ടുരാജ്യത്തിന്റെ' },
+        { id: 'b2', bbox: [66, 1184, 1501, 80], text: 'പിങ്കൺഷയാർ എന്നൊരു' },
+        { id: 'b3', bbox: [86, 1279, 1481, 80], text: 'നിന്നും എഡിൻബറോവിലേക്കുള്ള' },
+      ],
+    },
+  ],
+});
+const typoCompact = P.estimateOcrTypography(ocrNewtonSample, 440, 664);
+const typoExpanded = P.estimateOcrTypography(ocrNewtonSample, 680, 1026);
+const typoZoomed = P.estimateOcrTypography(ocrNewtonSample, 2000, 3019);
+const typoTiny = P.estimateOcrTypography(ocrNewtonSample, 120, 181);
+assert.equal(typoCompact.fontSize, 13);
+assert.ok(typoCompact.lineHeight >= 1.75 && typoCompact.lineHeight <= 1.9, `expected ~1.84 lineHeight, got ${typoCompact.lineHeight}`);
+assert.ok(typoExpanded.fontSize > typoCompact.fontSize + 5, `expanded font (${typoExpanded.fontSize}) should scale up from compact (${typoCompact.fontSize})`);
+assert.equal(typoZoomed.fontSize, 34); // capped for legibility at high zoom
+assert.equal(typoTiny.fontSize, 11); // floored for legibility on tiny scans
+assert.deepEqual(P.estimateOcrTypography(null, 440, 664), { fontSize: 14.5, lineHeight: 1.7 });
+
+// 10. OCR text annotations, cross-pane arrows, selected line & char selection permalinks + Unicode inspector
+const mixedAnns = [
+  { page: 32, type: 'b', x1: 180, y1: 310, x2: 410, y2: 390, color: 'r' },
+  { page: 32, type: 'b', x1: 120, y1: 220, x2: 520, y2: 295, color: 't', target: 'ocr' },
+  { page: 32, type: 'u', x1: 90, y1: 420, x2: 640, y2: 420, color: 's', target: 'ocr' },
+  { page: 32, type: 'a', x1: 710, y1: 480, x2: 510, y2: 410, color: 'k', target: 'ocr' },
+  { page: 32, type: 'a', x1: 260, y1: 465, x2: 180, y2: 470, color: 'r', target: 'scan', target2: 'ocr' },
+  { page: 32, type: 'a', x1: 210, y1: 500, x2: 310, y2: 495, color: 't', target: 'ocr', target2: 'scan' },
+  { page: 32, type: 't', x1: 250, y1: 540, color: 'r', text: 'പതിപ്പിക്കാൻ', target: 'ocr' },
+];
+const annStr = P.serializeAnnotations(mixedAnns);
+assert.ok(annStr.includes('32-ob.') && annStr.includes('32-soa.') && annStr.includes('32-osa.'), `Expected OCR & cross-pane prefixes in ann string: ${annStr}`);
+assert.deepEqual(P.parseAnnotations(annStr), mixedAnns);
+
+const compactMixed = P.encodeDocPermalink({
+  itemId: 38871,
+  mode: 'iiif',
+  page: 32,
+  zoomPct: 125,
+  viewport: { vx: 500, vy: 460 },
+  fullscreen: false,
+  ocrLineIdx: 6,
+  ocrSel: { lineIdx: 6, start: 8, end: 12 },
+  annotations: mixedAnns,
+});
+assert.ok(compactMixed.startsWith('..'), `v3 OCR permalink should use leading double dot: ${compactMixed}`);
+assert.equal(new URLSearchParams({ p: compactMixed }).toString(), `p=${compactMixed}`);
+assert.deepEqual(P.decodeDocPermalink(compactMixed), {
+  itemId: 38871,
+  viewMode: 'iiif',
+  page: 32,
+  zoom: 125,
+  viewport: { vx: 500, vy: 460 },
+  fullscreen: false,
+  ocrLineIdx: 6,
+  ocrSel: { lineIdx: 6, start: 8, end: 12 },
+  annotations: mixedAnns,
+});
+// Permalink with ONLY selected line & short selection (0 drawn marks) also round-trips cleanly
+const compactSelOnly = P.encodeDocPermalink({
+  itemId: 38871,
+  mode: 'iiif',
+  page: 32,
+  ocrLineIdx: 6,
+  ocrSel: { lineIdx: 6, start: 8, end: 12 },
+  annotations: [],
+});
+assert.deepEqual(P.decodeDocPermalink(compactSelOnly), {
+  itemId: 38871,
+  viewMode: 'iiif',
+  page: 32,
+  zoom: 100,
+  viewport: null,
+  fullscreen: false,
+  ocrLineIdx: 6,
+  ocrSel: { lineIdx: 6, start: 8, end: 12 },
+  annotations: [],
+});
+// v2 single-dot & v3 double-dot permalink backward compatibility (previously deployed)
+const decodedV2 = P.decodeDocPermalink('.zgEvrPL6NeMKGtyhSgRl00Zcpm');
+assert.ok(decodedV2 && decodedV2.itemId === 38871 && decodedV2.page === 32 && decodedV2.annotations.length === 2, 'v2 single-dot permalink must stay backward compatible');
+const decodedV3 = P.decodeDocPermalink('..jwCX1no-EBjDRdTB7UeqkK3syuI');
+assert.ok(decodedV3 && decodedV3.itemId === 38871 && decodedV3.page === 32 && decodedV3.ocrLineIdx >= 0 && decodedV3.ocrSel && decodedV3.annotations.length === 2, 'v3 double-dot permalink must stay backward compatible');
+// v4 triple-dot permalink: ALL 4 annotation types (Box, Underline, Arrow, Text) spanning Scan <-> OCR,
+// Unicode char cards, and 2D curved arrows/underlines (c, ct in -250..250)
+const allCrossAnns = [
+  { page: 32, type: 'b', x1: 120, y1: 420, x2: 780, y2: 490, color: 'r', target: 'scan', target2: 'ocr' },
+  { page: 32, type: 'u', x1: 150, y1: 505, x2: 720, y2: 505, color: 's', c: -42, ct: 35, target: 'scan', target2: 'ocr' },
+  { page: 32, type: 'a', x1: 260, y1: 550, x2: 200, y2: 550, color: 't', c: 88, ct: -60, target: 'ocr', target2: 'scan' },
+  { page: 32, type: 'a', x1: 100, y1: 200, x2: 400, y2: 320, color: 'r', c: -125 },
+  { page: 32, type: 't', x1: 860, y1: 460, color: 'k', text: 'ൻെറ → ന്റെ', target: 'scan', target2: 'ocr' },
+  { page: 32, type: 't', x1: 220, y1: 440, color: 'r', text: 'ൻെറ', chars: true },
+];
+const allCrossAnnStr = P.serializeAnnotations(allCrossAnns);
+assert.ok(
+  allCrossAnnStr.includes('32-sob.') &&
+    allCrossAnnStr.includes('32-sou.') &&
+    allCrossAnnStr.includes('.s.c-42.35') &&
+    allCrossAnnStr.includes('32-osa.') &&
+    allCrossAnnStr.includes('.t.c88.-60') &&
+    allCrossAnnStr.includes('.r.c-125') &&
+    allCrossAnnStr.includes('32-sot.') &&
+    allCrossAnnStr.includes('32-ct.'),
+  `Expected so/os/ct prefixes and 2D curve suffixes for all mark types: ${allCrossAnnStr}`
+);
+assert.equal(new URLSearchParams({ ann: allCrossAnnStr }).toString(), `ann=${allCrossAnnStr}`);
+assert.deepEqual(P.parseAnnotations(allCrossAnnStr), allCrossAnns);
+// Legacy 1D-curved v4 permalink backward compatibility (from commit 4839be1)
+const decodedLegacy1dV4 = P.decodeDocPermalink('...zwCX1nl9Eojhwi-QWgvvGsYaUp6PabY0');
+assert.ok(
+  decodedLegacy1dV4 &&
+    decodedLegacy1dV4.itemId === 38871 &&
+    decodedLegacy1dV4.annotations.some((a) => a.type === 'a' && a.c !== 0),
+  'Legacy 1D-curved v4 permalink must remain backward compatible'
+);
+// Scan-only curved arrow encodes cleanly into v4 ?p=... and clamps out-of-range curve values
+const curvedScanOnly = P.encodeDocPermalink({
+  itemId: 38871,
+  mode: 'iiif',
+  page: 32,
+  annotations: [
+    { page: 32, type: 'a', x1: 200, y1: 300, x2: 600, y2: 420, color: 'r', c: 999 },
+    { page: 32, type: 'u', x1: 150, y1: 500, x2: 550, y2: 500, color: 's', c: 0 },
+  ],
+});
+assert.ok(curvedScanOnly.startsWith('...'), `Curved arrow permalink should use v4 triple-dot: ${curvedScanOnly}`);
+assert.deepEqual(P.decodeDocPermalink(curvedScanOnly).annotations, [
+  { page: 32, type: 'a', x1: 200, y1: 300, x2: 600, y2: 420, color: 'r', c: 250 },
+  { page: 32, type: 'u', x1: 150, y1: 500, x2: 550, y2: 500, color: 's' },
+]);
+// Scan-only Unicode char-card stays ultra-short v1 (uses codec=3 in 2-bit text codec slot)
+const scanCharOnly = P.encodeDocPermalink({
+  itemId: 38871,
+  mode: 'iiif',
+  page: 32,
+  annotations: [{ page: 32, type: 't', x1: 220, y1: 440, color: 'r', text: 'ൻെറ', chars: true }],
+});
+assert.ok(!scanCharOnly.startsWith('.'), `Scan-only char-card permalink stays v1: ${scanCharOnly}`);
+assert.deepEqual(P.decodeDocPermalink(scanCharOnly).annotations, [
+  { page: 32, type: 't', x1: 220, y1: 440, color: 'r', text: 'ൻെറ', chars: true },
+]);
+const compactAllCross = P.encodeDocPermalink({
+  itemId: 38871,
+  mode: 'iiif',
+  page: 32,
+  ocrLineIdx: 6,
+  ocrSel: { lineIdx: 6, start: 8, end: 12 },
+  annotations: allCrossAnns,
+});
+assert.ok(compactAllCross.startsWith('...'), `v4 all-cross-pane permalink should use leading triple dot: ${compactAllCross}`);
+assert.equal(new URLSearchParams({ p: compactAllCross }).toString(), `p=${compactAllCross}`);
+assert.deepEqual(P.decodeDocPermalink(compactAllCross), {
+  itemId: 38871,
+  viewMode: 'iiif',
+  page: 32,
+  zoom: 100,
+  viewport: null,
+  fullscreen: false,
+  ocrLineIdx: 6,
+  ocrSel: { lineIdx: 6, start: 8, end: 12 },
+  annotations: allCrossAnns,
+});
+// Scan-only permalinks stay v1 (no leading dot) and remain 100% backward-compatible
+assert.ok(!compactRich.startsWith('.'), 'scan-only permalink should remain v1');
+
+const mlChars = P.describeUnicodeChars('ൻ്റെ\u200D');
+assert.deepEqual(
+  mlChars.map((c) => `${c.hex}:${c.name}:${c.isCombining ? 'M' : c.isFormat ? 'F' : 'B'}`),
+  ['0D7B:CHILLU N:B', '0D4D:VIRAMA:M', '0D31:RRA:B', '0D46:SIGN E:M', '200D:ZWJ:F']
+);
+assert.equal(mlChars[1].display, '\u25CC\u0D4D');
+assert.equal(mlChars[4].display, '');
+assert.equal(mlChars[4].badge, 'ZWJ');
+const devChars = P.describeUnicodeChars('नमस्ते');
+assert.equal(devChars[0].name, 'NA');
+assert.equal(devChars[devChars.length - 1].name, 'SIGN E');
+const tamChars = P.describeUnicodeChars('தமிழ்');
+assert.equal(tamChars[0].name, 'TA');
+assert.equal(tamChars[tamChars.length - 1].name, 'VIRAMA');
+
+// 11. Whole-document OCR TEI parser, page search & cross-line highlight matcher
+const sampleTei = `<?xml version="1.0" encoding="UTF-8"?>
+<TEI xmlns="http://www.tei-c.org/ns/1.0">
+  <teiHeader><fileDesc><titleStmt><title>HEADER_SHOULD_NOT_MATCH</title></titleStmt></fileDesc></teiHeader>
+  <text><body>
+    <pb n="7" facs="#p007"/>
+    <note type="unplaced" resp="#pipeline">UNPLACED_NOTE_IGNORE</note>
+    <p><lb facs="#p007_r01_l001"/><choice><orig>പാർലമെൻറുമമ്പർ</orig><reg>പാർലമെന്റുമമ്പർ</reg></choice> &amp; Cambridge</p>
+    <figure><figDesc>FIGDESC_IGNORE</figDesc></figure>
+    <pb n="22" facs="#p032"/>
+    <p><lb facs="#p032_r02_l001"/>ന്യൂട്ടൻ തന്റെ കോളേജ് വിദ്യാഭ്യാസത്തിന്റെ
+    <lb facs="#p032_r02_l002"/>അവസാനഘട്ടത്തിലെത്തിയിരുന്നു അപ്പോഴം. തന്റെ<lb facs="#p032_r02_l003" break="no"/>പരിശോധനയിൽ ന്യൂട്ടന് 'യൂക്ലിഡി'ൽ ഉള്ള പരി<lb facs="#p032_r02_l004" break="no"/>ജ്ഞാനം അപൂണ്ണമെന്നു കണ്ടു.</p>
+  </body></text>
+</TEI>`;
+const parsedTeiPages = P.parseOcrTeiPages(sampleTei);
+assert.equal(parsedTeiPages.length, 2);
+assert.equal(parsedTeiPages[0].canvas, 7);
+assert.equal(parsedTeiPages[1].canvas, 32);
+// Header, unplaced note, figDesc, and <reg> are excluded; <orig> and &amp; decoded verbatim
+assert.equal(P.searchOcrBookPages(parsedTeiPages, 'HEADER_SHOULD_NOT_MATCH').matches.length, 0);
+assert.equal(P.searchOcrBookPages(parsedTeiPages, 'UNPLACED_NOTE_IGNORE').matches.length, 0);
+assert.equal(P.searchOcrBookPages(parsedTeiPages, 'FIGDESC_IGNORE').matches.length, 0);
+assert.equal(P.searchOcrBookPages(parsedTeiPages, 'പാർലമെൻറുമമ്പർ').matches.length, 1);
+assert.equal(P.searchOcrBookPages(parsedTeiPages, 'പാർലമെന്റുമമ്പർ').matches.length, 0);
+assert.equal(P.searchOcrBookPages(parsedTeiPages, '& cambridge').matches[0].canvas, 7);
+// Hyphen-less <lb break="no"/> word wrap joins seamlessly (`പരി` + `ജ്ഞാനം` -> `പരിജ്ഞാനം`)
+const wrappedSearch = P.searchOcrBookPages(parsedTeiPages, 'പരിജ്ഞാനം');
+assert.equal(wrappedSearch.matches.length, 1);
+assert.equal(wrappedSearch.matches[0].canvas, 32);
+assert.equal(wrappedSearch.totalHits, 1);
+// Multiple occurrences on a single page counted accurately
+const newtonSearch = P.searchOcrBookPages(parsedTeiPages, 'ന്യൂട്ട');
+assert.equal(newtonSearch.matches[0].hits, 2);
+assert.equal(newtonSearch.totalHits, 2);
+// Cross-line highlight ranges span both lines for wrapped words
+const wrapRanges = P.findOcrLineMatchRanges(
+  [
+    { id: 'l3', text: "പരിശോധനയിൽ ന്യൂട്ടന് 'യൂക്ലിഡി'ൽ ഉള്ള പരി" },
+    { id: 'l4', text: 'ജ്ഞാനം അപൂണ്ണമെന്നു കണ്ടു.' },
+  ],
+  'പരിജ്ഞാനം'
+);
+assert.equal(wrapRanges.hitCount, 1);
+assert.equal(wrapRanges.firstLineId, 'l3');
+assert.deepEqual(wrapRanges.byLineId.get('l3'), [[38, 41]]);
+assert.equal("പരിശോധനയിൽ ന്യൂട്ടന് 'യൂക്ലിഡി'ൽ ഉള്ള പരി".slice(38, 41), 'പരി');
+assert.deepEqual(wrapRanges.byLineId.get('l4'), [[0, 6]]);
+assert.equal('ജ്ഞാനം അപൂണ്ണമെന്നു കണ്ടു.'.slice(0, 6), 'ജ്ഞാനം');
+// Fallback builder from JSON pages produces matching searchable records
+const fallbackPages = P.buildOcrSearchPagesFromJson([
+  { pageId: 'p011', canvas: 11, pageData: { lines: [{ id: 'a', text: 'ബാല്യകാലം ന്യൂട്ടൻ' }] } },
+]);
+assert.equal(P.searchOcrBookPages(fallbackPages, 'ബാല്യകാലം').matches[0].canvas, 11);
+
+// 12. Non-destructive Top Series filter fields exist on emptyFilter()
+const blankF = P.emptyFilter();
+assert.equal(blankF.seriesKey, '');
+assert.equal(blankF.seriesLabel, '');
+
+// 13. Intelligent background page prefetch planner
+{
+  // Forward momentum prioritizes +1, +2, -1, +3, +4, -2
+  const fwd = P.computePrefetchPlan({ activeIdx: 5, totalPages: 50, direction: 1 });
+  assert.deepEqual(fwd.indices, [6, 7, 4, 8, 9, 3]);
+  assert.equal(fwd.maxConcurrency, 2);
+
+  // Backward momentum prioritizes -1, -2, +1, -3, -4, +2
+  const bwd = P.computePrefetchPlan({ activeIdx: 10, totalPages: 50, direction: -1 });
+  assert.deepEqual(bwd.indices, [9, 8, 11, 7, 6, 12]);
+  assert.equal(bwd.maxConcurrency, 2);
+
+  // Boundary clamping at page 0 and last page (no negatives, no out-of-range, no duplicates)
+  const first = P.computePrefetchPlan({ activeIdx: 0, totalPages: 5, direction: 1 });
+  assert.deepEqual(first.indices, [1, 2, 3, 4]);
+  const last = P.computePrefetchPlan({ activeIdx: 4, totalPages: 5, direction: 1 });
+  assert.deepEqual(last.indices, [3, 2]);
+
+  // Active OCR search matches jump to top of prefetch priority queue
+  const searchFwd = P.computePrefetchPlan({
+    activeIdx: 10,
+    totalPages: 100,
+    direction: 1,
+    searchMatchIndices: [3, 10, 27, 64],
+  });
+  assert.deepEqual(searchFwd.indices.slice(0, 4), [27, 3, 11, 12]);
+
+  // Save-Data disables background prefetching; 2g throttles to 1 page ahead at concurrency 1
+  const saved = P.computePrefetchPlan({ activeIdx: 5, totalPages: 50, saveData: true });
+  assert.deepEqual(saved.indices, []);
+  assert.equal(saved.maxConcurrency, 0);
+  const slow = P.computePrefetchPlan({ activeIdx: 5, totalPages: 50, effectiveType: '2g' });
+  assert.deepEqual(slow.indices, [6]);
+  assert.equal(slow.maxConcurrency, 1);
+
+  // Partial-OCR neighbors included when budget remains
+  const partialOcr = P.computePrefetchPlan({
+    activeIdx: 2,
+    totalPages: 40,
+    direction: 1,
+    maxPages: 7,
+    ocrNeighborIndices: [15],
+  });
+  assert.ok(partialOcr.indices.includes(15));
+}
+
+console.log(`All ${cases.length + 157} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);

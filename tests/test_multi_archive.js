@@ -1,0 +1,297 @@
+/**
+ * Unit tests for Archive Annotator's modular multi-archive foundation:
+ *   - src/sources/registry.js (URL canonicalization, keys, links, Google Books helper)
+ *   - src/sources/iiif_parser.js (IIIF v2 & v3 parsing, Image v2/v3 maxToken, mobile cap, Commons buckets)
+ *   - src/sources/ocr_providers.js (IA UTF-8 byte-offset slicing, hOCR bbox parsing, Wikisource HTML extraction)
+ *   - src/permalink_v5.js (v5 ?p=~... round-trips, zero collision with v1-v4 gpura links, Unicode/cross-pane annotations)
+ *   - query_parser.js (TAS multi-archive series coalescing)
+ */
+const assert = require('node:assert/strict');
+const P = require('../query_parser.js');
+const Sources = require('../src/sources/registry.js');
+const Iiif = require('../src/sources/iiif_parser.js');
+const Ocr = require('../src/sources/ocr_providers.js');
+const PermV5 = require('../src/permalink_v5.js');
+
+let passed = 0;
+function check(label, fn) {
+  fn();
+  passed++;
+}
+
+// 1. Canonical item keys
+check('makeItemKey and parseItemKey preserve gpura numeric and external string keys', () => {
+  assert.equal(Sources.makeItemKey('gpura', 15039), '15039');
+  assert.equal(Sources.makeItemKey('ia', 'in.ernet.dli.2015.367520'), 'ia:in.ernet.dli.2015.367520');
+  assert.deepEqual(Sources.parseItemKey('15039'), { source: 'gpura', sourceId: '15039', numericId: 15039 });
+  assert.deepEqual(Sources.parseItemKey('ia:in.ernet.dli.2015.367520'), {
+    source: 'ia',
+    sourceId: 'in.ernet.dli.2015.367520',
+    numericId: 0,
+  });
+  assert.deepEqual(Sources.parseItemKey('bsb:bsb10218757'), {
+    source: 'bsb',
+    sourceId: 'bsb10218757',
+    numericId: 0,
+  });
+});
+
+// 2. URL canonicalization across archives
+check('parseExternalUrl canonicalizes IA TAS URL with query params', () => {
+  const r = Sources.parseExternalUrl('https://archive.org/details/in.ernet.dli.2015.367520?googsrc=ai-uk');
+  assert.equal(r.ok, true);
+  assert.equal(r.source, 'ia');
+  assert.equal(r.sourceId, 'in.ernet.dli.2015.367520');
+  assert.equal(r.key, 'ia:in.ernet.dli.2015.367520');
+  assert.equal(r.manifestUrl, 'https://iiif.archive.org/iiif/3/in.ernet.dli.2015.367520/manifest.json');
+});
+
+check('parseExternalUrl canonicalizes Malayalam Wikisource & Commons', () => {
+  const ws = Sources.parseExternalUrl('https://ml.wikisource.org/wiki/%E0%B4%B8%E0%B5%82%E0%B4%9A%E0%B4%BF%E0%B4%95:11E607.pdf');
+  assert.equal(ws.ok, true);
+  assert.equal(ws.source, 'ws');
+  assert.equal(ws.sourceId, '11E607.pdf');
+
+  const cm = Sources.parseExternalUrl('https://commons.wikimedia.org/wiki/File:1854_Jnanakeerthangal.pdf');
+  assert.equal(cm.ok, true);
+  assert.equal(cm.source, 'ws');
+  assert.equal(cm.sourceId, 'commons:1854_Jnanakeerthangal.pdf');
+});
+
+check('parseExternalUrl canonicalizes BL EAP, Wellcome, BSB, Tuebingen, Gallica, Bodleian, Cambridge', () => {
+  const eap = Sources.parseExternalUrl('https://eap.bl.uk/archive-file/EAP1320-3-3');
+  assert.equal(eap.key, 'eap:EAP1320-3-3');
+
+  const wcWork = Sources.parseExternalUrl('https://wellcomecollection.org/works/nd55mycn');
+  assert.equal(wcWork.key, 'wc:nd55mycn');
+
+  const wcIiif = Sources.parseExternalUrl('https://iiif.wellcomecollection.org/presentation/v2/b29352708');
+  assert.equal(wcIiif.key, 'wc:b29352708');
+
+  const bsb = Sources.parseExternalUrl('https://www.digitale-sammlungen.de/en/view/bsb10218757');
+  assert.equal(bsb.key, 'bsb:bsb10218757');
+
+  const tueb = Sources.parseExternalUrl('https://opendigi.ub.uni-tuebingen.de/opendigi/MaI788');
+  assert.equal(tueb.key, 'tueb:MaI788');
+  assert.equal(tueb.manifestUrl, 'https://idb.ub.uni-tuebingen.de/opendigi/MaI788/manifest');
+
+  const gal = Sources.parseExternalUrl('https://gallica.bnf.fr/ark:/12148/bpt6k5824628d');
+  assert.equal(gal.source, 'iiif');
+  assert.equal(gal.manifestUrl, 'https://gallica.bnf.fr/iiif/ark:/12148/bpt6k5824628d/manifest.json');
+
+  const bod = Sources.parseExternalUrl('https://digital.bodleian.ox.ac.uk/objects/12345678-1234-1234-1234-123456789abc');
+  assert.equal(bod.manifestUrl, 'https://iiif.bodleian.ox.ac.uk/iiif/manifest/12345678-1234-1234-1234-123456789abc.json');
+
+  const cudl = Sources.parseExternalUrl('https://cudl.lib.cam.ac.uk/view/MS-OR-01234');
+  assert.equal(cudl.manifestUrl, 'https://cudl.lib.cam.ac.uk/iiif/MS-OR-01234');
+});
+
+check('parseExternalUrl detects Google Books URLs with query hint', () => {
+  const gb = Sources.parseExternalUrl('https://books.google.co.uk/books?id=abc123&dq=Travancore+Archaeological+Series');
+  assert.equal(gb.ok, false);
+  assert.equal(gb.unsupported, 'google_books');
+  assert.equal(gb.volumeId, 'abc123');
+  assert.equal(gb.queryHint, 'Travancore Archaeological Series');
+});
+
+// 3. Universal IIIF v2 & v3 parsing + Image URL building + Commons buckets
+check('parseIiifManifest handles IA IIIF v3, BL EAP IIIF v3, BSB IIIF v2 + seeAlso hOCR, and Wellcome Collection', () => {
+  const iaManifest = {
+    type: 'Manifest',
+    label: { en: ['Travancore Archaeological Series Vol-1'] },
+    items: [
+      {
+        width: 4295,
+        height: 6062,
+        items: [
+          {
+            items: [
+              {
+                body: {
+                  id: 'https://iiif.archive.org/image/iiif/3/in.ernet.dli.2015.367520%2F0000.jp2/full/max/0/default.jpg',
+                  width: 4295,
+                  height: 6062,
+                  service: [
+                    {
+                      id: 'https://iiif.archive.org/image/iiif/3/in.ernet.dli.2015.367520%2F0000.jp2',
+                      type: 'ImageService3',
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const parsedIa = Iiif.parseIiifManifest(iaManifest);
+  assert.equal(parsedIa.pages.length, 1);
+  assert.equal(parsedIa.pages[0].maxToken, 'max');
+  assert.equal(
+    Iiif.buildPageImageUrl(parsedIa.pages[0], 'max', { isMobile: false }),
+    'https://iiif.archive.org/image/iiif/3/in.ernet.dli.2015.367520%2F0000.jp2/full/max/0/default.jpg'
+  );
+  // Mobile cap prevents 4295px OOM
+  assert.equal(
+    Iiif.buildPageImageUrl(parsedIa.pages[0], 'max', { isMobile: true }),
+    'https://iiif.archive.org/image/iiif/3/in.ernet.dli.2015.367520%2F0000.jp2/full/2400,/0/default.jpg'
+  );
+
+  const bsbManifest = {
+    '@type': 'sc:Manifest',
+    label: 'Tohfut-ul-mujahideen',
+    sequences: [
+      {
+        canvases: [
+          {
+            width: 1800,
+            height: 2600,
+            seeAlso: { '@id': 'https://api.digitale-sammlungen.de/ocr/bsb10218757/1', format: 'text/vnd.hocr+html' },
+            images: [
+              {
+                resource: {
+                  '@id': 'https://api.digitale-sammlungen.de/iiif/image/v2/bsb10218757_00001/full/full/0/default.jpg',
+                  service: { '@id': 'https://api.digitale-sammlungen.de/iiif/image/v2/bsb10218757_00001' },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const parsedBsb = Iiif.parseIiifManifest(bsbManifest);
+  assert.equal(parsedBsb.pages.length, 1);
+  assert.equal(parsedBsb.pages[0].maxToken, 'full');
+  assert.equal(parsedBsb.pages[0].ocrUrl, 'https://api.digitale-sammlungen.de/ocr/bsb10218757/1');
+  assert.equal(
+    Iiif.buildPageImageUrl(parsedBsb.pages[0], 'max', { isMobile: false }),
+    'https://api.digitale-sammlungen.de/iiif/image/v2/bsb10218757_00001/full/full/0/default.jpg'
+  );
+
+  const colManifest = {
+    '@type': 'sc:Collection',
+    label: 'The Travancore State Manual',
+    manifests: [
+      { '@id': 'https://iiif.wellcomecollection.org/presentation/v2/b29352708_0001', label: 'Vol. 1' },
+      { '@id': 'https://iiif.wellcomecollection.org/presentation/v2/b29352708_0002', label: 'Vol. 2' },
+    ],
+  };
+  const parsedCol = Iiif.parseIiifManifest(colManifest);
+  assert.equal(parsedCol.isCollection, true);
+  assert.equal(parsedCol.manifests.length, 2);
+});
+
+check('Wikimedia Commons page URLs snap to standard width buckets', () => {
+  const sample =
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page1-500px-11E607.pdf.jpg?utm_source=commons';
+  assert.equal(
+    Iiif.buildCommonsPageUrl(sample, 10, 1100, false),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page10-1280px-11E607.pdf.jpg'
+  );
+  assert.equal(
+    Iiif.buildCommonsPageUrl(sample, 10, 'max', true),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page10-1280px-11E607.pdf.jpg'
+  );
+  assert.equal(
+    Iiif.buildCommonsPageUrl(sample, 10, 'max', false),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page10-2560px-11E607.pdf.jpg'
+  );
+});
+
+// 4. Multi-source OCR helpers (UTF-8 byte slicing & hOCR bbox parsing)
+check('sliceIaPageTexts slices multi-byte Malayalam UTF-8 bytes without splitting codepoints', () => {
+  const p1 = 'മലയാളം ഒന്നാം പേജ്';
+  const p2 = 'Travancore രേഖ';
+  const enc = new TextEncoder();
+  const b1 = enc.encode(p1);
+  const b2 = enc.encode(p2);
+  const combined = new Uint8Array(b1.length + b2.length);
+  combined.set(b1, 0);
+  combined.set(b2, b1.length);
+  const idx = [
+    [0, b1.length, 0, 100],
+    [b1.length, b1.length + b2.length, 100, 200],
+  ];
+  const map = Ocr.sliceIaPageTexts(idx, combined);
+  assert.equal(map.get(1), p1);
+  assert.equal(map.get(2), p2);
+});
+
+check('parseHocrHtml extracts scan dimensions and [x,y,w,h] line boxes', () => {
+  const hocr = `<div class="ocr_page" title="bbox 0 0 1600 2400"><p class="ocr_par"><span class="ocr_line" title="bbox 100 200 900 260">Tohfut-ul-mujahideen</span></p></div>`;
+  const pg = Ocr.parseHocrHtml(hocr, 'bsb_p1');
+  assert.equal(pg.width, 1600);
+  assert.equal(pg.height, 2400);
+  assert.equal(pg.lines.length, 1);
+  assert.deepEqual(pg.lines[0].bbox, [100, 200, 800, 60]);
+  assert.equal(pg.lines[0].text, 'Tohfut-ul-mujahideen');
+});
+
+// 5. Permalink v5 codec & 100% backward compatibility with v1-v4 gpura links
+check('v5 permalink round-trips IA, Wikisource, EAP, BSB, Tuebingen, generic IIIF with annotations', () => {
+  const opts = {
+    itemId: 'ia:in.ernet.dli.2015.367520',
+    page: 42,
+    viewMode: 'iiif',
+    zoom: 165,
+    fullscreen: true,
+    viewport: { vx: 512, vy: 340 },
+    ocrLineIdx: 3,
+    ocrSel: { lineIdx: 3, start: 2, end: 9 },
+    annotations: [
+      { page: 42, type: 'b', x1: 120, y1: 200, x2: 450, y2: 320, color: 'r' },
+      { page: 42, type: 'a', x1: 450, y1: 260, x2: 80, y2: 140, color: 't', target: 'scan', target2: 'ocr', c: 45, ct: -20 },
+      { page: 42, type: 't', x1: 300, y1: 500, color: 'k', text: 'എൻ്റെ', chars: true },
+    ],
+  };
+  const tok = PermV5.encodeDocPermalinkAny(opts, { sources: Sources, parser: P });
+  assert.ok(tok.startsWith('~'), 'v5 token must start with ~');
+  assert.ok(tok.length < 180, `expected compact v5 token, got ${tok.length}`);
+  const dec = PermV5.decodeDocPermalinkAny(tok, { sources: Sources, parser: P });
+  assert.equal(dec.itemId, 'ia:in.ernet.dli.2015.367520');
+  assert.equal(dec.source, 'ia');
+  assert.equal(dec.sourceId, 'in.ernet.dli.2015.367520');
+  assert.equal(dec.page, 42);
+  assert.equal(dec.zoom, 165);
+  assert.equal(dec.fullscreen, true);
+  assert.deepEqual(dec.viewport, { vx: 512, vy: 340 });
+  assert.equal(dec.ocrLineIdx, 3);
+  assert.deepEqual(dec.ocrSel, { lineIdx: 3, start: 2, end: 9 });
+  assert.equal(dec.annotations.length, 3);
+  assert.equal(dec.annotations[1].target2, 'ocr');
+  assert.equal(dec.annotations[1].c, 45);
+  assert.equal(dec.annotations[1].ct, -20);
+  assert.equal(dec.annotations[2].text, 'എൻ്റെ');
+  assert.equal(dec.annotations[2].chars, true);
+});
+
+check('legacy gpura numeric permalinks stay on v1/v3/v4 and decode cleanly through unified codec', () => {
+  const gpTok = PermV5.encodeDocPermalinkAny(
+    { itemId: '15039', page: 12, zoom: 125, annotations: [{ page: 12, type: 'b', x1: 10, y1: 20, x2: 200, y2: 150, color: 's' }] },
+    { sources: Sources, parser: P }
+  );
+  assert.ok(!gpTok.startsWith('~'), 'gpura must keep legacy v1-v4 encoding');
+  const dec = PermV5.decodeDocPermalinkAny(gpTok, { sources: Sources, parser: P });
+  assert.equal(dec.itemId, '15039');
+  assert.equal(dec.source, 'gpura');
+  assert.equal(dec.page, 12);
+  assert.equal(dec.zoom, 125);
+  assert.equal(dec.annotations.length, 1);
+});
+
+// 6. TAS cross-archive series coalescing
+check('extractSeriesInfo coalesces TAS volumes across Granthappura and DLI spelling variants', () => {
+  const a = P.extractSeriesInfo('Travancore Archeological Series Vol. III-Part. I- K.V. Subrahmanya Aiyar', '15039');
+  const b = P.extractSeriesInfo('Trvancore Archeological Series Vol-1', 'ia:in.ernet.dli.2015.367520');
+  const c = P.extractSeriesInfo('Travancore Archaeological Series Vol Iv', 'ia:in.ernet.dli.2015.367518');
+  const d = P.extractSeriesInfo('Travancore Archaeological Series Vol. 5, Part 1 By A. S. Ramanatha Ayyar', 'ia:aBEn_tas5');
+  assert.equal(a.key, b.key);
+  assert.equal(b.key, c.key);
+  assert.equal(c.key, d.key);
+  assert.equal(c.displayTitle, 'Travancore Archaeological Series');
+  assert.equal(d.displayTitle, 'Travancore Archaeological Series');
+});
+
+console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

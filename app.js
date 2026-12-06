@@ -1,0 +1,15212 @@
+(function () {
+  'use strict';
+
+  const P = window.GpuraParser;
+  const Sources = window.ArchiveSources;
+  const Iiif = window.ArchiveIiif;
+  const DocProviders = window.ArchiveDocuments;
+  const OcrProviders = window.ArchiveOcr;
+  const UrlDialog = window.ArchiveUrlDialog;
+
+  let CATALOG = window.GPURA_CATALOG || {
+    syncedAt: '',
+    thumbMediumBase: 'https://kerala-digital-archive.sgp1.digitaloceanspaces.com/medium/',
+    thumbLargeBase: 'https://kerala-digital-archive.sgp1.digitaloceanspaces.com/large/',
+    itemUrlBase: 'https://gpura.org/item/',
+    rows: [],
+  };
+  let EXTERNAL_ROWS = [];
+  const EPHEMERAL_ITEMS = new Map();
+
+  const PAGE_SIZE = 80;
+  const SERIES_CHILD_PREVIEW = 18;
+  const DEFAULT_QUERY = '';
+  const STORAGE_KEY_STATE = 'gpura_last_search_v2';
+  const STORAGE_KEY_THEME = 'gpura_theme';
+  const STORAGE_KEY_OCR_PANE = 'gpura_ocr_pane_v1';
+  const STORAGE_KEY_OCR_SPLIT = 'gpura_ocr_split_v1';
+  const STORAGE_KEY_BOOK_VIEWS = 'gpura_book_views_v1';
+  const STORAGE_KEY_MOZHI_ANNOT = 'gpura_mozhi_annot_v1';
+  const STORAGE_KEY_MOZHI_SEARCH = 'gpura_mozhi_search_v1';
+  const STORAGE_KEY_MOZHI_OCR_SEARCH = 'gpura_mozhi_ocr_search_v1';
+  const MOZHI2_BUNDLE_URL = 'https://cibu.github.io/varamozhi/api/mozhi_v2_bundle.mjs';
+  const IDB_KEY_MOZHI2_SRC = 'mozhi2_bundle_src_v1';
+  const BOOK_VIEWS_MAX = 80;
+  const isMobileViewport = () => window.innerWidth <= 720;
+
+  // Curated pool of verified, rich, multi-clause queries organized into 5
+  // distinct capability buckets. pickRandomExamples() draws strictly 1 query
+  // per bucket so no two displayed examples ever share the same pattern.
+  const TRY_EXAMPLES_POOL = [
+    // Bucket 1: Page-count bounds, ranges & length superlatives
+    { bucket: 'pages_length', q: 'books over 300 pages before 1900 oldest first' },
+    { bucket: 'pages_length', q: 'longest 10 Malayalam books before 1920' },
+    { bucket: 'pages_length', q: 'Malayalam books between 100 and 250 pages from 1900 to 1930' },
+    { bucket: 'pages_length', q: 'shortest 10 Malayalam books before 1900' },
+    { bucket: 'pages_length', q: 'periodicals under 40 pages from 1920 to 1950' },
+    { bucket: 'pages_length', q: 'English books over 400 pages in chronological order' },
+
+    // Bucket 2: Curated collections, official shelves & recently added catalog entries
+    { bucket: 'collections_recent', q: 'rare documents oldest first' },
+    { bucket: 'collections_recent', q: 'featured documents' },
+    { bucket: 'collections_recent', q: 'textbooks before 1950 oldest first' },
+    { bucket: 'collections_recent', q: 'film songbooks from 1950 to 1970 oldest first' },
+    { bucket: 'collections_recent', q: 'Malayalam novels over 200 pages before 1960' },
+    { bucket: 'collections_recent', q: 'Gundert Legacy Project before 1900 oldest first' },
+    { bucket: 'collections_recent', q: 'Travancore government records oldest first' },
+    { bucket: 'collections_recent', q: 'Malayalam linguistics over 100 pages' },
+    { bucket: 'collections_recent', q: 'plays from 1900 to 1950 oldest first' },
+    { bucket: 'collections_recent', q: 'recently added Malayalam periodicals' },
+    { bucket: 'collections_recent', q: 'newest 15 additions in Malayalam' },
+
+    // Bucket 3: Relative spans, bilingual works, language exclusions & eras
+    { bucket: 'span_multilang', q: 'bilingual books before 1900 oldest first' },
+    { bucket: 'span_multilang', q: 'books from 1896 onwards for 10 years oldest first' },
+    { bucket: 'span_multilang', q: 'periodicals from 1890 for two decades newest first' },
+    { bucket: 'span_multilang', q: 'non-Malayalam books before 1900 oldest first' },
+    { bucket: 'span_multilang', q: 'Latin and Sanskrit books before 1880 oldest first' },
+    { bucket: 'span_multilang', q: '1890s Malayalam periodicals കാലക്രമത്തിൽ' },
+
+    // Bucket 4: Chronological superlatives, counted limits & authors
+    { bucket: 'superlative_author', q: 'first book written by Hermann Gundert' },
+    { bucket: 'superlative_author', q: 'oldest 15 manuscripts in chronological order' },
+    { bucket: 'superlative_author', q: 'first 10 books written by Benjamin Bailey' },
+    { bucket: 'superlative_author', q: 'latest book written by Kerala Varma' },
+    { bucket: 'superlative_author', q: 'oldest English book before 1850' },
+    { bucket: 'superlative_author', q: 'books about grammar before 1900 oldest first' },
+
+    // Bucket 5: Cross-script Manglish phonetic & bilingual title search
+    { bucket: 'phonetic', q: 'books about angaganitham oldest first', label: 'books about angaganitham → അങ്കഗണിതം' },
+    { bucket: 'phonetic', q: 'books by pathmanabha menon', label: 'books by pathmanabha menon → പത്മനാഭമേനോൻ' },
+    { bucket: 'phonetic', q: 'books written by kunhikkuttan', label: 'books by kunhikkuttan → കുഞ്ഞിക്കുട്ടൻ' },
+    { bucket: 'phonetic', q: '1800s books about geethangal', label: '1800s books about geethangal → ഗീതങ്ങൾ' },
+    { bucket: 'phonetic', q: '1800s books about panchathanthram', label: '1800s books about panchathanthram → പഞ്ചതന്ത്രം' },
+    { bucket: 'phonetic', q: 'books about vaikom from 1920 onwards', label: 'books about vaikom from 1920 → വൈക്കം' },
+    { bucket: 'phonetic', q: 'books by sreekandeswaram', label: 'books by sreekandeswaram → ശ്രീകണ്ഠേശ്വരം' },
+  ];
+
+  // Quiet clickable milestones along the overview Publication Timeline
+  const TIMELINE_MILESTONES = [
+    { year: 1772, label: '1772 · Samkshepavedartham (first printed Malayalam book)' },
+    { year: 1821, label: '1821 · CMS Press, Kottayam' },
+    { year: 1847, label: '1847 · Rajyasamacharam (first Malayalam periodical)' },
+    { year: 1889, label: '1889 · Indulekha published' },
+    { year: 1956, label: '1956 · Formation of Kerala' },
+  ];
+  const IDB_NAME = 'gpura_archive_cache_v1';
+  const IDB_STORE_CATALOG = 'catalog';
+  const IDB_STORE_ITEMS = 'item_details';
+  const SYNC_STALE_MS = 6 * 60 * 60 * 1000; // 6 hours
+  const SYNC_CONCURRENCY = 6;
+
+  // Consistent mineral color families for charts (adapt cleanly across light & dark themes)
+  const TYPE_COLORS = {
+    book: 'var(--chart-1)',
+    periodical: 'var(--chart-4)',
+    manuscript: 'var(--chart-2)',
+    newspaper: 'var(--chart-3)',
+    map: 'var(--chart-5)',
+    audio: 'var(--chart-6)',
+    image: 'var(--teal-d)',
+    video: 'var(--chart-2)',
+    untyped: 'var(--mute)',
+  };
+  const LANG_COLORS = {
+    ml: 'var(--chart-1)',
+    en: 'var(--chart-2)',
+    sa: 'var(--chart-4)',
+    hi: 'var(--chart-3)',
+    la: 'var(--chart-5)',
+    ta: 'var(--chart-6)',
+    kn: 'var(--teal-d)',
+    ar: 'var(--chart-2)',
+    de: 'var(--chart-5)',
+    pt: 'var(--chart-3)',
+    ur: 'var(--soft)',
+    he: 'var(--chart-4)',
+    fr: 'var(--chart-6)',
+    syr: 'var(--teal-d)',
+    kok: 'var(--chart-5)',
+    si: 'var(--chart-6)',
+    bn: 'var(--chart-3)',
+    und: 'var(--mute)',
+  };
+
+  const PREFIX_YEAR_RE = /^\s*(1[5-9]\d{2}|20[0-2]\d)\s*(?:[-–—:.\s]|$)/;
+  const THUMB_LARGE_PREFIX = 'https://kerala-digital-archive.sgp1.digitaloceanspaces.com/large/';
+  const API_BASE_DEFAULT = 'https://gpura.org/api/catalog';
+  const ITEM_URL_SLUG_DEFAULT = 'https://gpura.org/items/';
+  const IDB_CATALOG_KEY = 'latest_v4';
+  const UMBRELLA_COLLECTION_IDS = new Set(['49', '50']);
+  const DOC_ZOOM_MIN = 50;
+  const DOC_ZOOM_MAX = 2000;
+
+  function roundZoomPct(val) {
+    const step = val > 1000 ? 50 : val > 400 ? 25 : val > 200 ? 10 : 5;
+    return Math.max(DOC_ZOOM_MIN, Math.min(DOC_ZOOM_MAX, Math.round(val / step) * step));
+  }
+
+  function stepZoomPct(curPct, dir, factor = 1.32) {
+    const raw = dir > 0 ? curPct * factor : curPct / factor;
+    let next = roundZoomPct(raw);
+    if (next === curPct) {
+      const minBump = curPct >= 1000 ? 50 : curPct >= 400 ? 25 : curPct >= 200 ? 10 : 5;
+      next = Math.max(DOC_ZOOM_MIN, Math.min(DOC_ZOOM_MAX, curPct + (dir > 0 ? minBump : -minBump)));
+    }
+    return next;
+  }
+
+  function normalizeGpuraOrigin(url) {
+    return String(url || '').replace(/^https?:\/\/beta\.(gpura\.org)/i, 'https://$1');
+  }
+
+  // Hydrated catalog records & lookup maps
+  let ITEMS = [];
+  let ITEMS_BY_ID = new Map();
+  let ITEMS_BY_SLUG = new Map();
+  let SERIES_MAP_ALL = new Map();
+  let phoneticHydratedCount = 0;
+
+  function getCollectionMeta(cid) {
+    const cols = CATALOG && CATALOG.collections ? CATALOG.collections : {};
+    return cols[String(cid)] || null;
+  }
+
+  function getCollectionLabel(cid) {
+    const c = getCollectionMeta(cid);
+    if (!c) return `Collection ${cid}`;
+    return c.alt || c.title || `Collection ${cid}`;
+  }
+
+  function hydrateRow(r) {
+    const title = r[1] || '';
+    const authors = Array.isArray(r[7]) ? r[7] : [];
+    const thumbRaw = r[8] || '';
+    let thumbMedium = '';
+    let thumbLarge = '';
+    if (thumbRaw) {
+      if (thumbRaw.startsWith('http')) {
+        thumbMedium = thumbRaw;
+        thumbLarge = thumbRaw;
+      } else {
+        thumbMedium = CATALOG.thumbMediumBase + thumbRaw;
+        thumbLarge = CATALOG.thumbLargeBase + thumbRaw;
+      }
+    }
+    const numericId = Number(r[0]);
+    const id = String(r[0]);
+    const year = typeof r[2] === 'number' ? r[2] : null;
+    const slug = typeof r[9] === 'string' ? r[9] : '';
+    const altTitle = typeof r[10] === 'string' ? r[10] : '';
+    const yearEnd = typeof r[11] === 'number' ? r[11] : null;
+    const pageCount = typeof r[12] === 'number' && r[12] > 0 ? r[12] : null;
+    const added = typeof r[13] === 'string' ? r[13] : '';
+    const lang = r[5] || 'und';
+    const langsExtra = Array.isArray(r[14]) ? r[14].filter((x) => x && x !== lang) : [];
+    const langs = [lang, ...langsExtra];
+    const colIds = Array.isArray(r[15]) ? r[15].map((x) => String(x)) : [];
+
+    const slugBase = normalizeGpuraOrigin(CATALOG.betaItemUrlBase || ITEM_URL_SLUG_DEFAULT);
+    const slugUrl = slug ? slugBase + slug + '/' : '';
+    const itemUrl =
+      slugUrl || (CATALOG.itemUrlBase || 'https://gpura.org/item/') + id;
+
+    const item = {
+      id,
+      numericId: Number.isFinite(numericId) ? numericId : 0,
+      source: 'gpura',
+      sourceId: id,
+      slug,
+      title,
+      altTitle,
+      displayTitle: P.stripLeadingYearPrefix(title, year),
+      year,
+      yearEnd,
+      yearInferred: Boolean(r[3]),
+      type: r[4] || 'untyped',
+      lang,
+      langs,
+      langInferred: Boolean(r[6]),
+      authors,
+      pageCount,
+      added,
+      colIds,
+      thumbMedium,
+      thumbLarge,
+      itemUrl,
+      manifestUrl: '',
+      pdfUrl: '',
+      mirrors: [],
+      normTitle: P.normalizeSearchText(title + (altTitle ? ' ' + altTitle : '')),
+      normAuthors: P.normalizeSearchText(authors.join(' ')),
+      seriesInfo: P.extractSeriesInfo(title, id),
+      phoneticProfile: null,
+      phoneticAuthors: null,
+    };
+    return item;
+  }
+
+  function hydrateExternalRow(entry) {
+    if (!entry || !entry.source || !entry.sourceId) return null;
+    const source = String(entry.source).toLowerCase();
+    const sourceId = String(entry.sourceId).trim();
+    const id = Sources.makeItemKey(source, sourceId);
+    const title = String(entry.title || sourceId).trim();
+    const altTitle = String(entry.altTitle || '').trim();
+    const year = typeof entry.year === 'number' && Number.isFinite(entry.year) ? entry.year : null;
+    const yearEnd = typeof entry.yearEnd === 'number' && Number.isFinite(entry.yearEnd) ? entry.yearEnd : null;
+    const authors = Array.isArray(entry.authors) ? entry.authors.filter(Boolean) : [];
+    const lang = String(entry.lang || 'und').toLowerCase();
+    const rawLangs = Array.isArray(entry.langs) && entry.langs.length ? entry.langs : [lang];
+    const langs = rawLangs.filter((c, i) => c && rawLangs.indexOf(c) === i);
+    const pageCount = typeof entry.pageCount === 'number' && entry.pageCount > 0 ? entry.pageCount : null;
+    const link = Sources.getArchiveLink({ source, sourceId, itemUrl: entry.itemUrl || '' });
+    const thumb = String(entry.thumb || '').trim();
+
+    return {
+      id,
+      numericId: 0,
+      source,
+      sourceId,
+      slug: '',
+      title,
+      altTitle,
+      displayTitle: P.stripLeadingYearPrefix(title, year),
+      year,
+      yearEnd,
+      yearInferred: false,
+      type: entry.type || 'book',
+      lang: langs[0] || 'und',
+      langs: langs.length ? langs : ['und'],
+      langInferred: false,
+      authors,
+      pageCount,
+      added: String(entry.added || ''),
+      colIds: Array.isArray(entry.colIds) ? entry.colIds.map(String) : [],
+      thumbMedium: thumb,
+      thumbLarge: thumb,
+      itemUrl: link.url,
+      manifestUrl: String(entry.manifestUrl || Sources.getDefaultManifestUrl(source, sourceId) || ''),
+      pdfUrl: String(entry.pdfUrl || ''),
+      mirrors: Array.isArray(entry.mirrors) ? entry.mirrors : [],
+      ephemeral: Boolean(entry.ephemeral),
+      normTitle: P.normalizeSearchText(title + (altTitle ? ' ' + altTitle : '')),
+      normAuthors: P.normalizeSearchText(authors.join(' ')),
+      seriesInfo: P.extractSeriesInfo(title, id),
+      phoneticProfile: null,
+      phoneticAuthors: null,
+    };
+  }
+
+  function getItemById(rawId) {
+    if (rawId === null || rawId === undefined) return null;
+    const key = String(rawId);
+    return ITEMS_BY_ID.get(key) || EPHEMERAL_ITEMS.get(key) || null;
+  }
+
+  function createOrGetEphemeralItem(parsed) {
+    if (!parsed || !parsed.source || !parsed.sourceId) return null;
+    const key = Sources.makeItemKey(parsed.source, parsed.sourceId);
+    const existing = getItemById(key);
+    if (existing) return existing;
+    const item = hydrateExternalRow({
+      source: parsed.source,
+      sourceId: parsed.sourceId,
+      title: parsed.titleHint || parsed.sourceId,
+      year: parsed.yearHint || null,
+      authors: parsed.authorsHint || [],
+      type: 'book',
+      lang: 'und',
+      itemUrl: parsed.itemUrl || '',
+      manifestUrl: parsed.manifestUrl || '',
+      pdfUrl: parsed.pdfUrl || '',
+      ephemeral: true,
+    });
+    if (item) EPHEMERAL_ITEMS.set(item.id, item);
+    return item;
+  }
+
+  function loadCatalogPayload(payload) {
+    CATALOG = payload;
+    const gpuraItems = (payload.rows || []).map(hydrateRow);
+    const extItems = (EXTERNAL_ROWS || []).map(hydrateExternalRow).filter(Boolean);
+    ITEMS = gpuraItems.concat(extItems);
+    ITEMS.sort((a, b) => {
+      const aNull = a.year === null;
+      const bNull = b.year === null;
+      if (aNull !== bNull) return aNull ? 1 : -1;
+      if (a.year !== b.year) return a.year - b.year;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+    ITEMS_BY_ID = new Map();
+    ITEMS_BY_SLUG = new Map();
+    SERIES_MAP_ALL = new Map();
+    for (let i = 0; i < ITEMS.length; i++) {
+      const it = ITEMS[i];
+      ITEMS_BY_ID.set(it.id, it);
+      if (it.slug) ITEMS_BY_SLUG.set(it.slug, it);
+      const sk = it.seriesInfo.key;
+      let list = SERIES_MAP_ALL.get(sk);
+      if (!list) {
+        list = [];
+        SERIES_MAP_ALL.set(sk, list);
+      }
+      list.push(it);
+    }
+    phoneticHydratedCount = 0;
+    scheduleIdlePhoneticIndexing();
+  }
+
+  /**
+   * Incrementally merges external archive rows into the already-hydrated
+   * catalog without re-hydrating all 9,200+ Granthappura records.
+   */
+  function appendExternalRows(rows) {
+    if (!Array.isArray(rows) || !rows.length) return;
+    EXTERNAL_ROWS = rows;
+    const extItems = rows.map(hydrateExternalRow).filter((it) => it && !ITEMS_BY_ID.has(it.id));
+    if (!extItems.length) return;
+    for (let i = 0; i < extItems.length; i++) {
+      const it = extItems[i];
+      ITEMS.push(it);
+      ITEMS_BY_ID.set(it.id, it);
+      const sk = it.seriesInfo.key;
+      let list = SERIES_MAP_ALL.get(sk);
+      if (!list) {
+        list = [];
+        SERIES_MAP_ALL.set(sk, list);
+      }
+      list.push(it);
+    }
+    ITEMS.sort((a, b) => {
+      const aNull = a.year === null;
+      const bNull = b.year === null;
+      if (aNull !== bNull) return aNull ? 1 : -1;
+      if (a.year !== b.year) return a.year - b.year;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+    // Reset pointer so newly merged items also get idle phonetic indexing
+    phoneticHydratedCount = 0;
+    scheduleIdlePhoneticIndexing();
+  }
+
+  function ensureItemPhonetics(it) {
+    if (!it.phoneticProfile) {
+      const fullTitle = it.altTitle ? `${it.title} ${it.altTitle}` : it.title;
+      it.phoneticProfile = P.buildPhoneticProfile(fullTitle + ' ' + it.authors.join(' '));
+      it.phoneticAuthors = it.authors.length
+        ? P.buildPhoneticProfile(it.authors.join(' ') + ' ' + fullTitle)
+        : it.phoneticProfile;
+    }
+  }
+
+  function ensureAllPhoneticsSync() {
+    if (phoneticHydratedCount >= ITEMS.length) return;
+    for (let i = phoneticHydratedCount; i < ITEMS.length; i++) {
+      ensureItemPhonetics(ITEMS[i]);
+    }
+    phoneticHydratedCount = ITEMS.length;
+  }
+
+  function scheduleIdlePhoneticIndexing() {
+    const CHUNK = 400;
+    const step = (deadline) => {
+      const start = performance.now();
+      let processed = 0;
+      while (
+        phoneticHydratedCount < ITEMS.length &&
+        processed < CHUNK &&
+        (deadline ? deadline.timeRemaining() > 4 : performance.now() - start < 14)
+      ) {
+        ensureItemPhonetics(ITEMS[phoneticHydratedCount++]);
+        processed++;
+      }
+      if (phoneticHydratedCount < ITEMS.length) {
+        if (window.requestIdleCallback) {
+          window.requestIdleCallback(step, { timeout: 600 });
+        } else {
+          setTimeout(() => step(null), 35);
+        }
+      }
+    };
+    if (window.requestIdleCallback) {
+      window.requestIdleCallback(step, { timeout: 500 });
+    } else {
+      setTimeout(() => step(null), 60);
+    }
+  }
+
+  // Application state
+  const state = {
+    query: '',
+    filter: P.emptyFilter(),
+    view: 'table', // 'table' | 'grid'
+    grouped: true,
+    chartsOpenDesktop: true,
+    chartsOpenMobile: false,
+    chartsOpen: window.innerWidth > 720,
+    mobileChartTab: 0,
+    visibleLimit: PAGE_SIZE,
+    renderedCount: 0,
+    renderEpoch: 0,
+    showAllStreaming: false,
+    matchedItems: [],
+    nonYearMatchedItems: [],
+    groupedRows: [],
+    activeColumns: [],
+    timelineZoom: null,
+    timelineView: null,
+    timelineRenderMeta: null,
+    pinnedFacets: [null, null],
+    lastRenderedFacets: [null, null],
+    chartAnchoredFacets: new Set(),
+    expandedSeries: new Set(),
+    expandedSeriesFull: new Set(),
+    seriesYearFilter: new Map(),
+    untypedMatchesCount: 0,
+    hasLiveProxy: false,
+    hasPdfProxy: false,
+    syncActive: false,
+    syncRefreshed: false,
+    itemDetailCache: new Map(),
+    globalRetrievalErrors: [],
+    itemRetrievalErrors: new Map(),
+    modalItemId: null,
+    modalNavList: [],
+  };
+
+  // DOM References
+  const elMetaLine = document.getElementById('catalog-meta-line');
+  const elFooterSync = document.getElementById('footer-sync-note');
+  const elGlobalErrorBanner = document.getElementById('global-error-banner');
+  const elQueryInput = document.getElementById('query-input');
+  const elBtnClear = document.getElementById('btn-clear-query');
+  const elBtnSearchMozhi = document.getElementById('btn-search-mozhi');
+  const elExamplesRow = document.getElementById('examples-row');
+  const elParsedBar = document.getElementById('parsed-bar');
+  const elChipsWrap = document.getElementById('chips-wrap');
+  const elResultsSortWrap = document.getElementById('results-sort-wrap');
+  const elSelSort = document.getElementById('sel-sort');
+  const elBtnToggleCharts = document.getElementById('btn-toggle-charts');
+  const elChartsToggleLabel = document.getElementById('charts-toggle-label');
+  const elChartsGrid = document.getElementById('charts-grid');
+  const elChartsMobileTabs = document.getElementById('charts-mobile-tabs');
+  const elMobChartTab1 = document.getElementById('mob-chart-tab-1');
+  const elMobChartTab2 = document.getElementById('mob-chart-tab-2');
+  const elTimelineSvg = document.getElementById('timeline-svg');
+  const elTimelineMilestones = document.getElementById('timeline-milestones');
+  const elTimelineAxis = document.getElementById('timeline-axis');
+  const elTimelineReadout = document.getElementById('timeline-readout');
+  const elBtnTimelineReset = document.getElementById('btn-timeline-reset');
+  const elFacetSlots = [
+    {
+      card: document.getElementById('facet-card-0'),
+      titleText: document.getElementById('facet-title-0'),
+      lens: document.getElementById('facet-lens-0'),
+      hint: document.getElementById('facet-hint-0'),
+      body: document.getElementById('facet-body-0'),
+    },
+    {
+      card: document.getElementById('facet-card-1'),
+      titleText: document.getElementById('facet-title-1'),
+      lens: document.getElementById('facet-lens-1'),
+      hint: document.getElementById('facet-hint-1'),
+      body: document.getElementById('facet-body-1'),
+    },
+  ];
+  const elResultsCount = document.getElementById('results-count');
+  const elResultsDesc = document.getElementById('results-desc');
+  const elBtnShowAllTop = document.getElementById('btn-show-all-top');
+  const elBtnUntyped = document.getElementById('btn-untyped-toggle');
+  const elBtnGroupToggle = document.getElementById('btn-group-toggle');
+  const elViewTable = document.getElementById('view-table');
+  const elViewGrid = document.getElementById('view-grid');
+  const elTableWrap = document.getElementById('table-wrap');
+  const elGridWrap = document.getElementById('grid-wrap');
+  const elThead = document.getElementById('results-thead');
+  const elTbody = document.getElementById('results-tbody');
+  const elLoadMoreRow = document.getElementById('load-more-row');
+  const elBtnLoadMore = document.getElementById('btn-load-more');
+  let resetSearchMozhi = null;
+  const elModalBackdrop = document.getElementById('item-modal-backdrop');
+  const elModalEyebrow = document.getElementById('modal-eyebrow');
+  const elModalBarTitle = document.getElementById('modal-bar-title');
+  const elModalNav = document.getElementById('modal-nav');
+  const elModalPrev = document.getElementById('modal-prev');
+  const elModalNext = document.getElementById('modal-next');
+  const elModalPos = document.getElementById('modal-pos');
+  const elModalContent = document.getElementById('modal-content');
+  const elModalClose = document.getElementById('modal-close');
+  const elCoverPeek = document.getElementById('cover-peek');
+  const elToast = document.getElementById('toast');
+
+  // -------------------------------------------------------------------------
+  // Utilities
+  // -------------------------------------------------------------------------
+
+  function escapeHtml(s) {
+    return String(s ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  // Wrap Malayalam script runs so Noto Serif Malayalam matches Georgia optically.
+  const MALAYALAM_RUN_RE = /[\u0D00-\u0D7F\u200C\u200D]+(?:[ \u00A0]+[\u0D00-\u0D7F\u200C\u200D]+)*/g;
+  function formatScriptHtml(s) {
+    return escapeHtml(s).replace(MALAYALAM_RUN_RE, '<span class="ml-text" lang="ml">$&</span>');
+  }
+
+  function getActiveHighlightTerms() {
+    const terms = [];
+    if (state.filter.authorQuery) terms.push(state.filter.authorQuery);
+    if (Array.isArray(state.filter.keywords)) {
+      for (let i = 0; i < state.filter.keywords.length; i++) {
+        if (state.filter.keywords[i]) terms.push(state.filter.keywords[i]);
+      }
+    }
+    return terms;
+  }
+
+  function formatHighlightedScriptHtml(s, terms) {
+    const active = terms && terms.length ? terms : getActiveHighlightTerms();
+    if (!active.length || !s) return formatScriptHtml(s);
+    const segs = P.splitForHighlight(s, active);
+    let out = '';
+    for (let i = 0; i < segs.length; i++) {
+      const html = formatScriptHtml(segs[i].text);
+      out += segs[i].match ? `<mark class="match-hl">${html}</mark>` : html;
+    }
+    return out;
+  }
+
+  function renderClickableAuthorsHtml(authorsArr, terms) {
+    if (!authorsArr || authorsArr.length === 0) return '';
+    return authorsArr
+      .map(
+        (a) =>
+          `<button type="button" class="author-inline-btn" data-filter-author="${escapeHtml(a)}" title="Filter to works by ${escapeHtml(a)}">${formatHighlightedScriptHtml(a, terms)}</button>`
+      )
+      .join('<span class="author-sep" aria-hidden="true">·</span>');
+  }
+
+  let toastTimer = null;
+  function showToast(msg) {
+    elToast.textContent = msg;
+    elToast.classList.add('is-shown');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => elToast.classList.remove('is-shown'), 2600);
+  }
+
+  // -------------------------------------------------------------------------
+  // Shared Dialog FocusScope (Focus Trap + Trigger Focus Restoration Stack)
+  // -------------------------------------------------------------------------
+  const FOCUSABLE_SEL =
+    'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+
+  const focusScopeStack = [];
+
+  function getVisibleFocusable(root) {
+    if (!root) return [];
+    const nodes = root.querySelectorAll(FOCUSABLE_SEL);
+    const out = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      if (el.getAttribute('aria-hidden') === 'true' || el.tabIndex < 0) continue;
+      if (el.offsetParent === null && getComputedStyle(el).position !== 'fixed') continue;
+      out.push(el);
+    }
+    return out;
+  }
+
+  function pushFocusScope(id, rootEl, initialFocusEl) {
+    const existing = focusScopeStack.find((s) => s.id === id);
+    if (existing) {
+      existing.rootEl = rootEl;
+      return;
+    }
+    const triggerEl =
+      document.activeElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null;
+    focusScopeStack.push({ id, rootEl, triggerEl });
+    requestAnimationFrame(() => {
+      const top = focusScopeStack[focusScopeStack.length - 1];
+      if (!top || top.id !== id || !rootEl) return;
+      const target =
+        (typeof initialFocusEl === 'function' ? initialFocusEl() : initialFocusEl) ||
+        getVisibleFocusable(rootEl)[0] ||
+        rootEl;
+      if (target && typeof target.focus === 'function') {
+        if (target === rootEl && !rootEl.hasAttribute('tabindex')) {
+          rootEl.setAttribute('tabindex', '-1');
+        }
+        target.focus({ preventScroll: true });
+      }
+    });
+  }
+
+  function popFocusScope(id, restoreFocus = true) {
+    const idx = focusScopeStack.findIndex((s) => s.id === id);
+    if (idx < 0) return;
+    const [scope] = focusScopeStack.splice(idx, 1);
+    if (restoreFocus && scope && scope.triggerEl && scope.triggerEl.isConnected) {
+      try {
+        scope.triggerEl.focus({ preventScroll: true });
+      } catch (_) {}
+    }
+  }
+
+  function handleFocusTrapKeydown(e) {
+    if (e.key !== 'Tab' || focusScopeStack.length === 0) return;
+    const top = focusScopeStack[focusScopeStack.length - 1];
+    if (!top || !top.rootEl) return;
+    const list = getVisibleFocusable(top.rootEl);
+    if (list.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const first = list[0];
+    const last = list[list.length - 1];
+    const active = document.activeElement;
+    if (e.shiftKey) {
+      if (active === first || !top.rootEl.contains(active)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || !top.rootEl.contains(active)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch (_) {}
+    }
+    const prevSel = window.getSelection ? window.getSelection() : null;
+    const savedRanges = [];
+    if (prevSel && prevSel.rangeCount > 0) {
+      for (let i = 0; i < prevSel.rangeCount; i++) {
+        savedRanges.push(prevSel.getRangeAt(i).cloneRange());
+      }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try {
+      document.execCommand('copy');
+    } catch (_) {}
+    document.body.removeChild(ta);
+    if (prevSel && savedRanges.length > 0) {
+      try {
+        prevSel.removeAllRanges();
+        for (let i = 0; i < savedRanges.length; i++) prevSel.addRange(savedRanges[i]);
+      } catch (_) {}
+    }
+  }
+
+  function downloadBlob(blob, filename) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 0);
+  }
+
+  function safeReadStorage(key) {
+    try {
+      return localStorage.getItem(key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function safeWriteStorage(key, val) {
+    try {
+      localStorage.setItem(key, val);
+    } catch (_) {}
+  }
+
+  function loadBookViewState(itemId) {
+    if (!itemId) return null;
+    try {
+      const raw = safeReadStorage(STORAGE_KEY_BOOK_VIEWS);
+      if (!raw) return null;
+      const map = JSON.parse(raw);
+      const entry = map && typeof map === 'object' ? map[String(itemId)] : null;
+      if (!entry || typeof entry !== 'object') return null;
+      const page = Number(entry.page);
+      const zoom = Number(entry.zoom);
+      return {
+        mode: entry.mode === 'pdf' ? 'pdf' : 'iiif',
+        page: Number.isFinite(page) && page >= 1 ? Math.round(page) : 1,
+        zoom:
+          Number.isFinite(zoom) && zoom >= 50 && zoom <= 2000
+            ? Math.round(zoom / 5) * 5
+            : 100,
+        viewport:
+          entry.viewport &&
+          Number.isFinite(Number(entry.viewport.vx)) &&
+          Number.isFinite(Number(entry.viewport.vy))
+            ? { vx: Number(entry.viewport.vx), vy: Number(entry.viewport.vy) }
+            : null,
+        ocrOpen: typeof entry.ocrOpen === 'boolean' ? entry.ocrOpen : null,
+        ocrScrollTop: Math.max(0, Math.round(Number(entry.ocrScrollTop) || 0)),
+        ocrAlignPadTop: Math.max(0, Math.round(Number(entry.ocrAlignPadTop) || 0)),
+        ocrAlignPadBottom: Math.max(0, Math.round(Number(entry.ocrAlignPadBottom) || 0)),
+        expanded: typeof entry.expanded === 'boolean' ? entry.expanded : null,
+        modalScrollTop: Math.max(0, Math.round(Number(entry.modalScrollTop) || 0)),
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveBookViewState(itemId, snap) {
+    if (!itemId || !snap) return;
+    try {
+      const raw = safeReadStorage(STORAGE_KEY_BOOK_VIEWS);
+      const map = raw ? JSON.parse(raw) : {};
+      const safeMap = map && typeof map === 'object' && !Array.isArray(map) ? map : {};
+      safeMap[String(itemId)] = { ...snap, ts: Date.now() };
+      const keys = Object.keys(safeMap);
+      if (keys.length > BOOK_VIEWS_MAX) {
+        keys.sort((a, b) => ((safeMap[a] && safeMap[a].ts) || 0) - ((safeMap[b] && safeMap[b].ts) || 0));
+        for (let i = 0; i < keys.length - BOOK_VIEWS_MAX; i++) delete safeMap[keys[i]];
+      }
+      safeWriteStorage(STORAGE_KEY_BOOK_VIEWS, JSON.stringify(safeMap));
+    } catch (_) {}
+  }
+
+  // -------------------------------------------------------------------------
+  // Retrieval Error Tracking, Display & Suggestion Integration
+  // -------------------------------------------------------------------------
+
+  async function formatFetchHttpError(resp) {
+    const base = `HTTP ${resp.status}${resp.statusText ? ' ' + resp.statusText : ''}`;
+    try {
+      const txt = (await resp.clone().text()).trim();
+      if (txt) {
+        if (txt.startsWith('{') || txt.startsWith('[')) {
+          try {
+            const j = JSON.parse(txt);
+            const detail =
+              (j && (j.detail || j.error || j.message || (Array.isArray(j.errors) && j.errors[0]))) ||
+              '';
+            if (detail && typeof detail === 'string') {
+              return `${base} — ${detail.slice(0, 140)}`;
+            }
+          } catch (_) {}
+        } else if (!/^<!doctype|^<html/i.test(txt)) {
+          const snippet = txt.replace(/\s+/g, ' ').slice(0, 120);
+          if (snippet) return `${base} — ${snippet}`;
+        }
+      }
+    } catch (_) {}
+    return base;
+  }
+
+  function formatFetchNetworkError(err) {
+    if (!err) return 'Network/CORS error';
+    if (err.name === 'AbortError') return 'Request timed out';
+    const status = err.status || err.statusCode;
+    const rawMsg = String(err.message || err).replace(/\s+/g, ' ').trim();
+    if (status) {
+      return `HTTP ${status}${rawMsg ? ' — ' + rawMsg.slice(0, 140) : ''}`;
+    }
+    if (/failed to fetch|load failed|networkerror|network error/i.test(rawMsg)) {
+      return `Network/CORS error (${rawMsg})`;
+    }
+    return rawMsg.slice(0, 180) || 'Unexpected retrieval error';
+  }
+
+  async function probeUrlErrorDetail(url) {
+    if (!url) return 'Resource failed to load';
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 4500) : null;
+    try {
+      let resp = await fetch(url, { method: 'HEAD', signal: ctrl ? ctrl.signal : undefined });
+      if (resp.status === 405) {
+        resp = await fetch(url, { method: 'GET', signal: ctrl ? ctrl.signal : undefined });
+      }
+      if (!resp.ok) {
+        return await formatFetchHttpError(resp);
+      }
+      return `Image/resource decode failed (HTTP ${resp.status})`;
+    } catch (err) {
+      return formatFetchNetworkError(err);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function formatRetrievalErrorLine(err) {
+    if (!err) return '';
+    const src = err.source || 'Retrieval';
+    const msg = err.message || 'Unknown error';
+    return err.url ? `[${src}] ${msg} — ${err.url}` : `[${src}] ${msg}`;
+  }
+
+  function getItemRetrievalErrors(itemId) {
+    if (itemId === null || itemId === undefined) return [];
+    const list = state.itemRetrievalErrors.get(String(itemId));
+    return Array.isArray(list) ? list.slice() : [];
+  }
+
+  function getSuggestionRetrievalErrors(itemId) {
+    const merged = [];
+    const seen = new Set();
+    const pushUnique = (e) => {
+      if (!e) return;
+      const key = `${e.source || ''}::${e.url || ''}::${e.message || ''}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(e);
+    };
+    const itemErrs = getItemRetrievalErrors(itemId);
+    for (let i = 0; i < itemErrs.length; i++) pushUnique(itemErrs[i]);
+    for (let i = 0; i < state.globalRetrievalErrors.length; i++) {
+      pushUnique(state.globalRetrievalErrors[i]);
+    }
+    return merged;
+  }
+
+  function updateSuggestButtonsErrorBadge(itemId) {
+    const key = String(itemId);
+    if (state.modalItemId !== key) return;
+    const it = getItemById(key);
+    const isGpura = !it || it.source === 'gpura';
+    const count = getSuggestionRetrievalErrors(key).length;
+    const badgeHtml = count > 0 ? `<span class="suggest-error-badge">${count}</span>` : '';
+    const modalBtn = document.getElementById('btn-suggest-correction');
+    if (modalBtn && isGpura) {
+      modalBtn.innerHTML = `✎ Suggest${badgeHtml}`;
+      modalBtn.title =
+        count > 0
+          ? `Report ${count} captured retrieval ${count === 1 ? 'error' : 'errors'} or metadata issue via gpura.org`
+          : 'Report a metadata or scan issue via gpura.org';
+    }
+    const viewerBtn = document.getElementById('doc-suggest-btn');
+    if (viewerBtn) {
+      if (!isGpura) {
+        viewerBtn.classList.add('is-hidden');
+      } else {
+        viewerBtn.classList.remove('is-hidden');
+        viewerBtn.innerHTML = `<span class="doc-more-item-inner"><svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z"/></svg><span>Suggest</span></span>${badgeHtml}`;
+        viewerBtn.title =
+          count > 0
+            ? `Report ${count} captured retrieval ${count === 1 ? 'error' : 'errors'} or scan issue on gpura.org`
+            : 'Report a scan or metadata issue on gpura.org';
+      }
+    }
+    const moreBadge = document.getElementById('doc-more-err-badge');
+    if (moreBadge) {
+      moreBadge.textContent = isGpura && count > 0 ? String(count) : '';
+      moreBadge.classList.toggle('is-hidden', !(isGpura && count > 0));
+    }
+  }
+
+  function recordRetrievalError({
+    itemId = null,
+    source = 'API',
+    url = '',
+    message = '',
+    page = 0,
+    scope = 'modal',
+  }) {
+    const cleanUrl = String(url || '').trim();
+    const cleanMsg = String(message || 'Retrieval failed').trim();
+    const entry = {
+      source: String(source || 'API').trim(),
+      url: cleanUrl,
+      message: cleanMsg,
+      page: Number(page) || 0,
+      scope: scope === 'viewer' ? 'viewer' : 'modal',
+      at: new Date().toISOString(),
+    };
+    const dedupeKey = `${entry.source}::${entry.url}`;
+
+    if (itemId !== null && itemId !== undefined) {
+      const id = String(itemId);
+      const list = state.itemRetrievalErrors.get(id) || [];
+      const idx = list.findIndex((e) => `${e.source}::${e.url}` === dedupeKey);
+      if (idx >= 0) list[idx] = entry;
+      else list.push(entry);
+      state.itemRetrievalErrors.set(id, list);
+      if (state.modalItemId === id) {
+        renderModalRetrievalErrors(id);
+      }
+      return entry;
+    }
+
+    const idx = state.globalRetrievalErrors.findIndex(
+      (e) => `${e.source}::${e.url}` === dedupeKey
+    );
+    if (idx >= 0) state.globalRetrievalErrors[idx] = entry;
+    else state.globalRetrievalErrors.push(entry);
+    renderGlobalRetrievalErrors();
+    if (state.modalItemId !== null) {
+      updateSuggestButtonsErrorBadge(state.modalItemId);
+    }
+    return entry;
+  }
+
+  function clearRetrievalError({ itemId = null, source = '', url = '', page = 0 }) {
+    const matches = (e) => {
+      if (source && e.source !== source) return false;
+      if (url && e.url !== url) return false;
+      if (page && e.page !== Number(page)) return false;
+      return true;
+    };
+    if (itemId !== null && itemId !== undefined) {
+      const id = String(itemId);
+      const list = state.itemRetrievalErrors.get(id);
+      if (!list) return;
+      const next = list.filter((e) => !matches(e));
+      if (next.length === 0) state.itemRetrievalErrors.delete(id);
+      else state.itemRetrievalErrors.set(id, next);
+      if (state.modalItemId === id) {
+        renderModalRetrievalErrors(id);
+      }
+      return;
+    }
+    state.globalRetrievalErrors = state.globalRetrievalErrors.filter((e) => !matches(e));
+    renderGlobalRetrievalErrors();
+    if (state.modalItemId !== null) {
+      updateSuggestButtonsErrorBadge(state.modalItemId);
+    }
+  }
+
+  function renderGlobalRetrievalErrors() {
+    if (!elGlobalErrorBanner) return;
+    const errs = state.globalRetrievalErrors;
+    if (!errs || errs.length === 0) {
+      elGlobalErrorBanner.innerHTML = '';
+      elGlobalErrorBanner.classList.add('is-hidden');
+      return;
+    }
+    const copyPayload = errs.map(formatRetrievalErrorLine).join('\n');
+    elGlobalErrorBanner.innerHTML = `
+      <div class="retrieval-error-head">
+        <span class="retrieval-error-title">⚠ Archive API retrieval ${errs.length === 1 ? 'error' : `errors (${errs.length})`}</span>
+        <div class="retrieval-error-actions">
+          <button type="button" class="retrieval-error-btn" id="global-err-copy">Copy error</button>
+          <button type="button" class="retrieval-error-btn" id="global-err-retry">Retry sync</button>
+          <button type="button" class="retrieval-error-btn" id="global-err-dismiss" aria-label="Dismiss">×</button>
+        </div>
+      </div>
+      <ul class="retrieval-error-list">
+        ${errs
+          .map(
+            (e) => `
+          <li class="retrieval-error-item">
+            <div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>
+            ${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}
+          </li>`
+          )
+          .join('')}
+      </ul>
+    `;
+    elGlobalErrorBanner.classList.remove('is-hidden');
+
+    const copyBtn = elGlobalErrorBanner.querySelector('#global-err-copy');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        await copyTextToClipboard(copyPayload);
+        showToast('Error message copied to clipboard');
+      });
+    }
+    const retryBtn = elGlobalErrorBanner.querySelector('#global-err-retry');
+    if (retryBtn) {
+      retryBtn.addEventListener('click', () => {
+        state.globalRetrievalErrors = [];
+        renderGlobalRetrievalErrors();
+        refreshCatalogInBackground(true);
+      });
+    }
+    const dismissBtn = elGlobalErrorBanner.querySelector('#global-err-dismiss');
+    if (dismissBtn) {
+      dismissBtn.addEventListener('click', () => {
+        state.globalRetrievalErrors = [];
+        renderGlobalRetrievalErrors();
+        if (state.modalItemId !== null) updateSuggestButtonsErrorBadge(state.modalItemId);
+      });
+    }
+  }
+
+  function renderModalRetrievalErrors(itemId) {
+    const key = String(itemId);
+    if (state.modalItemId !== key) return;
+    updateSuggestButtonsErrorBadge(key);
+    const slot = document.getElementById('modal-error-slot');
+    if (!slot) return;
+    // Viewer/page errors render exclusively inside the Document Viewer page area
+    // so they are never duplicated at the top of the modal.
+    const errs = getItemRetrievalErrors(key).filter((e) => e.scope !== 'viewer');
+    if (errs.length === 0) {
+      slot.innerHTML = '';
+      return;
+    }
+    const copyPayload = errs.map(formatRetrievalErrorLine).join('\n');
+    const it = getItemById(key);
+    const isGpura = !it || it.source === 'gpura';
+    const extLink = it ? Sources.getArchiveLink(it) : null;
+    slot.innerHTML = `
+      <div class="retrieval-error-banner retrieval-error-modal" role="alert">
+        <div class="retrieval-error-head">
+          <span class="retrieval-error-title">⚠ Retrieval ${errs.length === 1 ? 'error' : `errors (${errs.length})`}</span>
+          <div class="retrieval-error-actions">
+            <button type="button" class="retrieval-error-btn" id="modal-err-copy">Copy error</button>
+            <button type="button" class="retrieval-error-btn" id="modal-err-retry">Retry</button>
+            ${
+              isGpura
+                ? '<button type="button" class="retrieval-error-btn is-primary" id="modal-err-report">✎ Suggest correction</button>'
+                : extLink && extLink.url
+                  ? `<a class="retrieval-error-btn is-primary" href="${escapeHtml(extLink.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLink.label)} ↗</a>`
+                  : ''
+            }
+          </div>
+        </div>
+        <ul class="retrieval-error-list">
+          ${errs
+            .map(
+              (e) => `
+            <li class="retrieval-error-item">
+              <div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>
+              ${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}
+            </li>`
+            )
+            .join('')}
+        </ul>
+      </div>
+    `;
+
+    const copyBtn = slot.querySelector('#modal-err-copy');
+    if (copyBtn) {
+      copyBtn.addEventListener('click', async () => {
+        await copyTextToClipboard(copyPayload);
+        showToast('Error message copied to clipboard');
+      });
+    }
+    const retryBtn = slot.querySelector('#modal-err-retry');
+    if (retryBtn && it) {
+      retryBtn.addEventListener('click', () => {
+        const cacheKey = it.slug ? `v3:${it.slug}` : `id:${it.id}`;
+        state.itemDetailCache.delete(cacheKey);
+        state.itemRetrievalErrors.delete(it.id);
+        openItemModal(it.id);
+      });
+    }
+    const reportBtn = slot.querySelector('#modal-err-report');
+    if (reportBtn && it) {
+      reportBtn.addEventListener('click', () => {
+        const viewerErr = errs.find((e) => e.page > 0);
+        openSuggestCorrectionDialog(it, {
+          fromViewer: Boolean(viewerErr),
+          page: viewerErr ? viewerErr.page : 0,
+        });
+      });
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // IndexedDB Persistence for Parallel Background Sync & Rich Item Details
+  // -------------------------------------------------------------------------
+
+  let idbPromise = null;
+  function openCacheDb() {
+    if (idbPromise) return idbPromise;
+    idbPromise = new Promise((resolve) => {
+      if (!window.indexedDB) {
+        resolve(null);
+        return;
+      }
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE_CATALOG)) {
+            db.createObjectStore(IDB_STORE_CATALOG);
+          }
+          if (!db.objectStoreNames.contains(IDB_STORE_ITEMS)) {
+            db.createObjectStore(IDB_STORE_ITEMS);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+    return idbPromise;
+  }
+
+  async function idbGet(storeName, key) {
+    const db = await openCacheDb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(storeName, 'readonly');
+        const req = tx.objectStore(storeName).get(key);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  async function idbPut(storeName, key, val) {
+    const db = await openCacheDb();
+    if (!db) return;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(storeName, 'readwrite');
+        tx.objectStore(storeName).put(val, key);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch (_) {
+        resolve();
+      }
+    });
+  }
+
+  // Lazy ES-module loader for the canonical Mozhi 2 engine hosted by cibu/varamozhi
+  // (zero engine duplication; caches source in IndexedDB for offline fallback).
+  let mozhi2ModulePromise = null;
+  let mozhi2CachedThisSession = false;
+
+  async function importSourceBlob(srcText) {
+    const blob = new Blob([srcText], { type: 'text/javascript' });
+    const blobUrl = URL.createObjectURL(blob);
+    try {
+      return await import(blobUrl);
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  }
+
+  function loadMozhi2Module() {
+    if (mozhi2ModulePromise) return mozhi2ModulePromise;
+    mozhi2ModulePromise = (async () => {
+      try {
+        const mod = await import(MOZHI2_BUNDLE_URL);
+        if (mod && typeof mod.attachMozhiInput === 'function') {
+          if (!mozhi2CachedThisSession && typeof fetch === 'function') {
+            mozhi2CachedThisSession = true;
+            fetch(MOZHI2_BUNDLE_URL, { mode: 'cors', credentials: 'omit' })
+              .then((r) => (r.ok ? r.text() : ''))
+              .then((txt) => {
+                if (txt && txt.includes('attachMozhiInput')) {
+                  return idbPut(IDB_STORE_CATALOG, IDB_KEY_MOZHI2_SRC, { src: txt, ts: Date.now() });
+                }
+              })
+              .catch(() => {});
+          }
+          return mod;
+        }
+      } catch (_) {}
+
+      const cached = await idbGet(IDB_STORE_CATALOG, IDB_KEY_MOZHI2_SRC);
+      if (cached && typeof cached.src === 'string' && cached.src.includes('attachMozhiInput')) {
+        const mod = await importSourceBlob(cached.src);
+        if (mod && typeof mod.attachMozhiInput === 'function') return mod;
+      }
+      mozhi2ModulePromise = null;
+      throw new Error('Could not load Mozhi 2 typing module (internet needed on first load)');
+    })();
+    return mozhi2ModulePromise;
+  }
+
+  function bindMozhiToggle({ input, btn, storageKey, onToggle, onError, eagerIfEnabled }) {
+    if (!input || !btn) {
+      return {
+        isEnabled: () => false,
+        ensureLoaded: () => Promise.resolve(false),
+        reset: () => {},
+        detach: () => {},
+      };
+    }
+    let enabled = safeReadStorage(storageKey) === '1';
+    let loading = false;
+    let attachedCtrl = null;
+    let disposed = false;
+
+    const syncBtn = () => {
+      btn.classList.toggle('is-active', enabled);
+      btn.classList.toggle('is-loading', loading);
+      btn.setAttribute('aria-pressed', String(enabled));
+    };
+
+    const ensureLoaded = async () => {
+      if (disposed) return false;
+      if (attachedCtrl) return true;
+      loading = true;
+      syncBtn();
+      try {
+        const mod = await loadMozhi2Module();
+        if (disposed) return false;
+        if (!attachedCtrl) {
+          attachedCtrl = mod.attachMozhiInput(input, {
+            isEnabled: () => enabled,
+            dispatchInputEvent: true,
+          });
+        }
+        loading = false;
+        syncBtn();
+        return true;
+      } catch (err) {
+        loading = false;
+        enabled = false;
+        safeWriteStorage(storageKey, '0');
+        syncBtn();
+        if (onToggle) onToggle(false);
+        if (onError) onError(err);
+        return false;
+      }
+    };
+
+    const onBtnClick = async () => {
+      enabled = !enabled;
+      safeWriteStorage(storageKey, enabled ? '1' : '0');
+      if (!enabled && attachedCtrl) attachedCtrl.reset();
+      syncBtn();
+      if (onToggle) onToggle(enabled);
+      if (enabled) await ensureLoaded();
+      if (!disposed) input.focus();
+    };
+
+    btn.addEventListener('click', onBtnClick);
+    syncBtn();
+    if (onToggle) onToggle(enabled);
+    if (enabled && eagerIfEnabled) ensureLoaded();
+
+    return {
+      isEnabled: () => enabled,
+      ensureLoaded,
+      reset: () => {
+        if (attachedCtrl) attachedCtrl.reset();
+      },
+      detach: () => {
+        disposed = true;
+        btn.removeEventListener('click', onBtnClick);
+        if (attachedCtrl) {
+          attachedCtrl.detach();
+          attachedCtrl = null;
+        }
+      },
+    };
+  }
+
+  function inferLanguageFromTitle(title) {
+    if (/[\u0D00-\u0D7F]/.test(title)) return 'ml';
+    if (/[\u0B80-\u0BFF]/.test(title)) return 'ta';
+    if (/[\u0C80-\u0CFF]/.test(title)) return 'kn';
+    if (/[\u0900-\u097F]/.test(title)) return 'hi';
+    if (/[\u0600-\u06FF]/.test(title)) return 'ar';
+    if (/^[A-Za-z0-9\s.,:;!?'\"()\-–—/&+\[\]]+$/.test(title) && /[A-Za-z]{3,}/.test(title)) {
+      return 'en';
+    }
+    return null;
+  }
+
+  function rawApiItemToRow(it) {
+    const id = parseInt(it.id, 10);
+    const title = String(it.title || '').trim();
+    let year = typeof it.year === 'number' ? it.year : null;
+    let yearInferred = 0;
+    if (year === null) {
+      const m = title.match(PREFIX_YEAR_RE);
+      if (m) {
+        year = parseInt(m[1], 10);
+        yearInferred = 1;
+      }
+    }
+    const type = String(it.type || '').trim().toLowerCase() || 'untyped';
+    let lang = String(it.language || '').trim().toLowerCase();
+    let langInferred = 0;
+    if (!lang) {
+      const inf = inferLanguageFromTitle(title);
+      if (inf) {
+        lang = inf;
+        langInferred = 1;
+      } else {
+        lang = 'und';
+      }
+    }
+    const authors = Array.isArray(it.authors)
+      ? it.authors.map((a) => String(a || '').trim()).filter(Boolean)
+      : [];
+    let thumb = String(it.thumbnailUrl || '').trim();
+    if (thumb.startsWith(THUMB_LARGE_PREFIX)) {
+      thumb = thumb.slice(THUMB_LARGE_PREFIX.length);
+    }
+    return [id, title, year, yearInferred, type, lang, langInferred, authors, thumb];
+  }
+
+  function betaLangCode(langObj) {
+    if (!langObj || typeof langObj !== 'object') return '';
+    const c = String(langObj.code || '').trim().toLowerCase();
+    if (c) return c.split('-')[0];
+    const nameMap = {
+      malayalam: 'ml', english: 'en', sanskrit: 'sa', hindi: 'hi', tamil: 'ta',
+      kannada: 'kn', latin: 'la', arabic: 'ar', german: 'de', urdu: 'ur',
+      hebrew: 'he', portuguese: 'pt', syriac: 'syr', french: 'fr', dutch: 'nl',
+    };
+    return nameMap[String(langObj.name || '').trim().toLowerCase()] || '';
+  }
+
+  function betaApiItemToRow(it) {
+    const betaId = parseInt(it.id, 10);
+    const id = Number.isFinite(betaId) ? 1000000 + betaId : 0;
+    const title = String(it.title || '').trim();
+    const altTitle = String(it.alternate_title || '').trim();
+    const slug = String(it.slug || '').trim();
+    let year = typeof it.year === 'number' ? it.year : null;
+    let yearInferred = 0;
+    if (year === null) {
+      const m = title.match(PREFIX_YEAR_RE);
+      if (m) {
+        year = parseInt(m[1], 10);
+        yearInferred = 1;
+      }
+    }
+    const yearEnd = typeof it.year_end === 'number' && it.year_end !== year ? it.year_end : null;
+    const pageCount = typeof it.page_count === 'number' && it.page_count > 0 ? it.page_count : null;
+    const added = String(it.added || '').slice(0, 10);
+
+    const langCodes = Array.isArray(it.languages)
+      ? [...new Set(it.languages.map(betaLangCode).filter(Boolean))]
+      : [];
+    let lang = langCodes[0] || '';
+    let langInferred = 0;
+    if (!lang) {
+      const inf = inferLanguageFromTitle(title);
+      if (inf) {
+        lang = inf;
+        langInferred = 1;
+      } else {
+        lang = 'und';
+      }
+    }
+    const langsExtra = langCodes.slice(1);
+    const authors = Array.isArray(it.authors)
+      ? it.authors.map((a) => String((a && a.name) || a || '').trim()).filter(Boolean)
+      : [];
+    let thumb = String(it.cover || '').trim();
+    if (thumb.startsWith(THUMB_LARGE_PREFIX)) {
+      thumb = thumb.slice(THUMB_LARGE_PREFIX.length);
+    } else if (thumb.startsWith(CATALOG.thumbMediumBase || '')) {
+      thumb = thumb.slice((CATALOG.thumbMediumBase || '').length);
+    }
+    return [
+      id,
+      title,
+      year,
+      yearInferred,
+      'untyped',
+      lang,
+      langInferred,
+      authors,
+      thumb,
+      slug,
+      altTitle,
+      yearEnd,
+      pageCount,
+      added,
+      langsExtra,
+      [],
+    ];
+  }
+
+  function updateHeaderStatus(syncNote) {
+    const countStr = `${ITEMS.length.toLocaleString()} items`;
+    if (syncNote) {
+      elMetaLine.textContent = `${countStr} · ${syncNote}`;
+      elMetaLine.classList.add('is-syncing');
+    } else {
+      elMetaLine.textContent = countStr;
+      elMetaLine.classList.remove('is-syncing');
+    }
+    if (elFooterSync) {
+      elFooterSync.textContent = CATALOG.syncedAt
+        ? `${ITEMS.length.toLocaleString()} items indexed · Updated ${CATALOG.syncedAt}`
+        : `${ITEMS.length.toLocaleString()} items indexed`;
+    }
+  }
+
+  /**
+   * Fast 1-page incremental background delta sync against gpura.org's
+   * CORS-enabled REST API (`?sort=newest&per_page=100`). Stops immediately on
+   * the first already-indexed slug (typically a single <300ms HTTP request
+   * instead of re-fetching 90+ pages), caches the updated catalog in
+   * IndexedDB, and silently stays on the embedded snapshot when offline.
+   */
+  async function refreshCatalogInBackground(force) {
+    if (state.syncActive) return;
+
+    // 1. Hydrate any previously synced enriched snapshot from IndexedDB.
+    try {
+      const cached = await idbGet(IDB_STORE_CATALOG, IDB_CATALOG_KEY);
+      if (cached && Array.isArray(cached.rows) && cached.rows.length > 0) {
+        const embeddedDate = CATALOG.syncedAt || '';
+        const cachedDate = cached.syncedAt || '';
+        const hasSchema = Array.isArray(cached.rows[0]) && cached.rows[0].length >= 16;
+        const gpuraCount = Array.isArray(CATALOG.rows) ? CATALOG.rows.length : 0;
+        if (hasSchema && (cachedDate > embeddedDate || cached.rows.length > gpuraCount)) {
+          loadCatalogPayload(cached);
+          updateHeaderStatus('');
+          executeFilter(false, { preserveLimit: true });
+        }
+        if (!force && cached.refreshedAtMs && Date.now() - cached.refreshedAtMs < SYNC_STALE_MS) {
+          return;
+        }
+      }
+    } catch (_) {}
+
+    const apiBase = normalizeGpuraOrigin(CATALOG.betaApiBase || API_BASE_DEFAULT);
+    const knownSlugs = new Set(ITEMS_BY_SLUG.keys());
+    const newRows = [];
+    const MAX_DELTA_PAGES = 5;
+
+    state.syncActive = true;
+    try {
+      let latestAddedSeen = CATALOG.latestAdded || '';
+      let reachedKnown = false;
+      let anySuccess = false;
+      let syncErrorRecorded = false;
+
+      for (let page = 1; page <= MAX_DELTA_PAGES; page++) {
+        const url = `${apiBase}/items/?sort=newest&per_page=100&page=${page}`;
+        let data = null;
+        try {
+          const resp = await fetch(url, { cache: 'no-cache' });
+          if (!resp.ok) {
+            recordRetrievalError({
+              source: 'Catalog Sync API',
+              url,
+              message: await formatFetchHttpError(resp),
+            });
+            syncErrorRecorded = true;
+            break;
+          }
+          data = await resp.json();
+        } catch (err) {
+          recordRetrievalError({
+            source: 'Catalog Sync API',
+            url,
+            message: formatFetchNetworkError(err),
+          });
+          syncErrorRecorded = true;
+          break;
+        }
+        const pageItems = Array.isArray(data && data.results)
+          ? data.results
+          : Array.isArray(data && data.items)
+            ? data.items
+            : [];
+        if (pageItems.length === 0) break;
+        anySuccess = true;
+
+        for (let i = 0; i < pageItems.length; i++) {
+          const raw = pageItems[i];
+          const slug = String(raw.slug || '').trim();
+          const addedDate = String(raw.added || '').slice(0, 10);
+          if (addedDate && addedDate > latestAddedSeen) latestAddedSeen = addedDate;
+          if (slug && knownSlugs.has(slug)) {
+            reachedKnown = true;
+            continue;
+          }
+          const row = betaApiItemToRow(raw);
+          if (row[0] && slug && !knownSlugs.has(slug)) {
+            knownSlugs.add(slug);
+            newRows.push(row);
+          }
+        }
+        if (reachedKnown || !(data.next || data.has_next)) break;
+      }
+
+      if (!anySuccess) return;
+      if (!syncErrorRecorded) {
+        clearRetrievalError({ source: 'Catalog Sync API' });
+      }
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      if (newRows.length === 0) {
+        CATALOG.syncedAt = todayIso;
+        CATALOG.refreshedAtMs = Date.now();
+        await idbPut(IDB_STORE_CATALOG, IDB_CATALOG_KEY, CATALOG);
+        updateHeaderStatus('');
+        return;
+      }
+
+      const mergedRows = [...(CATALOG.rows || []), ...newRows];
+      mergedRows.sort((a, b) => {
+        const aNull = a[2] === null;
+        const bNull = b[2] === null;
+        if (aNull !== bNull) return aNull ? 1 : -1;
+        if (a[2] !== b[2]) return a[2] - b[2];
+        return a[0] - b[0];
+      });
+
+      const freshPayload = {
+        syncedAt: todayIso,
+        latestAdded: latestAddedSeen || todayIso,
+        refreshedAtMs: Date.now(),
+        totalCount: mergedRows.length,
+        thumbMediumBase: CATALOG.thumbMediumBase,
+        thumbLargeBase: CATALOG.thumbLargeBase,
+        itemUrlBase: CATALOG.itemUrlBase,
+        betaItemUrlBase: normalizeGpuraOrigin(CATALOG.betaItemUrlBase || ITEM_URL_SLUG_DEFAULT),
+        betaApiBase: apiBase,
+        collections: CATALOG.collections || {},
+        columns: CATALOG.columns,
+        rows: mergedRows,
+      };
+
+      state.syncRefreshed = true;
+      await idbPut(IDB_STORE_CATALOG, IDB_CATALOG_KEY, freshPayload);
+      loadCatalogPayload(freshPayload);
+      updateHeaderStatus('');
+      showToast(
+        `Catalog updated (+${newRows.length} new archive ${newRows.length === 1 ? 'item' : 'items'})`
+      );
+      executeFilter(false, { preserveLimit: true });
+    } catch (err) {
+      recordRetrievalError({
+        source: 'Catalog Sync API',
+        url: `${apiBase}/items/?sort=newest&per_page=100&page=1`,
+        message: formatFetchNetworkError(err),
+      });
+      updateHeaderStatus('');
+    } finally {
+      state.syncActive = false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Last Search Persistence & URL Sync
+  // -------------------------------------------------------------------------
+
+  function normalizeFilterState(f) {
+    if (!Array.isArray(f.types)) f.types = [];
+    if (!Array.isArray(f.excludeTypes)) f.excludeTypes = [];
+    if (!Array.isArray(f.languages)) f.languages = [];
+    if (!Array.isArray(f.excludeLanguages)) f.excludeLanguages = [];
+    f.multilingual = Boolean(f.multilingual);
+    if (!Array.isArray(f.collections)) f.collections = [];
+    if (!Array.isArray(f.excludeCollections)) f.excludeCollections = [];
+    if (typeof f.pagesMin !== 'number' || Number.isNaN(f.pagesMin)) f.pagesMin = null;
+    if (typeof f.pagesMax !== 'number' || Number.isNaN(f.pagesMax)) f.pagesMax = null;
+    if (!Array.isArray(f.excludeAuthors)) f.excludeAuthors = [];
+    if (!Array.isArray(f.scripts)) f.scripts = f.script ? [f.script] : [];
+    if (!Array.isArray(f.excludeScripts)) f.excludeScripts = [];
+    if (!Array.isArray(f.keywords)) f.keywords = [];
+    if (typeof f.seriesKey !== 'string') f.seriesKey = '';
+    if (typeof f.seriesLabel !== 'string') f.seriesLabel = '';
+    f.script = f.scripts.length === 1 ? f.scripts[0] : '';
+    return f;
+  }
+
+  function saveSessionState() {
+    const f = normalizeFilterState(state.filter);
+    const payload = {
+      query: state.query,
+      view: state.view,
+      grouped: state.grouped,
+      chartsOpen: state.chartsOpenDesktop,
+      chartsOpenDesktop: state.chartsOpenDesktop,
+      chartsOpenMobile: state.chartsOpenMobile,
+      filter: {
+        types: f.types,
+        excludeTypes: f.excludeTypes,
+        includeUntyped: f.includeUntyped,
+        languages: f.languages,
+        excludeLanguages: f.excludeLanguages,
+        multilingual: f.multilingual,
+        collections: f.collections,
+        excludeCollections: f.excludeCollections,
+        pagesMin: f.pagesMin,
+        pagesMax: f.pagesMax,
+        yearMin: f.yearMin,
+        yearMax: f.yearMax,
+        yearSpanAltMax: f.yearSpanAltMax,
+        authorQuery: f.authorQuery,
+        excludeAuthors: f.excludeAuthors,
+        scripts: f.scripts,
+        excludeScripts: f.excludeScripts,
+        seriesMode: f.seriesMode || '',
+        seriesKey: f.seriesKey || '',
+        seriesLabel: f.seriesLabel || '',
+        keywords: f.keywords,
+        sortBy: f.sortBy,
+        sortOrder: f.sortOrder,
+        limit: f.limit,
+      },
+    };
+    safeWriteStorage(STORAGE_KEY_STATE, JSON.stringify(payload));
+  }
+
+  const URL_STATE_KEYS = [
+    'q',
+    'type',
+    'xtype',
+    'untyped',
+    'lang',
+    'xlang',
+    'multi',
+    'col',
+    'xcol',
+    'minp',
+    'maxp',
+    'from',
+    'to',
+    'author',
+    'xauthor',
+    'script',
+    'xscript',
+    'series',
+    'skey',
+    'sname',
+    'kw',
+    'limit',
+    'sort',
+    'view',
+    'grouped',
+  ];
+
+  function buildStateParams() {
+    const params = new URLSearchParams();
+    const q = state.query.trim();
+    const f = normalizeFilterState(state.filter);
+    const base = normalizeFilterState(P.parseWithGrammar(q));
+
+    if (q) params.set('q', q);
+
+    const typesStr = f.types.join(',');
+    if (typesStr !== base.types.join(',')) {
+      params.set('type', typesStr || 'all');
+    }
+    const xtypeStr = f.excludeTypes.join(',');
+    if (xtypeStr !== base.excludeTypes.join(',')) {
+      params.set('xtype', xtypeStr || 'none');
+    }
+    if (Boolean(f.includeUntyped) !== Boolean(base.includeUntyped)) {
+      params.set('untyped', f.includeUntyped ? '1' : '0');
+    }
+
+    const langsStr = f.languages.join(',');
+    if (langsStr !== base.languages.join(',')) {
+      params.set('lang', langsStr || 'all');
+    }
+
+    const xlangStr = f.excludeLanguages.join(',');
+    if (xlangStr !== base.excludeLanguages.join(',')) {
+      params.set('xlang', xlangStr || 'none');
+    }
+    if (Boolean(f.multilingual) !== Boolean(base.multilingual)) {
+      params.set('multi', f.multilingual ? '1' : '0');
+    }
+
+    const colStr = f.collections.join(',');
+    if (colStr !== base.collections.join(',')) {
+      params.set('col', colStr || 'all');
+    }
+    const xcolStr = f.excludeCollections.join(',');
+    if (xcolStr !== base.excludeCollections.join(',')) {
+      params.set('xcol', xcolStr || 'none');
+    }
+
+    if (f.pagesMin !== base.pagesMin) {
+      params.set('minp', f.pagesMin !== null ? String(f.pagesMin) : 'none');
+    }
+    if (f.pagesMax !== base.pagesMax) {
+      params.set('maxp', f.pagesMax !== null ? String(f.pagesMax) : 'none');
+    }
+
+    if (f.yearMin !== base.yearMin) {
+      params.set('from', f.yearMin !== null ? String(f.yearMin) : 'none');
+    }
+    if (f.yearMax !== base.yearMax) {
+      params.set('to', f.yearMax !== null ? String(f.yearMax) : 'none');
+    }
+
+    if ((f.authorQuery || '') !== (base.authorQuery || '')) {
+      params.set('author', f.authorQuery || 'none');
+    }
+    if (f.excludeAuthors.join('\u0000') !== base.excludeAuthors.join('\u0000')) {
+      if (f.excludeAuthors.length === 0) {
+        params.set('xauthor', 'none');
+      } else {
+        for (let i = 0; i < f.excludeAuthors.length; i++) {
+          params.append('xauthor', f.excludeAuthors[i]);
+        }
+      }
+    }
+
+    const scriptsStr = f.scripts.join(',');
+    if (scriptsStr !== base.scripts.join(',')) {
+      params.set('script', scriptsStr || 'all');
+    }
+    const xscriptStr = f.excludeScripts.join(',');
+    if (xscriptStr !== base.excludeScripts.join(',')) {
+      params.set('xscript', xscriptStr || 'none');
+    }
+    if ((f.seriesMode || '') !== (base.seriesMode || '')) {
+      params.set('series', f.seriesMode || 'all');
+    }
+    if (f.seriesKey) {
+      params.set('skey', f.seriesKey);
+      if (f.seriesLabel) params.set('sname', f.seriesLabel);
+    }
+
+    if (f.keywords.join('\u0000') !== base.keywords.join('\u0000')) {
+      if (f.keywords.length === 0) {
+        params.set('kw', 'none');
+      } else {
+        for (let i = 0; i < f.keywords.length; i++) {
+          params.append('kw', f.keywords[i]);
+        }
+      }
+    }
+
+    if (f.limit !== base.limit) {
+      params.set('limit', f.limit !== null ? String(f.limit) : 'none');
+    }
+
+    if (f.sortBy !== base.sortBy || f.sortOrder !== base.sortOrder) {
+      params.set('sort', `${f.sortBy}:${f.sortOrder}`);
+    }
+
+    if (state.view !== 'table') params.set('view', state.view);
+    if (!state.grouped) params.set('grouped', '0');
+
+    return params;
+  }
+
+  function buildShareableUrl() {
+    const qs = buildStateParams().toString();
+    if (location.protocol === 'file:') {
+      return `${location.href.split('#')[0]}${qs ? '#' + qs : ''}`;
+    }
+    return `${location.origin}${location.pathname}${qs ? '?' + qs : ''}`;
+  }
+
+  const DOC_LINK_KEYS = ['p', 'item', 'v', 'pg', 'z', 'vp', 'fs', 'ann'];
+
+  function buildDocumentPermalink(opts) {
+    if (!opts || !opts.itemId) return buildShareableUrl();
+    const token = P.encodeDocPermalinkAny
+      ? P.encodeDocPermalinkAny(opts)
+      : P.encodeDocPermalink(opts);
+    if (!token) return buildShareableUrl();
+    if (location.protocol === 'file:') {
+      return `${location.href.split('#')[0]}#p=${token}`;
+    }
+    return `${location.origin}${location.pathname}?p=${token}`;
+  }
+
+  function replaceBrowserWithQs(qs) {
+    if (!history.replaceState) return;
+    try {
+      if (location.protocol === 'file:') {
+        history.replaceState(null, '', qs ? `#${qs}` : location.pathname);
+        return;
+      }
+      history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
+    } catch (_) {
+      // Safari throws SecurityError if replaceState exceeds 100 calls / 30s
+    }
+  }
+
+  function parseDocDeepLink(params) {
+    if (!params) return null;
+    if (params.has('p')) {
+      const rawP = params.get('p');
+      const compact = P.decodeDocPermalinkAny
+        ? P.decodeDocPermalinkAny(rawP)
+        : P.decodeDocPermalink(rawP);
+      if (compact) return compact;
+    }
+    if (!params.has('item')) return null;
+    const rawItem = String(params.get('item') || '').trim();
+    const parsedKey = Sources ? Sources.parseItemKey(rawItem) : null;
+    if (!parsedKey) return null;
+    const itemId = Sources.makeItemKey(parsedKey.source, parsedKey.sourceId);
+    const viewMode = params.get('v') === 'pdf' ? 'pdf' : 'iiif';
+    const pgRaw = parseInt(params.get('pg') || '1', 10);
+    const page = Number.isFinite(pgRaw) && pgRaw >= 1 ? pgRaw : 1;
+    const zRaw = parseInt(params.get('z') || '100', 10);
+    const zoom = Number.isFinite(zRaw) ? Math.max(DOC_ZOOM_MIN, Math.min(DOC_ZOOM_MAX, zRaw)) : 100;
+    const viewport = P.parseViewportParam(params.get('vp') || '');
+    const fullscreen = params.get('fs') === '1';
+    const annotations = P.parseAnnotations(params.get('ann') || '');
+    return {
+      itemId,
+      source: parsedKey.source,
+      sourceId: parsedKey.sourceId,
+      viewMode,
+      page,
+      zoom,
+      viewport,
+      fullscreen,
+      annotations,
+    };
+  }
+
+  function updateUrlState() {
+    replaceBrowserWithQs(buildStateParams().toString());
+  }
+
+  function applyUrlParamsToState(params) {
+    const initialQ = params.has('q') ? params.get('q') : '';
+    state.query = initialQ;
+    const f = normalizeFilterState(P.parseWithGrammar(initialQ));
+
+    if (params.has('type')) {
+      const v = params.get('type').trim();
+      f.types = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (params.has('xtype')) {
+      const v = params.get('xtype').trim();
+      f.excludeTypes = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (params.has('untyped')) {
+      f.includeUntyped = params.get('untyped') === '1';
+    }
+    if (params.has('lang')) {
+      const v = params.get('lang').trim();
+      f.languages = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (params.has('xlang')) {
+      const v = params.get('xlang').trim();
+      f.excludeLanguages = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (params.has('multi')) {
+      f.multilingual = params.get('multi') === '1';
+    }
+    if (params.has('col')) {
+      const v = params.get('col').trim();
+      f.collections = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (params.has('xcol')) {
+      const v = params.get('xcol').trim();
+      f.excludeCollections = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (params.has('minp')) {
+      const v = params.get('minp').trim();
+      const n = parseInt(v, 10);
+      f.pagesMin = v === 'none' || isNaN(n) ? null : n;
+    }
+    if (params.has('maxp')) {
+      const v = params.get('maxp').trim();
+      const n = parseInt(v, 10);
+      f.pagesMax = v === 'none' || isNaN(n) ? null : n;
+    }
+    if (params.has('from')) {
+      const v = params.get('from').trim();
+      const n = parseInt(v, 10);
+      f.yearMin = v === 'none' || isNaN(n) ? null : n;
+      f.yearSpanAltMax = null;
+    }
+    if (params.has('to')) {
+      const v = params.get('to').trim();
+      const n = parseInt(v, 10);
+      f.yearMax = v === 'none' || isNaN(n) ? null : n;
+      f.yearSpanAltMax = null;
+    }
+    if (params.has('author')) {
+      const v = params.get('author').trim();
+      f.authorQuery = v === 'none' ? '' : v;
+    }
+    if (params.has('xauthor')) {
+      const xas = params.getAll('xauthor').map((s) => s.trim()).filter(Boolean);
+      f.excludeAuthors = xas.length === 1 && xas[0] === 'none' ? [] : xas;
+    }
+    if (params.has('script')) {
+      const v = params.get('script').trim();
+      f.scripts = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+      f.script = f.scripts.length === 1 ? f.scripts[0] : '';
+    }
+    if (params.has('xscript')) {
+      const v = params.get('xscript').trim();
+      f.excludeScripts = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (params.has('series')) {
+      const v = params.get('series').trim();
+      f.seriesMode = v === 'series' || v === 'standalone' ? v : '';
+    }
+    if (params.has('skey')) {
+      f.seriesKey = params.get('skey').trim();
+      f.seriesLabel = (params.get('sname') || '').trim() || f.seriesKey;
+    }
+    if (params.has('kw')) {
+      const kws = params.getAll('kw').map((s) => s.trim()).filter(Boolean);
+      f.keywords = kws.length === 1 && kws[0] === 'none' ? [] : kws;
+    }
+    if (params.has('limit')) {
+      const v = params.get('limit').trim();
+      const n = parseInt(v, 10);
+      f.limit = v === 'none' || isNaN(n) || n <= 0 ? null : n;
+    }
+    if (params.has('sort')) {
+      const parts = params.get('sort').split(':');
+      if (parts[0]) f.sortBy = parts[0];
+      if (parts[1] === 'asc' || parts[1] === 'desc') f.sortOrder = parts[1];
+    }
+    if (params.get('view') === 'grid') state.view = 'grid';
+    if (params.get('grouped') === '0') state.grouped = false;
+
+    state.filter = normalizeFilterState(f);
+  }
+
+  // -------------------------------------------------------------------------
+  // Phonetic + Bibliographic Filtering Engine
+  // -------------------------------------------------------------------------
+
+  function compileFilterContext(f) {
+    normalizeFilterState(f);
+    const rawAuthor = f.authorQuery || '';
+    const normAuthor = P.normalizeSearchText(rawAuthor);
+    const rawKeywords = f.keywords.filter(Boolean);
+    const normKeywords = rawKeywords.map((k) => P.normalizeSearchText(k)).filter(Boolean);
+    const excAuthorKeys = new Set(
+      f.excludeAuthors.map((a) => P.phoneticKey(a) || a.toLowerCase()).filter(Boolean)
+    );
+    if (normAuthor || normKeywords.length > 0 || excAuthorKeys.size > 0) {
+      ensureAllPhoneticsSync();
+    }
+    return { rawAuthor, normAuthor, rawKeywords, normKeywords, excAuthorKeys };
+  }
+
+  function itemMatchesCore(item, f, ctx, ignoreFacet) {
+    if (ignoreFacet !== 'lang') {
+      if (f.languages.length > 0 && !item.langs.some((l) => f.languages.includes(l))) {
+        return false;
+      }
+      if (
+        f.excludeLanguages.length > 0 &&
+        item.langs.some((l) => f.excludeLanguages.includes(l))
+      ) {
+        return false;
+      }
+      if (f.multilingual && item.langs.length < 2) {
+        return false;
+      }
+    }
+    if (ignoreFacet !== 'collection') {
+      if (f.collections.length > 0 && !item.colIds.some((c) => f.collections.includes(c))) {
+        return false;
+      }
+      if (
+        f.excludeCollections.length > 0 &&
+        item.colIds.some((c) => f.excludeCollections.includes(c))
+      ) {
+        return false;
+      }
+    }
+    if (ignoreFacet !== 'pages') {
+      if (f.pagesMin !== null && (item.pageCount === null || item.pageCount < f.pagesMin)) {
+        return false;
+      }
+      if (f.pagesMax !== null && (item.pageCount === null || item.pageCount > f.pagesMax)) {
+        return false;
+      }
+    }
+    if (ignoreFacet !== 'script') {
+      if (f.scripts.length > 0 || f.excludeScripts.length > 0) {
+        const sc = detectTitleScriptKey(item.displayTitle);
+        if (f.scripts.length > 0 && !f.scripts.includes(sc)) return false;
+        if (f.excludeScripts.length > 0 && f.excludeScripts.includes(sc)) return false;
+      }
+    }
+    if (f.seriesMode) {
+      const sibCount = (SERIES_MAP_ALL.get(item.seriesInfo.key) || []).length;
+      if (f.seriesMode === 'series' && sibCount < 2) return false;
+      if (f.seriesMode === 'standalone' && sibCount >= 2) return false;
+    }
+    if (ignoreFacet !== 'series' && f.seriesKey) {
+      if (item.seriesInfo.key !== f.seriesKey) return false;
+    }
+    if (ignoreFacet !== 'author') {
+      if (ctx.normAuthor) {
+        const directHay = item.normAuthors + ' ' + item.normTitle;
+        if (!directHay.includes(ctx.normAuthor)) {
+          ensureItemPhonetics(item);
+          if (!P.matchesPhoneticQuery(ctx.rawAuthor, item.phoneticAuthors)) {
+            return false;
+          }
+        }
+      }
+      if (ctx.excAuthorKeys.size > 0 && item.authors.length > 0) {
+        const primary = item.authors[0];
+        const akey = P.phoneticKey(primary) || primary.toLowerCase();
+        if (ctx.excAuthorKeys.has(akey)) return false;
+      }
+    }
+    for (let k = 0; k < ctx.normKeywords.length; k++) {
+      const kw = ctx.normKeywords[k];
+      const rawKw = ctx.rawKeywords[k];
+      const directHay = item.normTitle + ' ' + item.normAuthors + ' ' + String(item.id);
+      if (!directHay.includes(kw)) {
+        ensureItemPhonetics(item);
+        if (!P.matchesPhoneticQuery(rawKw, item.phoneticProfile)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function itemMatchesType(item, f) {
+    if (f.excludeTypes.includes(item.type)) return false;
+    if (f.types.length === 0 || f.types.includes(item.type)) return true;
+    if (item.type === 'untyped' && f.includeUntyped) return true;
+    return false;
+  }
+
+  /**
+   * Computes peer items matching all active filters EXCEPT `ignoreFacet`,
+   * allowing interactive 3-state charts (Donut, Mosaic, Authors, Scripts)
+   * to keep peer slices visible for multi-select and 1st/2nd/3rd-click cycling.
+   */
+  function computePeerItems(ignoreFacet) {
+    const f = state.filter;
+    const ctx = compileFilterContext(f);
+    const out = [];
+    for (let i = 0; i < ITEMS.length; i++) {
+      const it = ITEMS[i];
+      if (!itemMatchesCore(it, f, ctx, ignoreFacet)) continue;
+      if (ignoreFacet !== 'type' && !itemMatchesType(it, f)) continue;
+      if (ignoreFacet !== 'year' && !matchesYearBounds(it, f)) continue;
+      out.push(it);
+    }
+    return out;
+  }
+
+  function matchesYearBounds(item, f) {
+    if (f.yearMin !== null) {
+      if (item.year === null || item.year < f.yearMin) return false;
+    }
+    if (f.yearMax !== null) {
+      if (item.year === null || item.year > f.yearMax) return false;
+    }
+    return true;
+  }
+
+  const SORT_LABELS = {
+    year: ['Year: Oldest first', 'Year: Newest first'],
+    title: ['Title: A to Z', 'Title: Z to A'],
+    author: ['Author: A to Z', 'Author: Z to A'],
+    type: ['Type: A to Z', 'Type: Z to A'],
+    lang: ['Language: A to Z', 'Language: Z to A'],
+    pages: ['Pages: Shortest first', 'Pages: Longest first'],
+    added: ['Added: Oldest first', 'Added: Newest first'],
+    count: ['Items: Fewest first', 'Items: Most first'],
+    script: ['Script: A to Z', 'Script: Z to A'],
+  };
+
+  function compareNullableNumber(aNum, bNum, dir) {
+    const aNull = aNum === null || aNum === undefined;
+    const bNull = bNum === null || bNum === undefined;
+    if (aNull !== bNull) return aNull ? 1 : -1;
+    if (aNum !== bNum) return (aNum - bNum) * dir;
+    return 0;
+  }
+
+  function compareNullableText(aText, bText, dir) {
+    const aEmpty = !aText;
+    const bEmpty = !bText;
+    if (aEmpty !== bEmpty) return aEmpty ? 1 : -1;
+    if (!aEmpty) {
+      const cmp = aText.localeCompare(bText, 'ml');
+      if (cmp !== 0) return cmp * dir;
+    }
+    return 0;
+  }
+
+  function compareYears(aYear, bYear, dir) {
+    const aNull = aYear === null;
+    const bNull = bYear === null;
+    if (aNull !== bNull) return aNull ? 1 : -1;
+    if (aYear !== bYear) return (aYear - bYear) * dir;
+    return 0;
+  }
+
+  function sortItemsList(items, sortBy, sortOrder) {
+    const dir = sortOrder === 'desc' ? -1 : 1;
+    items.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'title') {
+        cmp = a.displayTitle.localeCompare(b.displayTitle, 'ml') * dir;
+      } else if (sortBy === 'author') {
+        cmp = compareNullableText(a.authors[0] || '', b.authors[0] || '', dir);
+      } else if (sortBy === 'type') {
+        const al = P.MEDIA_TYPE_LABELS[a.type] || a.type;
+        const bl = P.MEDIA_TYPE_LABELS[b.type] || b.type;
+        cmp = al.localeCompare(bl, 'en') * dir;
+      } else if (sortBy === 'lang') {
+        const al = P.LANGUAGE_LABELS[a.lang] || a.lang;
+        const bl = P.LANGUAGE_LABELS[b.lang] || b.lang;
+        cmp = al.localeCompare(bl, 'en') * dir;
+      } else if (sortBy === 'pages') {
+        cmp = compareNullableNumber(a.pageCount, b.pageCount, dir);
+      } else if (sortBy === 'added') {
+        cmp = compareNullableText(a.added || '', b.added || '', dir);
+      } else if (sortBy === 'script') {
+        cmp =
+          detectTitleScript(a.displayTitle).localeCompare(detectTitleScript(b.displayTitle), 'en') *
+          dir;
+      } else {
+        cmp = compareYears(a.year, b.year, dir);
+      }
+      if (cmp !== 0) return cmp;
+      const yrFallback = compareYears(a.year, b.year, 1);
+      return yrFallback !== 0 ? yrFallback : a.id - b.id;
+    });
+  }
+
+  function groupPageBounds(group) {
+    let minP = null;
+    let maxP = null;
+    for (let i = 0; i < group.items.length; i++) {
+      const p = group.items[i].pageCount;
+      if (p !== null && p > 0) {
+        if (minP === null || p < minP) minP = p;
+        if (maxP === null || p > maxP) maxP = p;
+      }
+    }
+    return { minP, maxP };
+  }
+
+  function groupAddedMax(group) {
+    let best = '';
+    for (let i = 0; i < group.items.length; i++) {
+      const a = group.items[i].added || '';
+      if (a > best) best = a;
+    }
+    return best;
+  }
+
+  function sortGroupedList(groups, sortBy, sortOrder) {
+    const dir = sortOrder === 'desc' ? -1 : 1;
+    groups.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy === 'title') {
+        cmp = a.title.localeCompare(b.title, 'ml') * dir;
+      } else if (sortBy === 'author') {
+        const aa = [...a.authors][0] || '';
+        const ba = [...b.authors][0] || '';
+        cmp = compareNullableText(aa, ba, dir);
+      } else if (sortBy === 'type') {
+        cmp = formatGroupPrimaryType(a).localeCompare(formatGroupPrimaryType(b), 'en') * dir;
+      } else if (sortBy === 'lang') {
+        cmp = formatGroupPrimaryLang(a).localeCompare(formatGroupPrimaryLang(b), 'en') * dir;
+      } else if (sortBy === 'pages') {
+        const ap = groupPageBounds(a);
+        const bp = groupPageBounds(b);
+        cmp = compareNullableNumber(
+          sortOrder === 'desc' ? ap.maxP : ap.minP,
+          sortOrder === 'desc' ? bp.maxP : bp.minP,
+          dir
+        );
+      } else if (sortBy === 'added') {
+        cmp = compareNullableText(groupAddedMax(a), groupAddedMax(b), dir);
+      } else if (sortBy === 'count') {
+        cmp = (a.items.length - b.items.length) * dir;
+      } else if (sortBy === 'script') {
+        cmp = detectTitleScript(a.title).localeCompare(detectTitleScript(b.title), 'en') * dir;
+      } else {
+        const ay = sortOrder === 'desc' ? a.maxYear : a.minYear;
+        const by = sortOrder === 'desc' ? b.maxYear : b.minYear;
+        cmp = compareYears(ay, by, dir);
+      }
+      if (cmp !== 0) return cmp;
+      const yrFallback = compareYears(a.minYear, b.minYear, 1);
+      if (yrFallback !== 0) return yrFallback;
+      return a.items[0].id - b.items[0].id;
+    });
+  }
+
+  /**
+   * Selects dynamic list columns based on genuine variation in the current result
+   * set — omitting single-value constant columns (e.g. Type when filtered to
+   * Uncategorized or Books) and promoting informative sortable metadata columns
+   * (Author, Pages, Added, Items, Script) into freed slots.
+   */
+  function selectDynamicTableColumns(matched, groupedRows) {
+    if (!matched || matched.length === 0) {
+      return [
+        { key: 'year', label: 'Year', cls: 'col-year', sortable: true, defaultOrder: 'asc' },
+        { key: 'title', label: 'Title & Authors', cls: 'col-title', sortable: true, defaultOrder: 'asc' },
+        { key: 'type', label: 'Type', cls: 'col-type', sortable: true, defaultOrder: 'asc' },
+        { key: 'lang', label: 'Language', cls: 'col-lang', sortable: true, defaultOrder: 'asc' },
+      ];
+    }
+
+    const typeCounts = new Map();
+    const langCounts = new Map();
+    const distinctAuthors = new Set();
+    const distinctScripts = new Set();
+    let itemsWithAuthor = 0;
+    let itemsWithPages = 0;
+
+    for (let i = 0; i < matched.length; i++) {
+      const it = matched[i];
+      typeCounts.set(it.type, (typeCounts.get(it.type) || 0) + 1);
+      langCounts.set(it.lang, (langCounts.get(it.lang) || 0) + 1);
+      distinctScripts.add(detectTitleScript(it.title));
+      if (it.pageCount !== null) itemsWithPages++;
+      if (it.authors.length > 0) {
+        itemsWithAuthor++;
+        const primary = it.authors[0];
+        distinctAuthors.add(P.phoneticKey(primary) || primary.toLowerCase());
+      }
+    }
+
+    let multiSeriesCount = 0;
+    if (state.grouped && groupedRows) {
+      for (let i = 0; i < groupedRows.length; i++) {
+        if (groupedRows[i].items.length > 1) multiSeriesCount++;
+      }
+    }
+
+    const f = state.filter;
+    let maxTypeCount = 0;
+    typeCounts.forEach((c) => {
+      if (c > maxTypeCount) maxTypeCount = c;
+    });
+    let maxLangCount = 0;
+    langCounts.forEach((c) => {
+      if (c > maxLangCount) maxLangCount = c;
+    });
+    // Hide near-uniform (>=97% dominant) Type/Language columns unless actively sorted by them
+    const showType =
+      f.sortBy === 'type' ||
+      (typeCounts.size >= 2 && maxTypeCount / Math.max(1, matched.length) < 0.97);
+    const showLang =
+      f.sortBy === 'lang' ||
+      (langCounts.size >= 2 && maxLangCount / Math.max(1, matched.length) < 0.97);
+    const forcePages =
+      itemsWithPages > 0 &&
+      (f.sortBy === 'pages' || f.pagesMin !== null || f.pagesMax !== null);
+    const forceAdded = f.sortBy === 'added';
+    const authorEnough =
+      itemsWithAuthor / matched.length >= 0.25 ||
+      (!showType && !showLang && itemsWithAuthor >= 3) ||
+      f.sortBy === 'author';
+    const showAuthor =
+      (!showType || !showLang) &&
+      !f.authorQuery &&
+      distinctAuthors.size >= 2 &&
+      authorEnough;
+
+    const middle = [];
+    if (showAuthor) {
+      middle.push({ key: 'author', label: 'Author', cls: 'col-author', sortable: true, defaultOrder: 'asc' });
+    }
+    if (forcePages) {
+      middle.push({ key: 'pages', label: 'Pages', cls: 'col-pages', sortable: true, defaultOrder: 'desc' });
+    }
+    if (forceAdded) {
+      middle.push({ key: 'added', label: 'Added', cls: 'col-added', sortable: true, defaultOrder: 'desc' });
+    }
+    if (showType) {
+      middle.push({ key: 'type', label: 'Type', cls: 'col-type', sortable: true, defaultOrder: 'asc' });
+    }
+    if (showLang) {
+      middle.push({ key: 'lang', label: 'Language', cls: 'col-lang', sortable: true, defaultOrder: 'asc' });
+    }
+    if (!forcePages && middle.length < 2 && itemsWithPages / matched.length >= 0.5) {
+      middle.push({ key: 'pages', label: 'Pages', cls: 'col-pages', sortable: true, defaultOrder: 'desc' });
+    }
+    if (middle.length < 2 && state.grouped && multiSeriesCount >= 2) {
+      middle.push({ key: 'count', label: 'Items', cls: 'col-count', sortable: true, defaultOrder: 'desc' });
+    }
+    if (middle.length < 2 && matched.length >= 2 && distinctScripts.size >= 2) {
+      middle.push({ key: 'script', label: 'Script', cls: 'col-script', sortable: true, defaultOrder: 'asc' });
+    }
+
+    return [
+      { key: 'year', label: 'Year', cls: 'col-year', sortable: true, defaultOrder: 'asc' },
+      {
+        key: 'title',
+        label: showAuthor || itemsWithAuthor === 0 ? 'Title' : 'Title & Authors',
+        cls: 'col-title',
+        sortable: true,
+        defaultOrder: 'asc',
+      },
+      ...middle,
+    ];
+  }
+
+  function applySortAndColumns() {
+    const f = state.filter;
+    state.activeColumns = selectDynamicTableColumns(state.matchedItems, state.groupedRows);
+    const activeSortKeys = new Set(
+      state.activeColumns.filter((c) => c.sortable).map((c) => c.key)
+    );
+    activeSortKeys.add('pages');
+    activeSortKeys.add('added');
+    if (!activeSortKeys.has(f.sortBy)) {
+      f.sortBy = 'year';
+      f.sortOrder = 'asc';
+    }
+    sortItemsList(state.matchedItems, f.sortBy, f.sortOrder);
+    state.groupedRows = P.groupSimilarItems(state.matchedItems);
+    sortGroupedList(state.groupedRows, f.sortBy, f.sortOrder);
+  }
+
+  function executeFilter(persist = true, opts = {}) {
+    const f = normalizeFilterState(state.filter);
+    const ctx = compileFilterContext(f);
+
+    const matched = [];
+    const nonYearMatched = [];
+    let extraUntyped = 0;
+
+    for (let i = 0; i < ITEMS.length; i++) {
+      const it = ITEMS[i];
+      if (!itemMatchesCore(it, f, ctx, null)) {
+        continue;
+      }
+
+      const inYear = matchesYearBounds(it, f);
+      if (f.excludeTypes.includes(it.type)) {
+        continue;
+      }
+      if (f.types.length === 0 || f.types.includes(it.type)) {
+        nonYearMatched.push(it);
+        if (inYear) matched.push(it);
+      } else if (it.type === 'untyped') {
+        if (inYear) extraUntyped++;
+        if (f.includeUntyped) {
+          nonYearMatched.push(it);
+          if (inYear) matched.push(it);
+        }
+      }
+    }
+
+    sortItemsList(matched, f.sortBy, f.sortOrder);
+
+    state.untypedMatchesCount = extraUntyped;
+    state.nonYearMatchedItems = nonYearMatched;
+    state.matchedItems = f.limit ? matched.slice(0, f.limit) : matched;
+    state.groupedRows = P.groupSimilarItems(state.matchedItems);
+    applySortAndColumns();
+    if (!opts.preserveLimit) {
+      state.visibleLimit = PAGE_SIZE;
+    }
+
+    hideCoverPeek();
+    syncManualControls();
+    renderChips();
+    renderInsightsAndCharts();
+    renderResults();
+    if (persist) {
+      saveSessionState();
+      updateUrlState();
+    }
+  }
+
+  function runRealtimeParse(rawQuery) {
+    state.query = rawQuery;
+    elBtnClear.classList.toggle('is-visible', Boolean(rawQuery.trim()));
+    const parsedUrl = Sources ? Sources.parseExternalUrl(rawQuery) : null;
+    if (parsedUrl) {
+      syncUrlPasteBar(rawQuery);
+      return;
+    }
+    syncUrlPasteBar('');
+    state.filter = normalizeFilterState(P.parseWithGrammar(rawQuery));
+    state.timelineZoom = null;
+    state.chartAnchoredFacets.clear();
+    state.expandedSeries.clear();
+    state.seriesYearFilter.clear();
+    executeFilter(true);
+  }
+
+  // -------------------------------------------------------------------------
+  // Controls, Progressive "Try:" Row & Active Chips Rendering
+  // -------------------------------------------------------------------------
+
+  function pickRandomExamples() {
+    const shuffle = (arr) => {
+      const copy = arr.slice();
+      for (let i = copy.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = copy[i];
+        copy[i] = copy[j];
+        copy[j] = tmp;
+      }
+      return copy;
+    };
+    const requiredBuckets = ['pages_length', 'collections_recent'];
+    const otherBuckets = shuffle(['span_multilang', 'superlative_author', 'phonetic']);
+    const pickFrom = (b) => {
+      const pool = TRY_EXAMPLES_POOL.filter((x) => x.bucket === b);
+      return pool[Math.floor(Math.random() * pool.length)];
+    };
+    const chosen = [...requiredBuckets, otherBuckets[0], otherBuckets[1]]
+      .map(pickFrom)
+      .filter(Boolean);
+    return shuffle(chosen);
+  }
+
+  function initTryExamples() {
+    if (!elExamplesRow) return;
+    const chosen = pickRandomExamples();
+    const pillsHtml = chosen
+      .map(
+        (ex) =>
+          `<button type="button" class="example-pill" data-query="${escapeHtml(ex.q)}"><span>${formatScriptHtml(ex.label || ex.q)}</span></button>`
+      )
+      .join('');
+    elExamplesRow.innerHTML = `<span class="examples-label">Try:</span>${pillsHtml}`;
+  }
+
+  function syncManualControls() {
+    const f = state.filter;
+
+    // Rebuild unified Sort dropdown (always accessible in both List and Covers views)
+    const sortableCols = state.activeColumns.filter((c) => c.sortable);
+    const extraSortCols = [
+      { key: 'pages', label: 'Pages', defaultOrder: 'desc' },
+      { key: 'added', label: 'Added', defaultOrder: 'desc' },
+    ];
+    const allSortCols = [...sortableCols];
+    for (const ex of extraSortCols) {
+      if (!allSortCols.some((c) => c.key === ex.key)) allSortCols.push(ex);
+    }
+    const optsHtml = allSortCols
+      .map((col) => {
+        const [ascLbl, descLbl] = SORT_LABELS[col.key] || [
+          `${col.label}: A to Z`,
+          `${col.label}: Z to A`,
+        ];
+        if (col.defaultOrder === 'desc') {
+          return `<option value="${col.key}:desc">${escapeHtml(descLbl)}</option><option value="${col.key}:asc">${escapeHtml(ascLbl)}</option>`;
+        }
+        return `<option value="${col.key}:asc">${escapeHtml(ascLbl)}</option><option value="${col.key}:desc">${escapeHtml(descLbl)}</option>`;
+      })
+      .join('');
+    elSelSort.innerHTML = optsHtml;
+    elSelSort.value = `${f.sortBy}:${f.sortOrder}`;
+
+    elBtnGroupToggle.classList.toggle('is-active', state.grouped);
+    elBtnGroupToggle.setAttribute('aria-pressed', String(state.grouped));
+    elChartsGrid.classList.toggle('is-hidden', !state.chartsOpen);
+    elChartsToggleLabel.textContent = state.chartsOpen ? 'Hide charts ▴' : 'Show charts ▾';
+    elBtnToggleCharts.setAttribute('aria-expanded', String(state.chartsOpen));
+  }
+
+  function addChip(label, value, onRemove, extraClass) {
+    const span = document.createElement('span');
+    span.className = 'chip' + (extraClass ? ' ' + extraClass : '');
+    span.innerHTML = `<span class="chip-label">${escapeHtml(label)}:</span> <span>${formatScriptHtml(value)}</span>`;
+    if (onRemove) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'chip-remove';
+      btn.textContent = '×';
+      btn.title = `Remove ${label} filter`;
+      btn.addEventListener('click', onRemove);
+      span.appendChild(btn);
+    }
+    elChipsWrap.appendChild(span);
+  }
+
+  function renderChips() {
+    elChipsWrap.innerHTML = '';
+    const f = normalizeFilterState(state.filter);
+
+    if (f.types.length > 0) {
+      const names = f.types.map((t) => P.MEDIA_TYPE_LABELS[t] || t).join(' + ');
+      addChip('Type', names, () => {
+        f.types = [];
+        f.includeUntyped = false;
+        if (f.excludeTypes.length === 0) state.chartAnchoredFacets.delete('type');
+        executeFilter(true);
+      });
+    }
+
+    for (const ex of f.excludeTypes) {
+      addChip(
+        'Exclude type',
+        P.MEDIA_TYPE_LABELS[ex] || ex,
+        () => {
+          f.excludeTypes = f.excludeTypes.filter((x) => x !== ex);
+          if (f.types.length === 0 && f.excludeTypes.length === 0) {
+            state.chartAnchoredFacets.delete('type');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
+    if (f.languages.length > 0) {
+      const names = f.languages.map((l) => P.LANGUAGE_LABELS[l] || l).join(', ');
+      addChip('Language', names, () => {
+        f.languages = [];
+        if (f.excludeLanguages.length === 0) state.chartAnchoredFacets.delete('lang');
+        executeFilter(true);
+      });
+    }
+
+    for (const ex of f.excludeLanguages) {
+      addChip(
+        'Exclude',
+        P.LANGUAGE_LABELS[ex] || ex,
+        () => {
+          f.excludeLanguages = f.excludeLanguages.filter((x) => x !== ex);
+          if (f.languages.length === 0 && f.excludeLanguages.length === 0) {
+            state.chartAnchoredFacets.delete('lang');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
+    if (f.multilingual) {
+      addChip('Languages', 'Multilingual (2+)', () => {
+        f.multilingual = false;
+        executeFilter(true);
+      });
+    }
+
+    if (f.collections.length > 0) {
+      const names = f.collections.map((cid) => getCollectionLabel(cid)).join(' + ');
+      addChip('Collection', names, () => {
+        f.collections = [];
+        if (f.excludeCollections.length === 0) state.chartAnchoredFacets.delete('collection');
+        executeFilter(true);
+      });
+    }
+
+    for (const exC of f.excludeCollections) {
+      addChip(
+        'Exclude collection',
+        getCollectionLabel(exC),
+        () => {
+          f.excludeCollections = f.excludeCollections.filter((x) => x !== exC);
+          if (f.collections.length === 0 && f.excludeCollections.length === 0) {
+            state.chartAnchoredFacets.delete('collection');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
+    if (f.pagesMin !== null || f.pagesMax !== null) {
+      let pageText = '';
+      if (f.pagesMin !== null && f.pagesMax !== null) {
+        pageText =
+          f.pagesMin === f.pagesMax
+            ? `${f.pagesMin} pp`
+            : `${f.pagesMin} to ${f.pagesMax} pp`;
+      } else if (f.pagesMin !== null) {
+        pageText = `${f.pagesMin}+ pp`;
+      } else {
+        pageText = `up to ${f.pagesMax} pp`;
+      }
+      addChip('Pages', pageText, () => {
+        f.pagesMin = null;
+        f.pagesMax = null;
+        state.chartAnchoredFacets.delete('pages');
+        executeFilter(true);
+      });
+    }
+
+    if (f.yearMin !== null || f.yearMax !== null) {
+      let rangeText = '';
+      if (f.yearMin !== null && f.yearMax !== null) {
+        rangeText = f.yearMin === f.yearMax ? String(f.yearMin) : `${f.yearMin} to ${f.yearMax}`;
+      } else if (f.yearMin !== null) {
+        rangeText = `${f.yearMin} onwards`;
+      } else {
+        rangeText = `up to ${f.yearMax}`;
+      }
+      addChip('Years', rangeText, () => {
+        f.yearMin = null;
+        f.yearMax = null;
+        f.yearSpanAltMax = null;
+        state.timelineZoom = null;
+        executeFilter(true);
+      });
+
+      if (f.yearMin !== null && f.yearSpanAltMax !== null && f.yearMax !== null) {
+        const altBtn = document.createElement('button');
+        altBtn.type = 'button';
+        altBtn.className = 'chip chip-alt';
+        altBtn.textContent = `End at ${f.yearSpanAltMax}?`;
+        altBtn.title = `Switch inclusive span end year to ${f.yearSpanAltMax}`;
+        altBtn.addEventListener('click', () => {
+          const prev = f.yearMax;
+          f.yearMax = f.yearSpanAltMax;
+          f.yearSpanAltMax = prev;
+          executeFilter(true);
+        });
+        elChipsWrap.appendChild(altBtn);
+      }
+    }
+
+    if (f.authorQuery) {
+      addChip('Author', f.authorQuery, () => {
+        f.authorQuery = '';
+        if (f.excludeAuthors.length === 0) state.chartAnchoredFacets.delete('author');
+        executeFilter(true);
+      });
+    }
+
+    for (const exA of f.excludeAuthors) {
+      addChip(
+        'Exclude author',
+        exA,
+        () => {
+          f.excludeAuthors = f.excludeAuthors.filter((x) => x !== exA);
+          if (!f.authorQuery && f.excludeAuthors.length === 0) {
+            state.chartAnchoredFacets.delete('author');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
+    if (f.scripts.length > 0) {
+      const names = f.scripts.map((sc) => SCRIPT_LABELS[sc] || sc).join(', ');
+      addChip('Script', names, () => {
+        f.scripts = [];
+        f.script = '';
+        if (f.excludeScripts.length === 0) state.chartAnchoredFacets.delete('script');
+        executeFilter(true);
+      });
+    }
+
+    for (const exS of f.excludeScripts) {
+      addChip(
+        'Exclude script',
+        SCRIPT_LABELS[exS] || exS,
+        () => {
+          f.excludeScripts = f.excludeScripts.filter((x) => x !== exS);
+          if (f.scripts.length === 0 && f.excludeScripts.length === 0) {
+            state.chartAnchoredFacets.delete('script');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
+    if (f.seriesMode) {
+      const modeLbl =
+        f.seriesMode === 'series' ? 'Multi-issue series & volumes' : 'Standalone works';
+      addChip('Structure', modeLbl, () => {
+        f.seriesMode = '';
+        executeFilter(true);
+      });
+    }
+
+    if (f.seriesKey) {
+      addChip('Series', f.seriesLabel || f.seriesKey, () => {
+        f.seriesKey = '';
+        f.seriesLabel = '';
+        state.chartAnchoredFacets.delete('series');
+        executeFilter(true);
+      });
+    }
+
+    for (const kw of f.keywords) {
+      addChip('Match', kw, () => {
+        f.keywords = f.keywords.filter((x) => x !== kw);
+        executeFilter(true);
+      });
+    }
+
+    if (f.limit !== null) {
+      const limLabel =
+        f.limit === 1
+          ? f.sortOrder === 'desc'
+            ? 'Latest match'
+            : 'First match'
+          : `Top ${f.limit}`;
+      addChip('Limit', limLabel, () => {
+        f.limit = null;
+        executeFilter(true);
+      });
+    }
+
+    const hasActiveChips = elChipsWrap.children.length > 0;
+    if (hasActiveChips) {
+      const resetBtn = document.createElement('button');
+      resetBtn.type = 'button';
+      resetBtn.className = 'chip-reset';
+      resetBtn.id = 'btn-reset-filters';
+      resetBtn.textContent = 'Reset';
+      resetBtn.title = 'Clear search and all active filters';
+      resetBtn.addEventListener('click', () => {
+        if (resetSearchMozhi) resetSearchMozhi();
+        elQueryInput.value = '';
+        state.query = '';
+        elBtnClear.classList.remove('is-visible');
+        state.filter = normalizeFilterState(P.emptyFilter());
+        state.timelineZoom = null;
+        state.chartAnchoredFacets.clear();
+        state.expandedSeries.clear();
+        state.seriesYearFilter.clear();
+        executeFilter(true);
+      });
+      elChipsWrap.appendChild(resetBtn);
+    }
+
+    // Unified zero-shift slot: show Try: pills when unfiltered, or active chips + Reset when filtered
+    if (elExamplesRow) elExamplesRow.classList.toggle('is-hidden', hasActiveChips);
+    if (elParsedBar) elParsedBar.classList.toggle('is-hidden', !hasActiveChips);
+  }
+
+  // -------------------------------------------------------------------------
+  // Interactive Visual Insights & Widgets
+  //   - Publication Timeline (Brush Zoom + Saffron Hover Brushing + Milestones)
+  //   - Media Types (Proportional Mosaic Ribbon + 2-Column 3-State Tiles)
+  //   - Languages & Title Scripts (Interactive Pop-Out SVG Donut + Linked Legend)
+  //   - Top Authors (Career-Span + Volume Bars with 3-State Filter)
+  //   - Top Series, Decades, Historical Eras (Brushed Horizontal Bars)
+  // -------------------------------------------------------------------------
+
+  const TIMELINE_MIN = 1770;
+  const TIMELINE_MAX = 2025;
+  const TIMELINE_STEP = 5;
+  const TIMELINE_BINS = Math.floor((TIMELINE_MAX - TIMELINE_MIN) / TIMELINE_STEP) + 1;
+  const TIMELINE_DEFAULT_W = 520;
+  const TIMELINE_DEFAULT_H = 76;
+
+  let timelineBrush = null;
+
+  const SCRIPT_COLORS = {
+    ml: 'var(--teal)',
+    lat: 'var(--indigo)',
+    ml_lat: 'var(--saff)',
+    deva: 'var(--red)',
+    ta: 'var(--green)',
+    other: 'var(--mute)',
+  };
+
+  function hasUsefulVariation(entries, total, requireCommonality) {
+    if (entries.length < 2 || total < 2) return false;
+    const topCount = entries[0][1];
+    if (topCount / total >= 0.97) return false;
+    if (requireCommonality && topCount < 2) return false;
+    return true;
+  }
+
+  const SCRIPT_LABELS = {
+    ml: 'Malayalam script',
+    lat: 'Latin script',
+    ml_lat: 'Malayalam + Latin',
+    deva: 'Devanagari',
+    ta: 'Tamil script',
+    other: 'Other',
+  };
+
+  function detectTitleScriptKey(title) {
+    const hasMl = /[\u0D00-\u0D7F]/.test(title);
+    const hasLat = /[A-Za-z]{3,}/.test(title);
+    if (hasMl && hasLat) return 'ml_lat';
+    if (hasMl) return 'ml';
+    if (/[\u0900-\u097F]/.test(title)) return 'deva';
+    if (/[\u0B80-\u0BFF]/.test(title)) return 'ta';
+    if (hasLat) return 'lat';
+    return 'other';
+  }
+
+  function detectTitleScript(title) {
+    return SCRIPT_LABELS[detectTitleScriptKey(title)] || 'Other';
+  }
+
+  function eraForYear(y) {
+    if (y < 1850) return 'pre1850';
+    if (y < 1900) return '1850_1899';
+    if (y <= 1947) return '1900_1947';
+    if (y < 2000) return '1948_1999';
+    return '2000_plus';
+  }
+
+  const ERA_META = {
+    pre1850: { label: 'Before 1850', min: 1500, max: 1849 },
+    '1850_1899': { label: '1850 to 1899', min: 1850, max: 1899 },
+    '1900_1947': { label: '1900 to 1947', min: 1900, max: 1947 },
+    '1948_1999': { label: '1948 to 1999', min: 1948, max: 1999 },
+    '2000_plus': { label: '2000 onwards', min: 2000, max: 2030 },
+  };
+
+  /**
+   * 3-state multi-select filter toggle:
+   *   1st click: neutral -> selected (added to `incArr`)
+   *   2nd click: selected -> excluded (moved to `excArr`)
+   *   3rd click: excluded -> neutral (removed from `excArr`)
+   */
+  function cycleThreeStateList(incArr, excArr, key) {
+    const incIdx = incArr.indexOf(key);
+    const excIdx = excArr.indexOf(key);
+    if (incIdx >= 0) {
+      incArr.splice(incIdx, 1);
+      if (excIdx < 0) excArr.push(key);
+      return 'excluded';
+    }
+    if (excIdx >= 0) {
+      excArr.splice(excIdx, 1);
+      return 'neutral';
+    }
+    incArr.push(key);
+    return 'selected';
+  }
+
+  function formatCompactSpan(minY, maxY) {
+    if (minY === null || maxY === null) return '';
+    if (minY === maxY) return String(minY);
+    if (Math.floor(minY / 100) === Math.floor(maxY / 100)) {
+      return `${minY}–${String(maxY).slice(-2)}`;
+    }
+    return `${minY}–${maxY}`;
+  }
+
+  function formatPct(val, total) {
+    if (!total || !val) return '0%';
+    const pct = (val / total) * 100;
+    if (pct >= 99.95) return '100%';
+    if (pct >= 10) return `${pct.toFixed(1)}%`;
+    if (pct >= 0.1) return `${pct.toFixed(1)}%`;
+    return '<0.1%';
+  }
+
+  /**
+   * Builds all available facet chart specs for the current query.
+   * Facets actively interacted with via chart clicks or exclusions read from
+   * their peer item set so 3-state cycling never teleports a widget away.
+   */
+  function buildAllFacetSpecs(matched, groupedRows) {
+    const f = normalizeFilterState(state.filter);
+    const specs = [];
+
+    const hasTypeInteract =
+      state.chartAnchoredFacets.has('type') || f.excludeTypes.length > 0;
+    const hasLangInteract =
+      state.chartAnchoredFacets.has('lang') || f.excludeLanguages.length > 0;
+    const hasCollectionInteract =
+      state.chartAnchoredFacets.has('collection') ||
+      f.collections.length > 0 ||
+      f.excludeCollections.length > 0;
+    const hasPagesInteract =
+      state.chartAnchoredFacets.has('pages') ||
+      f.pagesMin !== null ||
+      f.pagesMax !== null;
+    const hasAuthorInteract =
+      state.chartAnchoredFacets.has('author') || f.excludeAuthors.length > 0;
+    const hasScriptInteract =
+      state.chartAnchoredFacets.has('script') ||
+      f.scripts.length > 0 ||
+      f.excludeScripts.length > 0;
+
+    // 1. Media Types -> Interactive Proportional Mosaic Ribbon + 2-Column 3-State Tiles
+    const typeSource = hasTypeInteract ? computePeerItems('type') : matched;
+    const typeBuckets = new Map();
+    for (let i = 0; i < typeSource.length; i++) {
+      const it = typeSource[i];
+      let arr = typeBuckets.get(it.type);
+      if (!arr) {
+        arr = [];
+        typeBuckets.set(it.type, arr);
+      }
+      arr.push(it);
+    }
+    const typeSorted = [...typeBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
+    const typePairs = typeSorted.map(([k, arr]) => [k, arr.length]);
+    if (hasTypeInteract || hasUsefulVariation(typePairs, typeSource.length, false)) {
+      specs.push({
+        facetKey: 'type',
+        title: 'Media Types',
+        widget: 'mosaic',
+        priority: hasTypeInteract ? 0 : 1,
+        hint: typeSorted.length > 4 ? `${typeSorted.length} types` : '',
+        total: typeSource.length,
+        entries: typeSorted.map(([k, arr]) => ({
+          key: k,
+          label: P.MEDIA_TYPE_LABELS[k] || k,
+          value: arr.length,
+          items: arr,
+          color: TYPE_COLORS[k] || 'var(--teal)',
+          state: f.types.includes(k)
+            ? 'selected'
+            : f.excludeTypes.includes(k)
+              ? 'excluded'
+              : 'neutral',
+        })),
+        onClick: (typeKey) => {
+          cycleThreeStateList(f.types, f.excludeTypes, typeKey);
+          f.includeUntyped = false;
+          if (f.types.length > 0 || f.excludeTypes.length > 0) {
+            state.chartAnchoredFacets.add('type');
+          } else {
+            state.chartAnchoredFacets.delete('type');
+          }
+          executeFilter(true);
+        },
+      });
+    }
+
+    // 2. Languages -> Interactive Pop-Out SVG Donut + Linked Scrollable 3-State Legend
+    const langSource = hasLangInteract ? computePeerItems('lang') : matched;
+    const langBuckets = new Map();
+    for (let i = 0; i < langSource.length; i++) {
+      const it = langSource[i];
+      for (let li = 0; li < it.langs.length; li++) {
+        const lc = it.langs[li];
+        let arr = langBuckets.get(lc);
+        if (!arr) {
+          arr = [];
+          langBuckets.set(lc, arr);
+        }
+        arr.push(it);
+      }
+    }
+    const langSorted = [...langBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
+    const langPairs = langSorted.map(([k, arr]) => [k, arr.length]);
+    if (hasLangInteract || hasUsefulVariation(langPairs, langSource.length, false)) {
+      specs.push({
+        facetKey: 'lang',
+        title: 'Languages',
+        widget: 'donut',
+        unitLabel: 'langs',
+        priority: hasLangInteract ? 0 : 2,
+        hint: '',
+        total: langSource.length,
+        entries: langSorted.map(([k, arr]) => ({
+          key: k,
+          label: P.LANGUAGE_LABELS[k] || k,
+          value: arr.length,
+          items: arr,
+          color: LANG_COLORS[k] || 'var(--teal)',
+          state: f.languages.includes(k)
+            ? 'selected'
+            : f.excludeLanguages.includes(k)
+              ? 'excluded'
+              : 'neutral',
+        })),
+        onClick: (langKey) => {
+          cycleThreeStateList(f.languages, f.excludeLanguages, langKey);
+          if (f.languages.length > 0 || f.excludeLanguages.length > 0) {
+            state.chartAnchoredFacets.add('lang');
+          } else {
+            state.chartAnchoredFacets.delete('lang');
+          }
+          executeFilter(true);
+        },
+      });
+    }
+
+    // 2b. Curated Collections -> Scrollable 3-State Brushed Horizontal Bars
+    const colSource = hasCollectionInteract ? computePeerItems('collection') : matched;
+    const colBuckets = new Map();
+    for (let i = 0; i < colSource.length; i++) {
+      const it = colSource[i];
+      for (let ci = 0; ci < it.colIds.length; ci++) {
+        const cid = it.colIds[ci];
+        let arr = colBuckets.get(cid);
+        if (!arr) {
+          arr = [];
+          colBuckets.set(cid, arr);
+        }
+        arr.push(it);
+      }
+    }
+    const colSorted = [...colBuckets.entries()].sort((a, b) => {
+      const aActive = f.collections.includes(a[0]) || f.excludeCollections.includes(a[0]);
+      const bActive = f.collections.includes(b[0]) || f.excludeCollections.includes(b[0]);
+      if (aActive !== bActive) return aActive ? -1 : 1;
+      const aUmb = UMBRELLA_COLLECTION_IDS.has(a[0]);
+      const bUmb = UMBRELLA_COLLECTION_IDS.has(b[0]);
+      if (aUmb !== bUmb) return aUmb ? 1 : -1;
+      return b[1].length - a[1].length;
+    });
+    const specializedCols = colSorted.filter(([cid]) => !UMBRELLA_COLLECTION_IDS.has(cid));
+    if (hasCollectionInteract || specializedCols.length >= 2) {
+      specs.push({
+        facetKey: 'collection',
+        title: 'Collections',
+        widget: 'bars',
+        priority: hasCollectionInteract ? 0 : 2.5,
+        hint: colSorted.length > 5 ? `${colSorted.length} sets` : '',
+        total: colSource.length,
+        entries: colSorted.map(([cid, arr]) => ({
+          key: cid,
+          label: getCollectionLabel(cid),
+          value: arr.length,
+          items: arr,
+          color: 'var(--teal)',
+          state: f.collections.includes(cid)
+            ? 'selected'
+            : f.excludeCollections.includes(cid)
+              ? 'excluded'
+              : 'neutral',
+        })),
+        onClick: (cid) => {
+          cycleThreeStateList(f.collections, f.excludeCollections, cid);
+          if (f.collections.length > 0 || f.excludeCollections.length > 0) {
+            state.chartAnchoredFacets.add('collection');
+          } else {
+            state.chartAnchoredFacets.delete('collection');
+          }
+          executeFilter(true);
+        },
+      });
+    }
+
+    // 2c. Page Count -> Interactive 5-Bucket Length Histogram with Timeline Hover Brushing
+    const PAGE_BUCKETS = [
+      { key: 'lt30', label: 'Under 30 pp', min: 1, max: 29, color: 'var(--teal)' },
+      { key: '30_99', label: '30 to 99 pp', min: 30, max: 99, color: 'var(--teal)' },
+      { key: '100_249', label: '100 to 249 pp', min: 100, max: 249, color: 'var(--teal)' },
+      { key: '250_499', label: '250 to 499 pp', min: 250, max: 499, color: 'var(--teal)' },
+      { key: '500p', label: '500+ pp', min: 500, max: null, color: 'var(--teal)' },
+    ];
+    const pageSource = hasPagesInteract ? computePeerItems('pages') : matched;
+    const pageBucketItems = PAGE_BUCKETS.map((b) => ({ ...b, items: [] }));
+    let pagedTotal = 0;
+    for (let i = 0; i < pageSource.length; i++) {
+      const it = pageSource[i];
+      if (it.pageCount === null) continue;
+      pagedTotal++;
+      for (let bi = 0; bi < pageBucketItems.length; bi++) {
+        const b = pageBucketItems[bi];
+        if (it.pageCount >= b.min && (b.max === null || it.pageCount <= b.max)) {
+          b.items.push(it);
+          break;
+        }
+      }
+    }
+    const nonEmptyPageBuckets = pageBucketItems.filter((b) => b.items.length > 0);
+    if (hasPagesInteract || (nonEmptyPageBuckets.length >= 2 && pagedTotal >= 4)) {
+      specs.push({
+        facetKey: 'pages',
+        title: 'Page Count',
+        widget: 'bars',
+        priority: hasPagesInteract ? 0 : 4.5,
+        hint: pagedTotal < pageSource.length ? `${pagedTotal.toLocaleString()} counted` : '',
+        total: pagedTotal,
+        entries: pageBucketItems
+          .filter((b) => b.items.length > 0 || (f.pagesMin === b.min && f.pagesMax === b.max))
+          .map((b) => ({
+            key: b.key,
+            label: b.label,
+            value: b.items.length,
+            items: b.items,
+            color: b.color,
+            state: f.pagesMin === b.min && f.pagesMax === b.max ? 'selected' : 'neutral',
+          })),
+        onClick: (bucketKey) => {
+          const b = PAGE_BUCKETS.find((x) => x.key === bucketKey);
+          if (!b) return;
+          if (f.pagesMin === b.min && f.pagesMax === b.max) {
+            f.pagesMin = null;
+            f.pagesMax = null;
+            state.chartAnchoredFacets.delete('pages');
+          } else {
+            f.pagesMin = b.min;
+            f.pagesMax = b.max;
+            state.chartAnchoredFacets.add('pages');
+          }
+          executeFilter(true);
+        },
+      });
+    }
+
+    // 3. Top Authors -> Interactive Career-Span + Volume Bars (3-State)
+    const authorSource = hasAuthorInteract ? computePeerItems('author') : matched;
+    const authorGroups = new Map();
+    for (let i = 0; i < authorSource.length; i++) {
+      const it = authorSource[i];
+      if (it.authors.length === 0) continue;
+      const primary = it.authors[0];
+      const akey = P.phoneticKey(primary) || primary.toLowerCase();
+      let entry = authorGroups.get(akey);
+      if (!entry) {
+        entry = { display: primary, count: 0, minYear: null, maxYear: null, items: [] };
+        authorGroups.set(akey, entry);
+      }
+      entry.count++;
+      entry.items.push(it);
+      if (it.year !== null) {
+        if (entry.minYear === null || it.year < entry.minYear) entry.minYear = it.year;
+        if (entry.maxYear === null || it.year > entry.maxYear) entry.maxYear = it.year;
+      }
+    }
+    const authorSorted = [...authorGroups.values()].sort((a, b) => b.count - a.count);
+    const authorPairs = authorSorted.map((a) => [a.display, a.count]);
+    const authorSum = authorPairs.reduce((s, e) => s + e[1], 0);
+    if (
+      (hasAuthorInteract && authorSorted.length > 0) ||
+      (!f.authorQuery && hasUsefulVariation(authorPairs, authorSum, true))
+    ) {
+      const shown = authorSorted.slice(0, 80);
+      const excKeys = new Set(f.excludeAuthors.map((x) => P.phoneticKey(x) || x.toLowerCase()));
+      const incKey = f.authorQuery ? P.phoneticKey(f.authorQuery) || f.authorQuery.toLowerCase() : '';
+      specs.push({
+        facetKey: 'author',
+        title: 'Top Authors',
+        widget: 'author',
+        priority: hasAuthorInteract ? 0 : 3,
+        hint:
+          authorSorted.length > 5
+            ? authorSorted.length > shown.length
+              ? `${shown.length} of ${authorSorted.length}`
+              : String(shown.length)
+            : '',
+        total: authorSum,
+        entries: shown.map((a) => {
+          const k = P.phoneticKey(a.display) || a.display.toLowerCase();
+          return {
+            key: a.display,
+            label: a.display,
+            value: a.count,
+            span: formatCompactSpan(a.minYear, a.maxYear),
+            items: a.items,
+            color: 'var(--teal)',
+            state:
+              incKey && incKey === k
+                ? 'selected'
+                : excKeys.has(k)
+                  ? 'excluded'
+                  : 'neutral',
+          };
+        }),
+        onClick: (authorName) => {
+          const ak = P.phoneticKey(authorName) || authorName.toLowerCase();
+          const curInc = f.authorQuery ? P.phoneticKey(f.authorQuery) || f.authorQuery.toLowerCase() : '';
+          const excIdx = f.excludeAuthors.findIndex(
+            (x) => (P.phoneticKey(x) || x.toLowerCase()) === ak
+          );
+          if (curInc && curInc === ak) {
+            f.authorQuery = '';
+            if (excIdx < 0) f.excludeAuthors.push(authorName);
+          } else if (excIdx >= 0) {
+            f.excludeAuthors.splice(excIdx, 1);
+          } else {
+            f.authorQuery = authorName;
+          }
+          if (f.authorQuery || f.excludeAuthors.length > 0) {
+            state.chartAnchoredFacets.add('author');
+          } else {
+            state.chartAnchoredFacets.delete('author');
+          }
+          executeFilter(true);
+        },
+      });
+    }
+
+    // 4. Top Series & Periodicals -> Scrollable Brushed Horizontal Bars (non-destructive filter)
+    const hasSeriesInteract = state.chartAnchoredFacets.has('series') || Boolean(f.seriesKey);
+    const seriesSourceGroups = hasSeriesInteract
+      ? P.groupSimilarItems(computePeerItems('series'))
+      : groupedRows;
+    const multiSeries = seriesSourceGroups
+      .filter((g) => g.items.length >= 2)
+      .sort((a, b) => b.items.length - a.items.length);
+    if (multiSeries.length >= 2 || (hasSeriesInteract && multiSeries.length >= 1)) {
+      const shown = multiSeries.slice(0, 60);
+      const coverage = multiSeries.reduce((s, g) => s + g.items.length, 0) / Math.max(1, matched.length);
+      specs.push({
+        facetKey: 'series',
+        title: 'Top Series',
+        widget: 'author',
+        priority: hasSeriesInteract ? 0 : coverage >= 0.35 ? 4 : 7,
+        hint: multiSeries.length > 5 ? String(shown.length) : '',
+        total: matched.length,
+        entries: shown.map((g) => ({
+          key: g.key,
+          label: g.title,
+          value: g.items.length,
+          span: formatCompactSpan(g.minYear, g.maxYear),
+          items: g.items,
+          color: 'var(--teal)',
+          state: f.seriesKey === g.key ? 'selected' : 'neutral',
+        })),
+        onClick: (seriesKey) => {
+          const hit = shown.find((g) => g.key === seriesKey);
+          if (f.seriesKey === seriesKey) {
+            f.seriesKey = '';
+            f.seriesLabel = '';
+            state.chartAnchoredFacets.delete('series');
+          } else {
+            f.seriesKey = seriesKey;
+            f.seriesLabel = (hit && hit.title) || seriesKey;
+            state.chartAnchoredFacets.add('series');
+          }
+          executeFilter(true);
+        },
+      });
+    }
+
+    // 5. Title Scripts -> Interactive Pop-Out SVG Donut + 3-State Legend
+    const scriptSource = hasScriptInteract ? computePeerItems('script') : matched;
+    const scriptBuckets = new Map();
+    for (let i = 0; i < scriptSource.length; i++) {
+      const it = scriptSource[i];
+      const scKey = detectTitleScriptKey(it.displayTitle);
+      let arr = scriptBuckets.get(scKey);
+      if (!arr) {
+        arr = [];
+        scriptBuckets.set(scKey, arr);
+      }
+      arr.push(it);
+    }
+    const scriptSorted = [...scriptBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
+    const scriptPairs = scriptSorted.map(([k, arr]) => [k, arr.length]);
+    if (hasScriptInteract || hasUsefulVariation(scriptPairs, scriptSource.length, false)) {
+      specs.push({
+        facetKey: 'script',
+        title: 'Title Scripts',
+        widget: 'donut',
+        unitLabel: 'scripts',
+        priority: hasScriptInteract ? 0 : 5,
+        hint: '',
+        total: scriptSource.length,
+        entries: scriptSorted.map(([scKey, arr]) => ({
+          key: scKey,
+          label: SCRIPT_LABELS[scKey] || scKey,
+          value: arr.length,
+          items: arr,
+          color: SCRIPT_COLORS[scKey] || 'var(--teal)',
+          state: f.scripts.includes(scKey)
+            ? 'selected'
+            : f.excludeScripts.includes(scKey)
+              ? 'excluded'
+              : 'neutral',
+        })),
+        onClick: (scKey) => {
+          cycleThreeStateList(f.scripts, f.excludeScripts, scKey);
+          f.script = f.scripts.length === 1 ? f.scripts[0] : '';
+          if (f.scripts.length > 0 || f.excludeScripts.length > 0) {
+            state.chartAnchoredFacets.add('script');
+          } else {
+            state.chartAnchoredFacets.delete('script');
+          }
+          executeFilter(true);
+        },
+      });
+    }
+
+    // 6. Top Decades -> Scrollable Brushed Horizontal Bars
+    const decadeBuckets = new Map();
+    let datedCount = 0;
+    for (let i = 0; i < matched.length; i++) {
+      const y = matched[i].year;
+      if (y !== null) {
+        datedCount++;
+        const dec = Math.floor(y / 10) * 10;
+        let arr = decadeBuckets.get(dec);
+        if (!arr) {
+          arr = [];
+          decadeBuckets.set(dec, arr);
+        }
+        arr.push(matched[i]);
+      }
+    }
+    const decadeSorted = [...decadeBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
+    const decadePairs = decadeSorted.map(([k, arr]) => [k, arr.length]);
+    if (hasUsefulVariation(decadePairs, datedCount, false)) {
+      specs.push({
+        facetKey: 'decade',
+        title: 'Top Decades',
+        widget: 'bars',
+        priority: 6,
+        hint: decadeSorted.length > 5 ? String(decadeSorted.length) : '',
+        total: datedCount,
+        entries: decadeSorted.map(([dec, arr]) => ({
+          key: String(dec),
+          label: `${dec}s`,
+          value: arr.length,
+          items: arr,
+          color: 'var(--teal)',
+          state: f.yearMin === dec && f.yearMax === dec + 9 ? 'selected' : 'neutral',
+        })),
+        onClick: (decStr) => {
+          const dec = parseInt(decStr, 10);
+          if (f.yearMin === dec && f.yearMax === dec + 9) {
+            f.yearMin = null;
+            f.yearMax = null;
+            state.timelineZoom = null;
+          } else {
+            f.yearMin = dec;
+            f.yearMax = dec + 9;
+            state.timelineZoom = null;
+          }
+          f.yearSpanAltMax = null;
+          executeFilter(true);
+        },
+      });
+    }
+
+    specs.sort((a, b) => a.priority - b.priority);
+    return specs;
+  }
+
+  const THREE_STATE_FACETS = new Set(['type', 'lang', 'collection', 'author', 'script']);
+
+  function formatFacetActionCue(itemState, isThreeState) {
+    if (!isThreeState) {
+      return itemState === 'selected' ? 'click to clear filter' : 'click to filter';
+    }
+    if (itemState === 'selected') return 'click again to exclude';
+    if (itemState === 'excluded') return 'click to clear exclusion';
+    return 'click to filter, click twice to exclude';
+  }
+
+  function bindScrollOverflowFade(el) {
+    if (!el) return;
+    const sync = () => {
+      const hasMore = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
+      el.classList.toggle('has-overflow', hasMore);
+    };
+    requestAnimationFrame(sync);
+    el.addEventListener('scroll', sync, { passive: true });
+  }
+
+  function syncMobileChartTabs(chosen) {
+    if (!elChartsGrid || !elChartsMobileTabs) return;
+    const tabs = [
+      { idx: 0, el: elChartsMobileTabs.querySelector('[data-mobile-chart-tab="0"]'), label: 'Timeline', available: true },
+      { idx: 1, el: elMobChartTab1, label: chosen[0] ? chosen[0].title : '', available: Boolean(chosen[0]) },
+      { idx: 2, el: elMobChartTab2, label: chosen[1] ? chosen[1].title : '', available: Boolean(chosen[1]) },
+    ];
+    if (state.mobileChartTab === 1 && !tabs[1].available) state.mobileChartTab = 0;
+    if (state.mobileChartTab === 2 && !tabs[2].available) state.mobileChartTab = tabs[1].available ? 1 : 0;
+    elChartsGrid.setAttribute('data-mobile-tab', String(state.mobileChartTab));
+    for (let i = 0; i < tabs.length; i++) {
+      const t = tabs[i];
+      if (!t.el) continue;
+      t.el.classList.toggle('is-hidden', !t.available);
+      if (t.label) t.el.textContent = t.label;
+      const active = state.mobileChartTab === t.idx;
+      t.el.classList.toggle('is-active', active);
+      t.el.setAttribute('aria-selected', String(active));
+    }
+  }
+
+  function renderInsightsAndCharts() {
+    if (!state.chartsOpen) return;
+
+    renderTimelineChart();
+
+    const allSpecs = buildAllFacetSpecs(state.matchedItems, state.groupedRows);
+    const byKey = new Map(allSpecs.map((s) => [s.facetKey, s]));
+
+    // Pick 2 non-duplicate slots respecting user's pinned lenses while keeping
+    // actively clicked/excluded facets anchored in their exact existing slot
+    // so 3-state clicks never swap Card 2 and Card 3 under the pointer.
+    const chosen = [null, null];
+    const used = new Set();
+
+    for (let s = 0; s < 2; s++) {
+      const pinned = state.pinnedFacets[s];
+      if (pinned && byKey.has(pinned) && !used.has(pinned)) {
+        chosen[s] = byKey.get(pinned);
+        used.add(pinned);
+      }
+    }
+    for (let s = 0; s < 2; s++) {
+      if (chosen[s]) continue;
+      const prev = state.lastRenderedFacets[s];
+      if (prev && state.chartAnchoredFacets.has(prev) && byKey.has(prev) && !used.has(prev)) {
+        chosen[s] = byKey.get(prev);
+        used.add(prev);
+      }
+    }
+    for (let s = 0; s < 2; s++) {
+      if (chosen[s]) continue;
+      const next = allSpecs.find((sp) => !used.has(sp.facetKey));
+      if (next) {
+        chosen[s] = next;
+        used.add(next.facetKey);
+      }
+    }
+    state.lastRenderedFacets = [
+      chosen[0] ? chosen[0].facetKey : null,
+      chosen[1] ? chosen[1].facetKey : null,
+    ];
+
+    const activeCount = chosen.filter(Boolean).length;
+    elChartsGrid.setAttribute('data-facets', String(activeCount));
+    syncMobileChartTabs(chosen);
+
+    for (let s = 0; s < elFacetSlots.length; s++) {
+      const slot = elFacetSlots[s];
+      const spec = chosen[s];
+      if (!spec) {
+        slot.card.classList.add('is-hidden');
+        continue;
+      }
+      slot.card.classList.remove('is-hidden');
+      const isThreeState = THREE_STATE_FACETS.has(spec.facetKey);
+      spec.isThreeState = isThreeState;
+      slot.card.classList.toggle('facet-is-3state', isThreeState);
+      slot.card.title = isThreeState
+        ? 'Click once to filter, twice to exclude, third time to reset'
+        : 'Click to filter or reset';
+
+      // Populate quiet editorial lens switcher hugging exact visible title width
+      slot.titleText.textContent = spec.title;
+      slot.lens.innerHTML = allSpecs
+        .map(
+          (sp) =>
+            `<option value="${escapeHtml(sp.facetKey)}">${escapeHtml(sp.title)}</option>`
+        )
+        .join('');
+      slot.lens.value = spec.facetKey;
+      slot.lens.disabled = allSpecs.length <= 1;
+      slot.card.querySelector('.chart-lens-caret').style.visibility =
+        allSpecs.length > 1 ? 'visible' : 'hidden';
+
+      slot.hint.textContent = spec.hint || '';
+      slot.hint.classList.remove('is-highlight');
+
+      const setSlotHint = (text, highlight) => {
+        slot.hint.textContent = text !== null ? text : spec.hint || '';
+        slot.hint.classList.toggle('is-highlight', Boolean(highlight));
+      };
+
+      if (spec.widget === 'donut') {
+        renderFacetDonutChart(slot.body, spec, setSlotHint);
+      } else if (spec.widget === 'mosaic') {
+        renderFacetMosaicChart(slot.body, spec, setSlotHint);
+      } else {
+        renderFacetBarChart(slot.body, spec, setSlotHint);
+      }
+    }
+  }
+
+  function computeTimelineView() {
+    const f = state.filter;
+    if (f.yearMin !== null && f.yearMax !== null && f.yearMax - f.yearMin <= 40) {
+      const span = f.yearMax - f.yearMin;
+      if (
+        !state.timelineZoom ||
+        f.yearMin < state.timelineZoom.min ||
+        f.yearMax > state.timelineZoom.max
+      ) {
+        const pad = span === 0 ? 3 : span <= 12 ? 2 : 1;
+        state.timelineZoom = {
+          min: Math.max(1670, f.yearMin - pad),
+          max: Math.min(2026, f.yearMax + pad),
+        };
+      }
+      return {
+        min: state.timelineZoom.min,
+        max: state.timelineZoom.max,
+        step: 1,
+        bins: state.timelineZoom.max - state.timelineZoom.min + 1,
+        zoomed: true,
+      };
+    }
+    state.timelineZoom = null;
+    return {
+      min: TIMELINE_MIN,
+      max: TIMELINE_MAX,
+      step: TIMELINE_STEP,
+      bins: TIMELINE_BINS,
+      zoomed: false,
+    };
+  }
+
+  function formatTimelineReadout() {
+    const f = state.filter;
+    if (f.yearMin !== null && f.yearMax !== null) {
+      return f.yearMin === f.yearMax ? String(f.yearMin) : `${f.yearMin} to ${f.yearMax}`;
+    }
+    if (f.yearMin !== null) return `${f.yearMin} onwards`;
+    if (f.yearMax !== null) return `up to ${f.yearMax}`;
+    return `${TIMELINE_MIN} to ${TIMELINE_MAX}`;
+  }
+
+  function renderTimelineChart() {
+    const cfg = computeTimelineView();
+    state.timelineView = cfg;
+
+    const allCounts = new Array(cfg.bins).fill(0);
+    const matchCounts = new Array(cfg.bins).fill(0);
+    const bgSource =
+      cfg.zoomed && state.nonYearMatchedItems.length > 0 ? state.nonYearMatchedItems : ITEMS;
+    const upperBound = cfg.min + cfg.bins * cfg.step - 1;
+
+    for (let i = 0; i < bgSource.length; i++) {
+      const y = bgSource[i].year;
+      if (y !== null && y >= cfg.min && y <= upperBound) {
+        const b = Math.min(cfg.bins - 1, Math.floor((y - cfg.min) / cfg.step));
+        allCounts[b]++;
+      }
+    }
+    for (let i = 0; i < state.matchedItems.length; i++) {
+      const y = state.matchedItems[i].year;
+      if (y !== null && y >= cfg.min && y <= upperBound) {
+        const b = Math.min(cfg.bins - 1, Math.floor((y - cfg.min) / cfg.step));
+        matchCounts[b]++;
+      }
+    }
+
+    const maxAll = Math.max(1, ...allCounts, ...matchCounts);
+    const svgW = Math.max(240, Math.round(elTimelineSvg.clientWidth || TIMELINE_DEFAULT_W));
+    const svgH = Math.max(64, Math.round(elTimelineSvg.clientHeight || TIMELINE_DEFAULT_H));
+    elTimelineSvg.setAttribute('viewBox', `0 0 ${svgW} ${svgH}`);
+    const chartH = svgH - 8;
+    const baseLineY = svgH - 6;
+    const slotW = svgW / cfg.bins;
+    const gap = cfg.zoomed && cfg.bins <= 16 ? Math.min(10, slotW * 0.22) : Math.min(2, slotW * 0.22);
+    const barW = Math.max(2, slotW - gap);
+    state.timelineRenderMeta = {
+      cfg,
+      upperBound,
+      maxAll,
+      chartH,
+      baseLineY,
+      slotW,
+      gap,
+      barW,
+      svgW,
+      svgH,
+      allCounts,
+      matchCounts,
+    };
+
+    const f = state.filter;
+    const parts = [];
+
+    parts.push(
+      `<line x1="0" y1="${baseLineY}" x2="${svgW}" y2="${baseLineY}" stroke="var(--line)" stroke-width="1" />`
+    );
+
+    for (let b = 0; b < cfg.bins; b++) {
+      const binStart = cfg.min + b * cfg.step;
+      const binEnd = binStart + cfg.step - 1;
+      const x = (b * slotW + gap / 2).toFixed(1);
+      const inWindow =
+        (f.yearMin === null || binEnd >= f.yearMin) &&
+        (f.yearMax === null || binStart <= f.yearMax);
+
+      const lbl = cfg.step === 1 ? String(binStart) : `${binStart} to ${binEnd}`;
+      const tip = `${lbl}: ${matchCounts[b]} shown (${allCounts[b]} in scope)`;
+
+      if (allCounts[b] > 0) {
+        const scaleBg = cfg.zoomed
+          ? allCounts[b] / maxAll
+          : Math.sqrt(allCounts[b]) / Math.sqrt(maxAll);
+        const bgH = Math.max(3, scaleBg * chartH);
+        const bgY = (baseLineY - bgH).toFixed(1);
+        parts.push(
+          `<rect x="${x}" y="${bgY}" width="${barW.toFixed(1)}" height="${bgH.toFixed(1)}" rx="1.5" fill="var(--bar-bg)" opacity="${inWindow ? '0.78' : '0.32'}" data-b="${b}" data-bstart="${binStart}" data-bend="${binEnd}" data-all="${allCounts[b]}" data-match="${matchCounts[b]}"><title>${tip}</title></rect>`
+        );
+      }
+
+      if (matchCounts[b] > 0) {
+        const scaleFg = cfg.zoomed
+          ? matchCounts[b] / maxAll
+          : Math.sqrt(matchCounts[b]) / Math.sqrt(maxAll);
+        const fgH = Math.max(4, scaleFg * chartH);
+        const fgY = (baseLineY - fgH).toFixed(1);
+        parts.push(
+          `<rect class="tl-fg" x="${x}" y="${fgY}" width="${barW.toFixed(1)}" height="${fgH.toFixed(1)}" rx="1.5" fill="var(--bar-active)" data-b="${b}" data-bstart="${binStart}" data-bend="${binEnd}" data-all="${allCounts[b]}" data-match="${matchCounts[b]}"><title>${tip}</title></rect>`
+        );
+      }
+    }
+
+    // Dedicated saffron cross-chart hover-brushing layer (updated at 60fps on facet hover)
+    parts.push('<g id="timeline-hover-layer" pointer-events="none"></g>');
+    parts.push(
+      `<line id="timeline-milestone-guide" x1="0" y1="2" x2="0" y2="${baseLineY}" stroke="var(--saff-d)" stroke-width="1" stroke-dasharray="2.5 2.5" visibility="hidden" pointer-events="none" />`
+    );
+
+    parts.push(
+      `<rect id="timeline-brush-rect" x="0" y="1" width="0" height="${chartH + 1}" fill="var(--brush-fill)" stroke="var(--brush-stroke)" stroke-width="1.2" rx="2" visibility="hidden" pointer-events="none" />`
+    );
+
+    elTimelineSvg.classList.remove('is-brushed');
+    elTimelineSvg.innerHTML = parts.join('');
+    elTimelineReadout.classList.remove('is-brushing');
+    elTimelineReadout.textContent = formatTimelineReadout();
+    elBtnTimelineReset.classList.toggle('is-visible', f.yearMin !== null || f.yearMax !== null);
+
+    // Render crisp, distortion-free CSS diamond milestones in overview mode
+    if (elTimelineMilestones) {
+      if (!cfg.zoomed) {
+        elTimelineMilestones.innerHTML = TIMELINE_MILESTONES.map((ms) => {
+          const frac = (ms.year - cfg.min) / (upperBound - cfg.min + 1);
+          const pct = Math.max(1.2, Math.min(98.8, frac * 100));
+          return `<button type="button" class="tl-milestone" style="left:${pct.toFixed(2)}%" data-milestone-year="${ms.year}" data-milestone-label="${escapeHtml(ms.label)}" data-milestone-x="${(frac * svgW).toFixed(1)}" title="${escapeHtml(ms.label)} (click to zoom)" aria-label="${escapeHtml(ms.label)}"></button>`;
+        }).join('');
+      } else {
+        elTimelineMilestones.innerHTML = '';
+      }
+    }
+
+    // Dynamic axis ticks: show every year beneath zoomed narrow bars, or bin-accurate ticks
+    if (cfg.zoomed && cfg.bins <= 14) {
+      elTimelineAxis.classList.remove('is-positioned');
+      elTimelineAxis.classList.add('is-zoomed-grid');
+      elTimelineAxis.style.gridTemplateColumns = `repeat(${cfg.bins}, 1fr)`;
+      const ticks = [];
+      for (let b = 0; b < cfg.bins; b++) {
+        const yr = cfg.min + b;
+        const active =
+          (f.yearMin === null || yr >= f.yearMin) && (f.yearMax === null || yr <= f.yearMax);
+        ticks.push(`<span class="${active ? 'axis-tick-active' : ''}">${yr}</span>`);
+      }
+      elTimelineAxis.innerHTML = ticks.join('');
+    } else if (cfg.zoomed) {
+      elTimelineAxis.classList.remove('is-zoomed-grid', 'is-positioned');
+      elTimelineAxis.style.gridTemplateColumns = '';
+      const count = 6;
+      const ticks = [];
+      for (let i = 0; i < count; i++) {
+        const yr = Math.round(cfg.min + (i / (count - 1)) * (cfg.max - cfg.min));
+        ticks.push(`<span>${yr}</span>`);
+      }
+      elTimelineAxis.innerHTML = ticks.join('');
+    } else {
+      elTimelineAxis.classList.remove('is-zoomed-grid');
+      elTimelineAxis.classList.add('is-positioned');
+      elTimelineAxis.style.gridTemplateColumns = '';
+      const span = upperBound - cfg.min + 1;
+      const overviewYears = [1770, 1820, 1870, 1920, 1970, 2025];
+      elTimelineAxis.innerHTML = overviewYears
+        .map((yr, idx) => {
+          if (idx === 0) return `<span class="tl-tick is-first">${yr}</span>`;
+          if (idx === overviewYears.length - 1) return `<span class="tl-tick is-last">${yr}</span>`;
+          const pct = (((yr - cfg.min) / span) * 100).toFixed(2);
+          return `<span class="tl-tick" style="left:${pct}%">${yr}</span>`;
+        })
+        .join('');
+    }
+  }
+
+  /**
+   * Cross-chart hover brushing: overlays a saffron distribution on the
+   * Publication Timeline for whichever slice/tile/author is currently hovered.
+   */
+  function brushTimelineWithSubset(label, subsetItems) {
+    const meta = state.timelineRenderMeta;
+    const layer = document.getElementById('timeline-hover-layer');
+    if (!meta || !layer || !subsetItems || subsetItems.length === 0) {
+      clearTimelineBrushOverlay();
+      return;
+    }
+
+    const { cfg, upperBound, maxAll, chartH, baseLineY, slotW, gap, barW } = meta;
+    const counts = new Array(cfg.bins).fill(0);
+    let minY = null;
+    let maxY = null;
+
+    for (let i = 0; i < subsetItems.length; i++) {
+      const y = subsetItems[i].year;
+      if (y === null) continue;
+      if (minY === null || y < minY) minY = y;
+      if (maxY === null || y > maxY) maxY = y;
+      if (y >= cfg.min && y <= upperBound) {
+        const b = Math.min(cfg.bins - 1, Math.floor((y - cfg.min) / cfg.step));
+        counts[b]++;
+      }
+    }
+
+    const rects = [];
+    for (let b = 0; b < cfg.bins; b++) {
+      if (counts[b] <= 0) continue;
+      const x = (b * slotW + gap / 2).toFixed(1);
+      const scale = cfg.zoomed
+        ? counts[b] / maxAll
+        : Math.sqrt(counts[b]) / Math.sqrt(maxAll);
+      const h = Math.max(4, scale * chartH);
+      const y = (baseLineY - h).toFixed(1);
+      rects.push(
+        `<rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="var(--saff)" />`
+      );
+    }
+
+    layer.innerHTML = rects.join('');
+    elTimelineSvg.classList.add('is-brushed');
+
+    const spanStr =
+      minY !== null && maxY !== null
+        ? minY === maxY
+          ? String(minY)
+          : `${minY} to ${maxY}`
+        : '';
+    const shortLbl = label.length > 22 ? label.slice(0, 21) + '…' : label;
+    elTimelineReadout.textContent = spanStr
+      ? `${shortLbl} · ${spanStr}`
+      : `${shortLbl} · ${subsetItems.length.toLocaleString()}`;
+    elTimelineReadout.classList.add('is-brushing');
+  }
+
+  function clearTimelineBrushOverlay() {
+    const layer = document.getElementById('timeline-hover-layer');
+    if (layer) layer.innerHTML = '';
+    elTimelineSvg.classList.remove('is-brushed');
+    if (!timelineBrush) {
+      elTimelineReadout.classList.remove('is-brushing');
+      elTimelineReadout.textContent = formatTimelineReadout();
+    }
+  }
+
+  /**
+   * Builds SVG path for a donut ring segment from angle a0 to a1 (radians).
+   */
+  function donutArcPath(cx, cy, rOut, rIn, a0, a1) {
+    const sweep = a1 - a0;
+    if (sweep >= Math.PI * 2 - 0.002) {
+      return (
+        `M ${cx} ${cy - rOut} ` +
+        `A ${rOut} ${rOut} 0 1 1 ${cx} ${cy + rOut} ` +
+        `A ${rOut} ${rOut} 0 1 1 ${cx} ${cy - rOut} Z ` +
+        `M ${cx} ${cy - rIn} ` +
+        `A ${rIn} ${rIn} 0 1 0 ${cx} ${cy + rIn} ` +
+        `A ${rIn} ${rIn} 0 1 0 ${cx} ${cy - rIn} Z`
+      );
+    }
+    const x0 = cx + rOut * Math.cos(a0);
+    const y0 = cy + rOut * Math.sin(a0);
+    const x1 = cx + rOut * Math.cos(a1);
+    const y1 = cy + rOut * Math.sin(a1);
+    const x2 = cx + rIn * Math.cos(a1);
+    const y2 = cy + rIn * Math.sin(a1);
+    const x3 = cx + rIn * Math.cos(a0);
+    const y3 = cy + rIn * Math.sin(a0);
+    const large = sweep > Math.PI ? 1 : 0;
+    return (
+      `M ${x0.toFixed(2)} ${y0.toFixed(2)} ` +
+      `A ${rOut} ${rOut} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} ` +
+      `L ${x2.toFixed(2)} ${y2.toFixed(2)} ` +
+      `A ${rIn} ${rIn} 0 ${large} 0 ${x3.toFixed(2)} ${y3.toFixed(2)} Z`
+    );
+  }
+
+  /**
+   * Interactive Pop-Out SVG Donut Widget + Linked Scrollable 3-State Legend
+   * (used for Languages and Title Scripts).
+   */
+  function renderFacetDonutChart(container, spec, setSlotHint) {
+    const entries = spec.entries;
+    if (!entries || entries.length === 0) {
+      container.innerHTML = '<div class="chart-empty">No matching items</div>';
+      return;
+    }
+
+    const total = Math.max(1, spec.total || entries.reduce((s, e) => s + e.value, 0));
+    const hasAnySelected = entries.some((e) => e.state === 'selected');
+    const entryByKey = new Map(entries.map((e) => [e.key, e]));
+
+    // Build up to 5 dedicated arcs (+ promote any selected/excluded tail items)
+    // and group tiny remainder into a subtle "Other" ring wedge.
+    const primarySlices = [];
+    const otherEntries = [];
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (i < 5 || e.state !== 'neutral' || entries.length <= 6) {
+        primarySlices.push(e);
+      } else {
+        otherEntries.push(e);
+      }
+    }
+
+    const ringSlices = primarySlices.map((e) => ({
+      key: e.key,
+      label: e.label,
+      value: e.value,
+      items: e.items,
+      color: e.color,
+      state: e.state,
+      isOther: false,
+    }));
+    if (otherEntries.length > 0) {
+      ringSlices.push({
+        key: '__other__',
+        label: `Other (${otherEntries.length})`,
+        value: otherEntries.reduce((s, e) => s + e.value, 0),
+        items: otherEntries.flatMap((e) => e.items),
+        color: 'var(--mute)',
+        state: 'neutral',
+        isOther: true,
+        childKeys: otherEntries.map((e) => e.key),
+      });
+    }
+
+    // Normalize slice angles against the sum of slice values (not unique item count)
+    // so multi-language records never push the ring past 360 degrees, while true
+    // percentages of unique items remain displayed in the center callout & legend.
+    const sliceTotal = Math.max(1, ringSlices.reduce((s, x) => s + x.value, 0));
+    const MIN_DEG = ringSlices.length > 1 ? 6.5 : 360;
+    const rawDegs = ringSlices.map((s) => (s.value / sliceTotal) * 360);
+    let deficit = 0;
+    const degs = rawDegs.map((d) => {
+      if (d < MIN_DEG) {
+        deficit += MIN_DEG - d;
+        return MIN_DEG;
+      }
+      return d;
+    });
+    if (deficit > 0) {
+      const donorSum = degs.reduce((sum, d) => sum + (d > 26 ? d - 26 : 0), 0);
+      if (donorSum > 0) {
+        for (let i = 0; i < degs.length; i++) {
+          if (degs[i] > 26) {
+            degs[i] -= deficit * ((degs[i] - 26) / donorSum);
+          }
+        }
+      }
+    }
+    const degSum = degs.reduce((sum, d) => sum + d, 0);
+    if (degSum > 0 && Math.abs(degSum - 360) > 0.01) {
+      const k = 360 / degSum;
+      for (let i = 0; i < degs.length; i++) degs[i] *= k;
+    }
+
+    const cx = 56;
+    const cy = 56;
+    const rOut = 48;
+    const rIn = 34;
+    let angle = -Math.PI / 2;
+    const slicePaths = [];
+
+    for (let i = 0; i < ringSlices.length; i++) {
+      const s = ringSlices[i];
+      const rad = (degs[i] * Math.PI) / 180;
+      const a0 = angle;
+      const a1 = angle + rad;
+      angle = a1;
+      const mid = (a0 + a1) / 2;
+      const dx = (Math.cos(mid) * 4.5).toFixed(2);
+      const dy = (Math.sin(mid) * 4.5).toFixed(2);
+      const cls = [
+        'donut-slice',
+        s.state === 'selected' ? 'is-selected' : '',
+        s.state === 'excluded' ? 'is-excluded' : '',
+        hasAnySelected && s.state === 'neutral' ? 'is-dimmed' : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+      const transform = s.state === 'selected' ? `transform="translate(${dx} ${dy})"` : '';
+      const pct = formatPct(s.value, total);
+      const pathD = donutArcPath(cx, cy, rOut, rIn, a0, a1);
+      slicePaths.push(
+        `<path class="${cls}" d="${pathD}" fill="${s.color}" data-key="${escapeHtml(s.key)}" data-dx="${dx}" data-dy="${dy}" ${transform}><title>${escapeHtml(s.label)}: ${s.value.toLocaleString()} (${pct})</title></path>`
+      );
+    }
+
+    const defaultCenterVal = total.toLocaleString();
+    const defaultCenterSub = `${entries.length} ${spec.unitLabel || 'groups'}`;
+
+    const legendHtml = entries
+      .map((e) => {
+        const cls = [
+          'donut-leg-row',
+          e.state === 'selected' ? 'is-selected' : '',
+          e.state === 'excluded' ? 'is-excluded' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const pct = formatPct(e.value, total);
+        const cue = formatFacetActionCue(e.state, spec.isThreeState !== false);
+        return `
+          <button type="button" class="${cls}" data-key="${escapeHtml(e.key)}" title="${escapeHtml(e.label)}: ${e.value.toLocaleString()} (${pct}) · ${cue}">
+            <span class="donut-dot" style="background:${e.color}"></span>
+            <span class="donut-leg-label">${formatScriptHtml(e.label)}</span>
+            <span class="donut-leg-val">${e.value.toLocaleString()}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    container.innerHTML = `
+      <div class="donut-layout">
+        <div class="donut-svg-wrap">
+          <svg class="donut-svg" viewBox="0 0 112 112" role="img" aria-label="${escapeHtml(spec.title)} distribution">
+            ${slicePaths.join('')}
+            <g class="donut-center" pointer-events="none">
+              <text class="donut-center-val" x="56" y="54" text-anchor="middle">${escapeHtml(defaultCenterVal)}</text>
+              <text class="donut-center-sub" x="56" y="67" text-anchor="middle">${escapeHtml(defaultCenterSub)}</text>
+            </g>
+          </svg>
+        </div>
+        <div class="donut-legend">${legendHtml}</div>
+      </div>
+    `;
+    bindScrollOverflowFade(container.querySelector('.donut-legend'));
+
+    const centerValEl = container.querySelector('.donut-center-val');
+    const centerSubEl = container.querySelector('.donut-center-sub');
+    const sliceMap = new Map();
+    container.querySelectorAll('.donut-slice').forEach((el) => sliceMap.set(el.dataset.key, el));
+    const legMap = new Map();
+    container.querySelectorAll('.donut-leg-row').forEach((el) => legMap.set(el.dataset.key, el));
+
+    const highlightKey = (key) => {
+      const isOther = key === '__other__';
+      const entry = isOther ? ringSlices.find((s) => s.isOther) : entryByKey.get(key);
+      if (!entry) return;
+
+      const sliceEl = sliceMap.get(key) || sliceMap.get('__other__');
+      if (sliceEl) {
+        sliceEl.classList.add('is-hovered');
+        sliceEl.setAttribute('transform', `translate(${sliceEl.dataset.dx} ${sliceEl.dataset.dy})`);
+      }
+      const legEl = legMap.get(key);
+      if (legEl) legEl.classList.add('is-hovered');
+
+      const pct = formatPct(entry.value, total);
+      centerValEl.textContent = pct;
+      centerSubEl.textContent = entry.value.toLocaleString();
+      setSlotHint(`${entry.label} · ${pct}`, true);
+      brushTimelineWithSubset(entry.label, entry.items);
+    };
+
+    const clearHighlight = () => {
+      sliceMap.forEach((el) => {
+        el.classList.remove('is-hovered');
+        if (el.classList.contains('is-selected')) {
+          el.setAttribute('transform', `translate(${el.dataset.dx} ${el.dataset.dy})`);
+        } else {
+          el.removeAttribute('transform');
+        }
+      });
+      legMap.forEach((el) => el.classList.remove('is-hovered'));
+      centerValEl.textContent = defaultCenterVal;
+      centerSubEl.textContent = defaultCenterSub;
+      setSlotHint(null, false);
+      clearTimelineBrushOverlay();
+    };
+
+    sliceMap.forEach((el, key) => {
+      el.addEventListener('pointerenter', () => highlightKey(key));
+      el.addEventListener('pointerleave', clearHighlight);
+      el.addEventListener('click', () => {
+        clearTimelineBrushOverlay();
+        if (key === '__other__') {
+          const other = ringSlices.find((s) => s.isOther);
+          if (other && other.childKeys && other.childKeys.length) {
+            spec.onClick(other.childKeys[0]);
+          }
+          return;
+        }
+        spec.onClick(key);
+      });
+    });
+
+    legMap.forEach((el, key) => {
+      el.addEventListener('pointerenter', () => highlightKey(key));
+      el.addEventListener('pointerleave', clearHighlight);
+      el.addEventListener('click', () => {
+        clearTimelineBrushOverlay();
+        spec.onClick(key);
+      });
+    });
+  }
+
+  /**
+   * Interactive Proportional Mosaic Ribbon + 2-Column 3-State Tiles
+   * (used for Media Types).
+   */
+  function renderFacetMosaicChart(container, spec, setSlotHint) {
+    const entries = spec.entries;
+    if (!entries || entries.length === 0) {
+      container.innerHTML = '<div class="chart-empty">No matching items</div>';
+      return;
+    }
+
+    const total = Math.max(1, spec.total || entries.reduce((s, e) => s + e.value, 0));
+    const maxVal = Math.max(1, ...entries.map((e) => e.value));
+    const hasAnySelected = entries.some((e) => e.state === 'selected');
+    const entryByKey = new Map(entries.map((e) => [e.key, e]));
+
+    const ribbonEntries = entries.filter(
+      (e) => e.state !== 'neutral' || e.value / total >= 0.012
+    );
+    const ribbonHtml = (ribbonEntries.length ? ribbonEntries : entries)
+      .map((e) => {
+        const cls = [
+          'mosaic-seg',
+          e.state === 'selected' ? 'is-selected' : '',
+          e.state === 'excluded' ? 'is-excluded' : '',
+          hasAnySelected && e.state === 'neutral' ? 'is-dimmed' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const pct = formatPct(e.value, total);
+        const cue = formatFacetActionCue(e.state, spec.isThreeState !== false);
+        return `<button type="button" class="${cls}" style="flex:${Math.max(e.value, total * 0.025)} 1 0%;background:${e.color}" data-key="${escapeHtml(e.key)}" title="${escapeHtml(e.label)}: ${e.value.toLocaleString()} (${pct}) · ${cue}"></button>`;
+      })
+      .join('');
+
+    const tilesHtml = entries
+      .map((e) => {
+        const cls = [
+          'mosaic-tile',
+          e.state === 'selected' ? 'is-selected' : '',
+          e.state === 'excluded' ? 'is-excluded' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const pct = formatPct(e.value, total);
+        const cue = formatFacetActionCue(e.state, spec.isThreeState !== false);
+        return `
+          <button type="button" class="${cls}" data-key="${escapeHtml(e.key)}" title="${escapeHtml(e.label)}: ${e.value.toLocaleString()} (${pct}) · ${cue}">
+            <span class="mosaic-tile-dot" style="background:${e.color}"></span>
+            <span class="mosaic-tile-label">${formatScriptHtml(e.label)}</span>
+            <span class="mosaic-tile-val">${e.value.toLocaleString()}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    container.innerHTML = `
+      <div class="mosaic-wrap">
+        <div class="mosaic-ribbon" role="group" aria-label="${escapeHtml(spec.title)} proportions">${ribbonHtml}</div>
+        <div class="mosaic-grid">${tilesHtml}</div>
+      </div>
+    `;
+
+    const segMap = new Map();
+    container.querySelectorAll('.mosaic-seg').forEach((el) => segMap.set(el.dataset.key, el));
+    const tileMap = new Map();
+    container.querySelectorAll('.mosaic-tile').forEach((el) => tileMap.set(el.dataset.key, el));
+
+    const highlightKey = (key) => {
+      const e = entryByKey.get(key);
+      if (!e) return;
+      const seg = segMap.get(key);
+      const tile = tileMap.get(key);
+      if (seg) seg.classList.add('is-hovered');
+      if (tile) tile.classList.add('is-hovered');
+      const pct = formatPct(e.value, total);
+      setSlotHint(`${e.label} · ${pct}`, true);
+      brushTimelineWithSubset(e.label, e.items);
+    };
+
+    const clearHighlight = () => {
+      segMap.forEach((el) => el.classList.remove('is-hovered'));
+      tileMap.forEach((el) => el.classList.remove('is-hovered'));
+      setSlotHint(null, false);
+      clearTimelineBrushOverlay();
+    };
+
+    const bindItem = (el, key) => {
+      el.addEventListener('pointerenter', () => highlightKey(key));
+      el.addEventListener('pointerleave', clearHighlight);
+      el.addEventListener('click', () => {
+        clearTimelineBrushOverlay();
+        spec.onClick(key);
+      });
+    };
+
+    segMap.forEach((el, k) => bindItem(el, k));
+    tileMap.forEach((el, k) => bindItem(el, k));
+  }
+
+  /**
+   * Scrollable Interactive Horizontal Bars (with optional career/series span
+   * and full Publication Timeline hover brushing + 3-state styling).
+   */
+  function renderFacetBarChart(container, spec, setSlotHint) {
+    const entries = spec.entries;
+    if (!entries || entries.length === 0) {
+      container.innerHTML = '<div class="chart-empty">No matching items</div>';
+      return;
+    }
+
+    const maxVal = Math.max(1, ...entries.map((e) => e.value));
+    const hasSpans = spec.widget === 'author' && entries.some((e) => e.span);
+    const entryByKey = new Map(entries.map((e) => [e.key, e]));
+
+    const rowsHtml = entries
+      .map((e) => {
+        const pct = Math.max(3, Math.round((e.value / maxVal) * 100));
+        const cls = [
+          'hbar-row',
+          hasSpans ? 'has-span' : '',
+          e.state === 'selected' ? 'is-selected' : '',
+          e.state === 'excluded' ? 'is-excluded' : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const spanCol = hasSpans
+          ? `<span class="hbar-span">${escapeHtml(e.span || '')}</span>`
+          : '';
+        const cue = formatFacetActionCue(e.state, Boolean(spec.isThreeState));
+        return `
+          <button type="button" class="${cls}" data-key="${escapeHtml(e.key)}" title="${escapeHtml(e.label)} (${e.value.toLocaleString()} items${e.span ? ', ' + e.span : ''}) · ${cue}">
+            <span class="hbar-label">${formatScriptHtml(e.label)}</span>
+            <span class="hbar-track"><span class="hbar-fill" style="width:${pct}%;background:${e.color}"></span></span>
+            ${spanCol}
+            <span class="hbar-val">${e.value.toLocaleString()}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    container.innerHTML = `<div class="bar-chart-wrap">${rowsHtml}</div>`;
+    bindScrollOverflowFade(container.querySelector('.bar-chart-wrap'));
+
+    container.querySelectorAll('.hbar-row').forEach((btn) => {
+      const key = btn.dataset.key;
+      const entry = entryByKey.get(key);
+      btn.addEventListener('pointerenter', () => {
+        if (!entry) return;
+        if (entry.span) setSlotHint(entry.span, true);
+        if (entry.items) brushTimelineWithSubset(entry.label, entry.items);
+      });
+      btn.addEventListener('pointerleave', () => {
+        setSlotHint(null, false);
+        clearTimelineBrushOverlay();
+      });
+      btn.addEventListener('click', () => {
+        clearTimelineBrushOverlay();
+        spec.onClick(key);
+      });
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Results Rendering (Coalesced Series + Run Strip + Clickable Authors + Highlights)
+  // -------------------------------------------------------------------------
+
+  function formatSeriesYearSpan(group) {
+    if (group.minYear === null) return '<span class="cell-empty">—</span>';
+    if (group.minYear === group.maxYear) return String(group.minYear);
+    return `${group.minYear} to ${group.maxYear}`;
+  }
+
+  function formatGroupCountUnit(group) {
+    const n = group.items.length;
+    if (group.types.has('periodical') || group.types.has('newspaper')) {
+      return `${n} issues`;
+    }
+    if (group.types.has('book')) {
+      return `${n} volumes`;
+    }
+    return `${n} items`;
+  }
+
+  function formatGroupPrimaryType(group) {
+    const types = [...group.types];
+    if (types.length === 1) return P.MEDIA_TYPE_LABELS[types[0]] || types[0];
+    if (types.includes('periodical')) return 'Periodicals';
+    return P.MEDIA_TYPE_LABELS[types[0]] || types[0];
+  }
+
+  function formatGroupPrimaryLang(group) {
+    const langs = [...group.langs].filter((l) => l !== 'und');
+    if (langs.length === 0) return 'Unspecified';
+    if (langs.length === 1) return P.LANGUAGE_LABELS[langs[0]] || langs[0];
+    return `${P.LANGUAGE_LABELS[langs[0]] || langs[0]} +${langs.length - 1}`;
+  }
+
+  function renderTableHeader(cols) {
+    const f = state.filter;
+    elThead.innerHTML =
+      '<tr>' +
+      cols
+        .map((col) => {
+          if (!col.sortable) {
+            return `<th class="${col.cls}">${escapeHtml(col.label)}</th>`;
+          }
+          const isSorted = f.sortBy === col.key;
+          const arrow = isSorted ? (f.sortOrder === 'asc' ? '↑' : '↓') : '↕';
+          const ariaSort = isSorted
+            ? f.sortOrder === 'asc'
+              ? 'ascending'
+              : 'descending'
+            : 'none';
+          return `<th class="${col.cls} sortable${isSorted ? ' is-sorted' : ''}" data-sort="${col.key}" aria-sort="${ariaSort}" tabindex="0" title="Click or press Enter to sort by ${escapeHtml(col.label)}">${escapeHtml(col.label)} <span class="sort-ind" aria-hidden="true">${arrow}</span></th>`;
+        })
+        .join('') +
+      '</tr>';
+  }
+
+  function renderTitleExtArrow(itOrUrl) {
+    const link =
+      itOrUrl && typeof itOrUrl === 'object'
+        ? Sources.getArchiveLink(itOrUrl)
+        : { url: String(itOrUrl || ''), label: 'original archive' };
+    return `<a class="title-ext-link" href="${escapeHtml(link.url)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" title="Open original on ${escapeHtml(link.label)}" aria-label="Open original on ${escapeHtml(link.label)}">↗</a>`;
+  }
+
+  function renderStandaloneRowHtml(it, cols, colFlags, hlTerms) {
+    const yrHtml =
+      it.year !== null
+        ? `${it.year}${it.yearInferred ? '<span class="inferred-tag" title="Year inferred from title">*</span>' : ''}`
+        : '<span class="cell-empty">—</span>';
+    const authorsHtml = renderClickableAuthorsHtml(it.authors, hlTerms);
+    const typeLabel = P.MEDIA_TYPE_LABELS[it.type] || it.type;
+    const langLabel = P.LANGUAGE_LABELS[it.lang] || it.lang;
+
+    const cells = cols
+      .map((col) => {
+        switch (col.key) {
+          case 'year':
+            return `<td class="col-year">${yrHtml}</td>`;
+          case 'title':
+            return `<td class="col-title"><div class="row-title"><span class="row-title-text" data-peek-id="${escapeHtml(it.id)}">${formatHighlightedScriptHtml(it.displayTitle, hlTerms)}</span>${renderTitleExtArrow(it)}</div>${
+              !colFlags.hasAuthor && authorsHtml
+                ? `<div class="row-authors">${authorsHtml}</div>`
+                : ''
+            }</td>`;
+          case 'author':
+            return authorsHtml
+              ? `<td class="col-author">${authorsHtml}</td>`
+              : `<td class="col-author is-empty">—</td>`;
+          case 'type':
+            return `<td class="col-type"><span class="badge-type">${escapeHtml(typeLabel)}</span></td>`;
+          case 'lang':
+            return `<td class="col-lang"><span class="badge-lang">${escapeHtml(langLabel)}</span></td>`;
+          case 'pages':
+            return `<td class="col-pages">${
+              it.pageCount !== null
+                ? `${it.pageCount.toLocaleString()} pp`
+                : '<span class="cell-empty">—</span>'
+            }</td>`;
+          case 'added':
+            return `<td class="col-added">${
+              it.added ? escapeHtml(it.added) : '<span class="cell-empty">—</span>'
+            }</td>`;
+          case 'count':
+            return `<td class="col-count">1 item</td>`;
+          case 'script':
+            return `<td class="col-script"><span class="badge-lang">${escapeHtml(detectTitleScript(it.title))}</span></td>`;
+          default:
+            return '';
+        }
+      })
+      .join('');
+
+    return `<tr data-item-id="${escapeHtml(it.id)}" tabindex="0">${cells}</tr>`;
+  }
+
+  /**
+   * Renders a compact interactive Year-by-Year Archive Coverage Strip inside an
+   * expanded multi-year periodical or series so researchers can spot digitized
+   * runs vs. archival gaps and click any year cell to focus those issues.
+   */
+  function renderSeriesRunStripHtml(group, colsLen) {
+    const byYear = new Map();
+    for (let i = 0; i < group.items.length; i++) {
+      const y = group.items[i].year;
+      if (y === null) continue;
+      byYear.set(y, (byYear.get(y) || 0) + 1);
+    }
+    const years = [...byYear.keys()].sort((a, b) => a - b);
+    if (group.items.length < 4 || years.length < 2) return '';
+
+    const minY = years[0];
+    const maxY = years[years.length - 1];
+    const span = maxY - minY + 1;
+    const maxCnt = Math.max(1, ...byYear.values());
+    const activeYr = state.seriesYearFilter.get(group.key) ?? null;
+
+    const cells = [];
+    if (span <= 34) {
+      for (let y = minY; y <= maxY; y++) {
+        const cnt = byYear.get(y) || 0;
+        if (cnt > 0) {
+          const lvl = cnt >= Math.max(4, maxCnt * 0.65) ? 'lvl-3' : cnt >= 2 ? 'lvl-2' : '';
+          const act = activeYr === y ? ' is-active' : '';
+          cells.push(
+            `<button type="button" class="run-cell ${lvl}${act}" data-series-year-key="${escapeHtml(group.key)}" data-series-year="${y}" title="${y}: ${cnt} ${cnt === 1 ? 'record' : 'records'} (click to filter)">${y}</button>`
+          );
+        } else {
+          cells.push(
+            `<span class="run-cell-gap" title="${y}: not digitized in archive">${y}</span>`
+          );
+        }
+      }
+    } else {
+      for (let i = 0; i < years.length; i++) {
+        const y = years[i];
+        if (i > 0 && y - years[i - 1] > 1) {
+          const gapLen = y - years[i - 1] - 1;
+          cells.push(
+            `<span class="run-cell-ellipsis" title="${gapLen} gap ${gapLen === 1 ? 'year' : 'years'} (${years[i - 1] + 1} to ${y - 1})">···</span>`
+          );
+        }
+        const cnt = byYear.get(y) || 0;
+        const lvl = cnt >= Math.max(4, maxCnt * 0.65) ? 'lvl-3' : cnt >= 2 ? 'lvl-2' : '';
+        const act = activeYr === y ? ' is-active' : '';
+        cells.push(
+          `<button type="button" class="run-cell ${lvl}${act}" data-series-year-key="${escapeHtml(group.key)}" data-series-year="${y}" title="${y}: ${cnt} ${cnt === 1 ? 'record' : 'records'} (click to filter)">${y}</button>`
+        );
+      }
+    }
+
+    const metaText =
+      span <= 34
+        ? `Archive run <strong>${minY} to ${maxY}</strong> · ${years.length} of ${span} years digitized`
+        : `Archive run <strong>${minY} to ${maxY}</strong> · ${years.length} years digitized`;
+
+    const clearBtn =
+      activeYr !== null
+        ? `<button type="button" class="run-clear-btn" data-series-year-key="${escapeHtml(group.key)}" data-series-year="all">Showing ${activeYr} · All years</button>`
+        : '';
+
+    return `
+      <tr class="series-run-row">
+        <td colspan="${colsLen}">
+          <div class="run-strip-head">
+            <span class="run-strip-meta">${metaText}</span>
+            ${clearBtn}
+          </div>
+          <div class="run-strip-cells">${cells.join('')}</div>
+        </td>
+      </tr>
+    `;
+  }
+
+  function renderSeriesRowsHtml(group, cols, colFlags, hlTerms) {
+    const isExpanded = state.expandedSeries.has(group.key);
+    const authorsArr = [...group.authors].slice(0, 3);
+    const authorsHtml = renderClickableAuthorsHtml(authorsArr, hlTerms);
+    const countText = formatGroupCountUnit(group);
+    const typeLabel = formatGroupPrimaryType(group);
+    const langLabel = formatGroupPrimaryLang(group);
+    const leadItem = group.items.find((x) => x.thumbMedium) || group.items[0];
+
+    const parentCells = cols
+      .map((col) => {
+        switch (col.key) {
+          case 'year':
+            return `<td class="col-year">${formatSeriesYearSpan(group)}</td>`;
+          case 'title':
+            return `<td class="col-title">
+              <div class="series-title-line">
+                <button type="button" class="series-toggle-btn" data-series-toggle="${escapeHtml(group.key)}" aria-expanded="${isExpanded}">
+                  <span class="series-chevron" aria-hidden="true">▸</span>
+                  <span class="series-title-text">
+                    <span class="row-title"><span class="row-title-text" data-peek-id="${escapeHtml(leadItem.id)}">${formatHighlightedScriptHtml(group.title, hlTerms)}</span></span>
+                    ${!colFlags.hasCount ? `<span class="series-count-pill">${escapeHtml(countText)}</span>` : ''}
+                  </span>
+                </button>
+              </div>
+              ${!colFlags.hasAuthor && authorsHtml ? `<div class="row-authors">${authorsHtml}</div>` : ''}
+            </td>`;
+          case 'author':
+            return authorsHtml
+              ? `<td class="col-author">${authorsHtml}</td>`
+              : `<td class="col-author is-empty">—</td>`;
+          case 'type':
+            return `<td class="col-type"><span class="badge-type">${escapeHtml(typeLabel)}</span></td>`;
+          case 'lang':
+            return `<td class="col-lang"><span class="badge-lang">${escapeHtml(langLabel)}</span></td>`;
+          case 'pages': {
+            const pb = groupPageBounds(group);
+            const pText =
+              pb.minP === null
+                ? '<span class="cell-empty">—</span>'
+                : pb.minP === pb.maxP
+                  ? `${pb.minP.toLocaleString()} pp`
+                  : `${pb.minP.toLocaleString()} to ${pb.maxP.toLocaleString()} pp`;
+            return `<td class="col-pages">${pText}</td>`;
+          }
+          case 'added': {
+            const ga = groupAddedMax(group);
+            return `<td class="col-added">${ga ? escapeHtml(ga) : '<span class="cell-empty">—</span>'}</td>`;
+          }
+          case 'count':
+            return `<td class="col-count"><span class="series-count-pill">${escapeHtml(countText)}</span></td>`;
+          case 'script':
+            return `<td class="col-script"><span class="badge-lang">${escapeHtml(detectTitleScript(group.title))}</span></td>`;
+          default:
+            return '';
+        }
+      })
+      .join('');
+
+    let html = `<tr class="series-row${isExpanded ? ' is-expanded' : ''}" data-series-key="${escapeHtml(group.key)}">${parentCells}</tr>`;
+
+    if (isExpanded) {
+      html += renderSeriesRunStripHtml(group, cols.length);
+      const activeYr = state.seriesYearFilter.get(group.key) ?? null;
+      const filteredItems =
+        activeYr !== null ? group.items.filter((x) => x.year === activeYr) : group.items;
+      const showAll = state.expandedSeriesFull.has(group.key) || activeYr !== null;
+      const children = showAll ? filteredItems : filteredItems.slice(0, SERIES_CHILD_PREVIEW);
+
+      for (let i = 0; i < children.length; i++) {
+        const it = children[i];
+        const yrHtml = it.year !== null ? `${it.year}${it.yearInferred ? '*' : ''}` : '—';
+        const subTitleRaw =
+          it.seriesInfo.issueLabel && it.seriesInfo.issueLabel !== group.title
+            ? it.seriesInfo.issueLabel
+            : it.displayTitle;
+        const subTitle = P.stripLeadingYearPrefix(subTitleRaw, it.year);
+        const childAuthorsHtml = renderClickableAuthorsHtml(it.authors, hlTerms);
+        const typeLbl = P.MEDIA_TYPE_LABELS[it.type] || it.type;
+        const langLbl = P.LANGUAGE_LABELS[it.lang] || it.lang;
+
+        const childCells = cols
+          .map((col) => {
+            switch (col.key) {
+              case 'year':
+                return `<td class="col-year">${yrHtml}</td>`;
+              case 'title':
+                return `<td class="col-title">
+                  <div class="series-child-title"><span class="row-title-text" data-peek-id="${escapeHtml(it.id)}">${formatHighlightedScriptHtml(subTitle, hlTerms)}</span>${renderTitleExtArrow(it)}</div>
+                  ${!colFlags.hasAuthor && childAuthorsHtml ? `<div class="row-authors">${childAuthorsHtml}</div>` : ''}
+                </td>`;
+              case 'author':
+                return childAuthorsHtml
+                  ? `<td class="col-author">${childAuthorsHtml}</td>`
+                  : `<td class="col-author is-empty">—</td>`;
+              case 'type':
+                return `<td class="col-type"><span class="badge-type">${escapeHtml(typeLbl)}</span></td>`;
+              case 'lang':
+                return `<td class="col-lang"><span class="badge-lang">${escapeHtml(langLbl)}</span></td>`;
+              case 'pages':
+                return `<td class="col-pages">${
+                  it.pageCount !== null
+                    ? `${it.pageCount.toLocaleString()} pp`
+                    : '<span class="cell-empty">—</span>'
+                }</td>`;
+              case 'added':
+                return `<td class="col-added">${
+                  it.added ? escapeHtml(it.added) : '<span class="cell-empty">—</span>'
+                }</td>`;
+              case 'count':
+                return `<td class="col-count"><span class="cell-empty">—</span></td>`;
+              case 'script':
+                return `<td class="col-script"><span class="badge-lang">${escapeHtml(detectTitleScript(it.title))}</span></td>`;
+              default:
+                return '';
+            }
+          })
+          .join('');
+
+        html += `<tr class="series-child-row" data-item-id="${escapeHtml(it.id)}" tabindex="0">${childCells}</tr>`;
+      }
+      if (!showAll && filteredItems.length > SERIES_CHILD_PREVIEW) {
+        const rem = filteredItems.length - SERIES_CHILD_PREVIEW;
+        html += `
+          <tr class="series-more-row">
+            <td colspan="${cols.length}">
+              <button type="button" class="btn-expand-more" data-series-more="${escapeHtml(group.key)}">
+                Show all ${filteredItems.length} items in “${formatScriptHtml(group.title)}” (+${rem} more)
+              </button>
+            </td>
+          </tr>
+        `;
+      }
+    }
+
+    return html;
+  }
+
+  function getDisplayList() {
+    return state.grouped ? state.groupedRows : state.matchedItems;
+  }
+
+  function getCurrentColFlags(cols) {
+    return {
+      hasAuthor: cols.some((c) => c.key === 'author'),
+      hasType: cols.some((c) => c.key === 'type'),
+      hasLang: cols.some((c) => c.key === 'lang'),
+      hasCount: cols.some((c) => c.key === 'count'),
+    };
+  }
+
+  function renderSliceRangeHtml(slice, cols, colFlags, hlTerms) {
+    if (state.view === 'table') {
+      if (state.grouped) {
+        return slice
+          .map((g) =>
+            g.items.length > 1
+              ? renderSeriesRowsHtml(g, cols, colFlags, hlTerms)
+              : renderStandaloneRowHtml(g.items[0], cols, colFlags, hlTerms)
+          )
+          .join('');
+      }
+      return slice.map((it) => renderStandaloneRowHtml(it, cols, colFlags, hlTerms)).join('');
+    }
+
+    if (state.grouped) {
+      return slice
+        .map((g) => {
+          const lead = g.items.find((x) => x.thumbMedium) || g.items[0];
+          const isSeries = g.items.length > 1;
+          const yrLabel =
+            g.minYear !== null
+              ? g.minYear === g.maxYear
+                ? String(g.minYear)
+                : `${g.minYear} to ${g.maxYear}`
+              : 'Undated';
+          const coverInner = lead.thumbMedium
+            ? `<img src="${escapeHtml(lead.thumbMedium)}" alt="" loading="lazy" decoding="async" />`
+            : `<div class="cover-fallback">${formatScriptHtml(isSeries ? g.title : lead.displayTitle)}</div>`;
+          const authorsStr = isSeries
+            ? [...g.authors].slice(0, 2).join(' · ')
+            : lead.authors.join(' · ');
+          const footMeta = [
+            colFlags.hasType ? formatGroupPrimaryType(g) : '',
+            colFlags.hasLang ? formatGroupPrimaryLang(g) : '',
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          return `
+            <article class="book-card${isSeries ? ' is-series-card' : ''}" data-item-id="${escapeHtml(lead.id)}" tabindex="0">
+              <div class="cover-box">
+                ${coverInner}
+                <span class="cover-year-pill">${escapeHtml(yrLabel)}</span>
+                ${isSeries ? `<span class="cover-count-pill">${escapeHtml(formatGroupCountUnit(g))}</span>` : ''}
+              </div>
+              <div class="card-body">
+                <div class="card-title">${formatHighlightedScriptHtml(isSeries ? g.title : lead.displayTitle, hlTerms)}</div>
+                <div class="card-authors">${authorsStr ? formatHighlightedScriptHtml(authorsStr, hlTerms) : '—'}</div>
+                <div class="card-foot">
+                  <span>${escapeHtml(footMeta)}</span>
+                  <a href="${escapeHtml(lead.itemUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Open ↗</a>
+                </div>
+              </div>
+            </article>
+          `;
+        })
+        .join('');
+    }
+
+    return slice
+      .map((it) => {
+        const yrLabel = it.year !== null ? `${it.year}${it.yearInferred ? '*' : ''}` : 'Undated';
+        const coverInner = it.thumbMedium
+          ? `<img src="${escapeHtml(it.thumbMedium)}" alt="" loading="lazy" decoding="async" />`
+          : `<div class="cover-fallback">${formatScriptHtml(it.displayTitle)}</div>`;
+        const footMeta = [
+          colFlags.hasType ? P.MEDIA_TYPE_LABELS[it.type] || it.type : '',
+          colFlags.hasLang ? P.LANGUAGE_LABELS[it.lang] || it.lang : '',
+          it.pageCount !== null ? `${it.pageCount.toLocaleString()} pp` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return `
+          <article class="book-card" data-item-id="${escapeHtml(it.id)}" tabindex="0">
+            <div class="cover-box">
+              ${coverInner}
+              <span class="cover-year-pill">${escapeHtml(yrLabel)}</span>
+            </div>
+            <div class="card-body">
+              <div class="card-title">${formatHighlightedScriptHtml(it.displayTitle, hlTerms)}</div>
+              <div class="card-authors">${it.authors.length ? formatHighlightedScriptHtml(it.authors.join(' · '), hlTerms) : '—'}</div>
+              <div class="card-foot">
+                <span>${escapeHtml(footMeta)}</span>
+                <a href="${escapeHtml(it.itemUrl)}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">Open ↗</a>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function updateLoadMoreControls() {
+    const displayList = getDisplayList();
+    const total = displayList.length;
+    const rem = Math.max(0, total - state.renderedCount);
+
+    if (rem > 0) {
+      if (elLoadMoreRow) elLoadMoreRow.classList.remove('is-done');
+      if (state.showAllStreaming) {
+        const prog = `Loading ${state.renderedCount.toLocaleString()} of ${total.toLocaleString()}…`;
+        elBtnLoadMore.textContent = prog;
+        elBtnLoadMore.disabled = true;
+        if (elBtnShowAllTop) {
+          elBtnShowAllTop.classList.remove('is-hidden');
+          elBtnShowAllTop.textContent = prog;
+          elBtnShowAllTop.disabled = true;
+        }
+      } else {
+        elBtnLoadMore.disabled = false;
+        elBtnLoadMore.textContent = `Show next ${Math.min(PAGE_SIZE, rem)} of ${rem.toLocaleString()} remaining`;
+        if (elBtnShowAllTop) {
+          elBtnShowAllTop.classList.remove('is-hidden');
+          elBtnShowAllTop.disabled = false;
+          elBtnShowAllTop.textContent = `Show all ${total.toLocaleString()}`;
+        }
+      }
+    } else {
+      if (elLoadMoreRow) elLoadMoreRow.classList.add('is-done');
+      if (elBtnShowAllTop) {
+        elBtnShowAllTop.classList.add('is-hidden');
+        elBtnShowAllTop.disabled = false;
+      }
+    }
+  }
+
+  /**
+   * Incrementally appends the next slice of rows or cover cards into the DOM
+   * without rebuilding earlier nodes (keeps infinite scrolling silky smooth).
+   */
+  function appendNextBatch(batchSize = PAGE_SIZE) {
+    const displayList = getDisplayList();
+    const start = state.renderedCount;
+    if (start >= displayList.length) {
+      updateLoadMoreControls();
+      return 0;
+    }
+    const end = Math.min(displayList.length, start + batchSize);
+    const cols = state.activeColumns;
+    const colFlags = getCurrentColFlags(cols);
+    const hlTerms = getActiveHighlightTerms();
+    const html = renderSliceRangeHtml(displayList.slice(start, end), cols, colFlags, hlTerms);
+
+    if (state.view === 'table') {
+      elTbody.insertAdjacentHTML('beforeend', html);
+    } else {
+      elGridWrap.insertAdjacentHTML('beforeend', html);
+    }
+    state.renderedCount = end;
+    state.visibleLimit = Math.max(state.visibleLimit, end);
+    updateLoadMoreControls();
+    return end - start;
+  }
+
+  /**
+   * Renders every remaining matching row into the page in non-blocking
+   * animation-frame chunks so browser Find (Ctrl/Cmd+F) can search all rows
+   * without ever freezing the tab.
+   */
+  function showAllResults() {
+    const displayList = getDisplayList();
+    const total = displayList.length;
+    if (state.renderedCount >= total || state.showAllStreaming) return;
+
+    state.visibleLimit = Infinity;
+    const epoch = state.renderEpoch;
+    const CHUNK_SIZE = 500;
+    if (total - state.renderedCount <= CHUNK_SIZE) {
+      appendNextBatch(total - state.renderedCount);
+      showToast(`All ${total.toLocaleString()} rows loaded — ready for browser find`);
+      return;
+    }
+
+    state.showAllStreaming = true;
+    updateLoadMoreControls();
+
+    const step = () => {
+      if (state.renderEpoch !== epoch) {
+        state.showAllStreaming = false;
+        return;
+      }
+      appendNextBatch(CHUNK_SIZE);
+      if (state.renderedCount < getDisplayList().length) {
+        setTimeout(step, 0);
+      } else {
+        state.showAllStreaming = false;
+        updateLoadMoreControls();
+        showToast(`All ${total.toLocaleString()} rows loaded — ready for browser find`);
+      }
+    };
+    setTimeout(step, 0);
+  }
+
+  function bindInfiniteScroll() {
+    if (!elLoadMoreRow || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (let i = 0; i < entries.length; i++) {
+          if (entries[i].isIntersecting && !state.showAllStreaming) {
+            const displayList = getDisplayList();
+            if (state.renderedCount > 0 && state.renderedCount < displayList.length) {
+              appendNextBatch(PAGE_SIZE);
+            }
+          }
+        }
+      },
+      { root: null, rootMargin: '450px 0px', threshold: 0 }
+    );
+    observer.observe(elLoadMoreRow);
+  }
+
+  function rebuildModalNavList() {
+    const displayList = getDisplayList();
+    const navIds = [];
+    if (state.grouped) {
+      for (let i = 0; i < displayList.length && navIds.length < 400; i++) {
+        const g = displayList[i];
+        if (g.items.length === 1) {
+          navIds.push(g.items[0].id);
+        } else if (state.expandedSeries.has(g.key)) {
+          const activeYr = state.seriesYearFilter.get(g.key) ?? null;
+          for (let j = 0; j < g.items.length && navIds.length < 400; j++) {
+            if (activeYr === null || g.items[j].year === activeYr) {
+              navIds.push(g.items[j].id);
+            }
+          }
+        } else {
+          const lead = g.items.find((x) => x.thumbMedium) || g.items[0];
+          navIds.push(lead.id);
+        }
+      }
+    } else {
+      for (let i = 0; i < displayList.length && navIds.length < 400; i++) {
+        navIds.push(displayList[i].id);
+      }
+    }
+    state.modalNavList = navIds;
+  }
+
+  /**
+   * Patches a single expanded or collapsed series group directly in place so
+   * sibling rows stay intact, scroll position never jumps, and keyboard focus
+   * remains anchored on the toggled control.
+   */
+  function patchSeriesGroupInPlace(seriesKey, focusOptions) {
+    if (state.view !== 'table' || !state.grouped) {
+      renderResults();
+      return;
+    }
+    const group = state.groupedRows.find((g) => g.key === seriesKey);
+    const parentRows = elTbody.querySelectorAll('tr.series-row[data-series-key]');
+    let parentTr = null;
+    for (let i = 0; i < parentRows.length; i++) {
+      if (parentRows[i].dataset.seriesKey === seriesKey) {
+        parentTr = parentRows[i];
+        break;
+      }
+    }
+    if (!group || !parentTr) {
+      renderResults();
+      return;
+    }
+
+    let next = parentTr.nextElementSibling;
+    while (
+      next &&
+      (next.classList.contains('series-run-row') ||
+        next.classList.contains('series-child-row') ||
+        next.classList.contains('series-more-row'))
+    ) {
+      const toRemove = next;
+      next = next.nextElementSibling;
+      toRemove.remove();
+    }
+
+    const cols = state.activeColumns;
+    const colFlags = getCurrentColFlags(cols);
+    const hlTerms = getActiveHighlightTerms();
+    const tmp = document.createElement('tbody');
+    tmp.innerHTML = renderSeriesRowsHtml(group, cols, colFlags, hlTerms);
+    const newParent = tmp.firstElementChild;
+    const frag = document.createDocumentFragment();
+    while (tmp.firstChild) {
+      frag.appendChild(tmp.firstChild);
+    }
+    parentTr.replaceWith(frag);
+    rebuildModalNavList();
+
+    if (newParent && focusOptions) {
+      let focusTarget = null;
+      if (focusOptions.type === 'run-year' && focusOptions.year !== undefined) {
+        const runRow =
+          newParent.nextElementSibling &&
+          newParent.nextElementSibling.classList.contains('series-run-row')
+            ? newParent.nextElementSibling
+            : null;
+        if (runRow) {
+          focusTarget = runRow.querySelector(
+            `.run-cell[data-series-year="${focusOptions.year}"]`
+          );
+        }
+      } else if (focusOptions.type === 'run-clear') {
+        const runRow =
+          newParent.nextElementSibling &&
+          newParent.nextElementSibling.classList.contains('series-run-row')
+            ? newParent.nextElementSibling
+            : null;
+        if (runRow) {
+          focusTarget = runRow.querySelector('.run-cell');
+        }
+      }
+      if (!focusTarget) {
+        focusTarget = newParent.querySelector('.series-toggle-btn');
+      }
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        focusTarget.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  function renderResults() {
+    state.renderEpoch++;
+    state.showAllStreaming = false;
+
+    const totalItems = state.matchedItems.length;
+    const totalGroups = state.groupedRows.length;
+    elResultsCount.textContent = totalItems.toLocaleString();
+
+    const f = state.filter;
+    let typeDesc =
+      f.types.length === 1
+        ? (P.MEDIA_TYPE_LABELS[f.types[0]] || 'items').toLowerCase()
+        : 'items';
+    if (totalItems === 1 && typeDesc.endsWith('s')) {
+      typeDesc = typeDesc.slice(0, -1);
+    }
+    const groupNote =
+      state.grouped && totalGroups < totalItems
+        ? ` · <span class="results-num">${totalGroups.toLocaleString()}</span> ${totalGroups === 1 ? 'group' : 'groups'}`
+        : '';
+    elResultsDesc.innerHTML = `${escapeHtml(typeDesc)}${groupNote}`;
+
+    if (f.types.length > 0 && state.untypedMatchesCount > 0) {
+      elBtnUntyped.classList.remove('is-hidden');
+      elBtnUntyped.textContent = f.includeUntyped
+        ? `✓ Including ${state.untypedMatchesCount} uncategorized (hide)`
+        : `+${state.untypedMatchesCount} uncategorized in range`;
+    } else {
+      elBtnUntyped.classList.add('is-hidden');
+    }
+
+    const cols = state.activeColumns;
+    const colFlags = getCurrentColFlags(cols);
+    const displayList = getDisplayList();
+    const slice = displayList.slice(0, state.visibleLimit);
+    const hlTerms = getActiveHighlightTerms();
+
+    rebuildModalNavList();
+
+    if (state.view === 'table') {
+      elTableWrap.classList.remove('is-hidden');
+      elGridWrap.classList.add('is-hidden');
+      renderTableHeader(cols);
+
+      if (slice.length === 0) {
+        elTbody.innerHTML =
+          `<tr><td colspan="${cols.length}" class="empty-state">No matching archive records. Try broadening the years or spelling.</td></tr>`;
+      } else {
+        elTbody.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms);
+      }
+    } else {
+      elTableWrap.classList.add('is-hidden');
+      elGridWrap.classList.remove('is-hidden');
+
+      if (slice.length === 0) {
+        elGridWrap.innerHTML =
+          '<div class="empty-state" style="grid-column:1/-1">No matching archive records.</div>';
+      } else {
+        elGridWrap.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms);
+      }
+    }
+
+    state.renderedCount = slice.length;
+    updateLoadMoreControls();
+  }
+
+  // -------------------------------------------------------------------------
+  // Rich Item Metadata Drawer / Modal (Local + Live Enriched Metadata)
+  // -------------------------------------------------------------------------
+
+  function extractRawDcValues(raw, key) {
+    const arr = raw && Array.isArray(raw[key]) ? raw[key] : [];
+    const out = [];
+    for (let i = 0; i < arr.length; i++) {
+      const entry = arr[i];
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry['@id']) {
+        out.push({ uri: entry['@id'], label: entry['o:label'] || entry['@id'] });
+      } else if (entry['@value']) {
+        out.push({ text: String(entry['@value']).trim() });
+      }
+    }
+    return out;
+  }
+
+  function extractRichMetadata(detail) {
+    const raw = detail && detail.raw ? detail.raw : {};
+    const textVals = (k) =>
+      extractRawDcValues(raw, k)
+        .map((x) => x.text || x.label)
+        .filter(Boolean);
+    const uriVals = (k) => extractRawDcValues(raw, k).filter((x) => x.uri);
+
+    const allTitles = textVals('dcterms:title');
+    const altTitles = [
+      ...allTitles.filter((t) => t !== detail.title),
+      ...textVals('dcterms:alternative'),
+    ];
+    const uniqueAlts = [...new Set(altTitles)];
+
+    const producers = [
+      ...(detail.publisher ? [detail.publisher] : []),
+      ...textVals('bibo:producer'),
+      ...textVals('dcterms:publisher'),
+    ];
+    const uniqueProducers = [...new Set(producers)];
+
+    const subjects = [
+      ...(Array.isArray(detail.subjects) ? detail.subjects : []),
+      ...textVals('dcterms:subject'),
+    ];
+    const uniqueSubjects = [...new Set(subjects.map((s) => String(s).trim()).filter(Boolean))];
+
+    const pages = textVals('dcterms:extent');
+    const description = [
+      ...(detail.description ? [detail.description] : []),
+      ...textVals('dcterms:description'),
+    ];
+    const uniqueDesc = [...new Set(description)];
+    const sourceLib = textVals('dcterms:coverage');
+    const digitCenter = textVals('dcterms:spatial');
+    const digitizedOn = textVals('dcterms:available');
+    const rights = [...(detail.rights ? [detail.rights] : []), ...textVals('dcterms:rights')];
+    const uniqueRights = [...new Set(rights)];
+    const identifier = textVals('dcterms:identifier');
+    const refs = uriVals('dcterms:isReferencedBy');
+    const mediaCount = Array.isArray(raw['o:media']) ? raw['o:media'].length : 0;
+    const modified = raw['o:modified'] && raw['o:modified']['@value']
+      ? String(raw['o:modified']['@value']).slice(0, 10)
+      : '';
+
+    // Capture any other non-empty Dublin Core / BIBO fields dynamically so
+    // nothing realistically available is omitted.
+    const handledKeys = new Set([
+      'dcterms:title', 'dcterms:alternative', 'dcterms:creator', 'dcterms:issued',
+      'dcterms:date', 'dcterms:language', 'dcterms:type', 'dcterms:subject',
+      'dcterms:extent', 'dcterms:description', 'dcterms:coverage', 'dcterms:spatial',
+      'dcterms:available', 'dcterms:rights', 'dcterms:identifier', 'dcterms:isReferencedBy',
+      'dcterms:publisher', 'bibo:producer',
+    ]);
+    const extraFields = [];
+    for (const [k, v] of Object.entries(raw)) {
+      if (handledKeys.has(k) || !k.includes(':') || k.startsWith('o:')) continue;
+      if (!Array.isArray(v) || v.length === 0) continue;
+      const label = (v[0] && v[0].property_label) || k.split(':')[1];
+      const vals = v.map((x) => x['@value'] || x['o:label'] || x['@id']).filter(Boolean);
+      if (vals.length) extraFields.push({ label, value: [...new Set(vals)].join(' · ') });
+    }
+
+    return {
+      altTitles: uniqueAlts,
+      producers: uniqueProducers,
+      subjects: uniqueSubjects,
+      pages,
+      description: uniqueDesc,
+      sourceLib,
+      digitCenter,
+      digitizedOn,
+      rights: uniqueRights,
+      identifier,
+      refs,
+      mediaCount,
+      modified,
+      extraFields,
+    };
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+    return `${n} B`;
+  }
+
+  async function fetchExtendedItemDetail(item) {
+    const cacheKey = item.slug ? `v3:${item.slug}` : `id:${item.id}`;
+    if (state.itemDetailCache.has(cacheKey)) {
+      const cachedMem = state.itemDetailCache.get(cacheKey);
+      if (cachedMem) return cachedMem;
+    }
+    const cachedIdb = await idbGet(IDB_STORE_ITEMS, cacheKey);
+    if (cachedIdb) {
+      state.itemDetailCache.set(cacheKey, cachedIdb);
+      return cachedIdb;
+    }
+
+    let primaryFailed = false;
+    // 1. Prefer gpura.org rich JSON detail directly over CORS when slug is available.
+    //    Retry once after a brief backoff for transient network/5xx blips; give a
+    //    clearer diagnosis when Cloudflare serves a cross-origin challenge without ACAO.
+    if (item.slug) {
+      const apiBase = normalizeGpuraOrigin(CATALOG.betaApiBase || API_BASE_DEFAULT);
+      const recordUrl = `${apiBase}/items/${encodeURIComponent(item.slug)}/`;
+      let lastErrMsg = '';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 650));
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+        try {
+          const resp = await fetch(recordUrl, { signal: ctrl ? ctrl.signal : undefined });
+          if (resp.ok) {
+            const data = await resp.json();
+            if (data && (data.slug || data.id)) {
+              clearRetrievalError({ itemId: item.id, source: 'Record API' });
+              const wrapped = { _source: 'beta', data };
+              state.itemDetailCache.set(cacheKey, wrapped);
+              idbPut(IDB_STORE_ITEMS, cacheKey, wrapped);
+              return wrapped;
+            }
+            lastErrMsg = 'Unexpected empty or malformed JSON response';
+            break;
+          }
+          lastErrMsg = await formatFetchHttpError(resp);
+          if (resp.status < 500 && resp.status !== 429) break;
+        } catch (err) {
+          const baseMsg = formatFetchNetworkError(err);
+          lastErrMsg =
+            err && err.name === 'AbortError'
+              ? 'Request timed out (12s)'
+              : /Network\/CORS error/i.test(baseMsg)
+                ? `${baseMsg}: gpura.org may have returned a temporary Cloudflare security challenge (without CORS headers) or dropped the connection; click Retry or open gpura.org in a tab`
+                : baseMsg;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+      primaryFailed = true;
+      recordRetrievalError({
+        itemId: item.id,
+        source: 'Record API',
+        url: recordUrl,
+        message: lastErrMsg || 'Failed to load item metadata',
+      });
+    }
+
+    // 2. Fallback to same-origin local proxy for legacy Omeka records when available.
+    //    (Do not call https://gpura.space directly from static hosts: it sends no
+    //    Access-Control-Allow-Origin header and always fails CORS.)
+    if (item.source === 'gpura' && item.numericId > 0 && item.numericId < 1000000 && state.hasLiveProxy) {
+      const url = `/api/catalog/item/${item.numericId}`;
+      let lastFallbackErr = null;
+      try {
+        const resp = await fetch(url);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && data.id) {
+            clearRetrievalError({ itemId: item.id, source: 'Legacy Record API' });
+            const wrapped = { _source: 'space', data };
+            state.itemDetailCache.set(cacheKey, wrapped);
+            idbPut(IDB_STORE_ITEMS, cacheKey, wrapped);
+            return wrapped;
+          }
+          lastFallbackErr = { url, message: 'Unexpected empty or malformed JSON response' };
+        } else {
+          lastFallbackErr = { url, message: await formatFetchHttpError(resp) };
+        }
+      } catch (err) {
+        lastFallbackErr = { url, message: formatFetchNetworkError(err) };
+      }
+      if (lastFallbackErr && (!item.slug || primaryFailed)) {
+        recordRetrievalError({
+          itemId: item.id,
+          source: 'Legacy Record API',
+          url: lastFallbackErr.url,
+          message: lastFallbackErr.message,
+        });
+      }
+    }
+
+    return null;
+  }
+
+  function extractIiifImageBase(bodyId) {
+    if (!bodyId || typeof bodyId !== 'string') return '';
+    // IIIF Image API v3 URL: https://iiif.gpura.org/iiif/3/<id>/<region>/<size>/<rot>/<qual>.<fmt>
+    const m = bodyId.match(/^(https?:\/\/[^/]+\/iiif\/[^/]+\/[^/]+)\//);
+    return m ? m[1] : '';
+  }
+
+  const iiifPatternCache = new Map();
+  const IIIF_PAGE_SCHEMES = [
+    { tag: '', start: 1, pad: 4, ext: '.jpg' },       // __0001.jpg (standard modern)
+    { tag: 'page_', start: 0, pad: 2, ext: '.jpg' },  // __page_00.jpg .. __page_100.jpg (early 2015-2016 scans)
+    { tag: 'page_', start: 1, pad: 2, ext: '.jpg' },  // __page_01.jpg
+    { tag: 'page_', start: 0, pad: 3, ext: '.jpg' },  // __page_000.jpg
+    { tag: 'page_', start: 1, pad: 4, ext: '.jpg' },  // __page_0001.jpg
+    { tag: '', start: 0, pad: 4, ext: '.jpg' },       // __0000.jpg
+    { tag: '', start: 1, pad: 3, ext: '.jpg' },       // __001.jpg
+    { tag: '', start: 1, pad: 2, ext: '.jpg' },       // __01.jpg
+    { tag: 'page_', start: 0, pad: 1, ext: '.jpg' },  // __page_0.jpg
+    { tag: 'page_', start: 1, pad: 1, ext: '.jpg' },  // __page_1.jpg
+  ];
+
+  function buildIiifPageBase(prefix, scheme, zeroBasedIdx) {
+    const numStr = String(scheme.start + zeroBasedIdx).padStart(scheme.pad, '0');
+    return `https://iiif.gpura.org/iiif/3/${encodeURIComponent(prefix)}__${scheme.tag}${numStr}${scheme.ext}`;
+  }
+
+  async function probeIiifInfoExists(baseUrl) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 3500) : null;
+    try {
+      const resp = await fetch(`${baseUrl}/info.json`, {
+        method: 'HEAD',
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      return resp.ok;
+    } catch (_) {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function detectIiifPageScheme(prefix) {
+    if (iiifPatternCache.has(prefix)) return iiifPatternCache.get(prefix);
+    const primary = IIIF_PAGE_SCHEMES[0];
+    if (await probeIiifInfoExists(buildIiifPageBase(prefix, primary, 0))) {
+      iiifPatternCache.set(prefix, primary);
+      return primary;
+    }
+    const alts = IIIF_PAGE_SCHEMES.slice(1);
+    const results = await Promise.all(
+      alts.map((scheme) => probeIiifInfoExists(buildIiifPageBase(prefix, scheme, 0)))
+    );
+    const hitIdx = results.findIndex(Boolean);
+    const chosen = hitIdx >= 0 ? alts[hitIdx] : primary;
+    if (hitIdx >= 0) {
+      iiifPatternCache.set(prefix, chosen);
+    }
+    return chosen;
+  }
+
+  function extractManifestCanvasPages(manifest) {
+    return Iiif ? Iiif.parseIiifManifest(manifest).pages : [];
+  }
+
+  async function resolveIiifPageBases(iiifEntry, totalHint, itemSlug, itemId) {
+    if (!iiifEntry) return [];
+    // 1. When a same-origin proxy is present, read exact IIIF v3 manifest canvases
+    //    including native canvas widths so we never request upscaled widths (IIIF v3 HTTP 400).
+    if (state.hasLiveProxy && iiifEntry.manifest) {
+      try {
+        const resp = await fetch(
+          `/api/catalog/iiif?url=${encodeURIComponent(iiifEntry.manifest)}`
+        );
+        if (resp.ok) {
+          const pages = extractManifestCanvasPages(await resp.json());
+          if (pages.length > 0) {
+            if (itemId) clearRetrievalError({ itemId, source: 'IIIF Manifest' });
+            return pages;
+          }
+          if (itemId) {
+            recordRetrievalError({
+              itemId,
+              source: 'IIIF Manifest',
+              url: iiifEntry.manifest,
+              message: 'IIIF manifest contained 0 image canvases',
+            });
+          }
+        } else if (itemId) {
+          recordRetrievalError({
+            itemId,
+            source: 'IIIF Manifest',
+            url: iiifEntry.manifest,
+            message: await formatFetchHttpError(resp),
+          });
+        }
+      } catch (err) {
+        if (itemId) {
+          recordRetrievalError({
+            itemId,
+            source: 'IIIF Manifest',
+            url: iiifEntry.manifest,
+            message: formatFetchNetworkError(err),
+          });
+        }
+      }
+    } else if (iiifEntry.manifest) {
+      // 2. On static hosts (e.g. GitHub Pages), try direct manifest fetch first in case
+      //    artifacts.gpura.org enables CORS; fall through silently to Level-2 probing if blocked.
+      try {
+        const resp = await fetch(iiifEntry.manifest);
+        if (resp.ok) {
+          const pages = extractManifestCanvasPages(await resp.json());
+          if (pages.length > 0) return pages;
+        }
+      } catch (_) {}
+    }
+
+    // 3. Direct zero-CORS fallback via iiif.gpura.org Level 2 Image API (sends ACAO: *).
+    //    Extract image prefix from manifest filename first, then auto-probe the actual
+    //    page filename convention (e.g. __0001.jpg vs early-archive __page_00.jpg).
+    const manifestMatch = String(iiifEntry.manifest || '').match(/\/([^/]+)-manifest\.json(?:\?.*)?$/i);
+    const prefix = (
+      (manifestMatch && decodeURIComponent(manifestMatch[1])) ||
+      String(itemSlug || '').trim() ||
+      String(iiifEntry.title || '').trim()
+    ).trim();
+    if (!prefix) {
+      if (itemId && iiifEntry.manifest) {
+        recordRetrievalError({
+          itemId,
+          source: 'IIIF Manifest',
+          url: iiifEntry.manifest,
+          message: 'Could not determine IIIF image prefix from manifest URL',
+        });
+      }
+      return [];
+    }
+    const scheme = await detectIiifPageScheme(prefix);
+    const count = Math.max(1, Math.min(Number(totalHint) || 12, 2000));
+    const pages = [];
+    for (let i = 0; i < count; i++) {
+      pages.push({
+        base: buildIiifPageBase(prefix, scheme, i),
+        width: 0,
+      });
+    }
+    return pages;
+  }
+
+  // Cache for legacy gpura.space references (e.g., shijualex.in blog links not yet on beta),
+  // resolved frameless PDF CDN URLs, and fetched WordPress blog post previews.
+  const spaceDetailCache = new Map();
+  const pdfResolvedCache = new Map();
+  const blogPostCache = new Map();
+
+  async function fetchLegacyReferences(item) {
+    if (!item || item.source !== 'gpura' || !(item.numericId > 0 && item.numericId < 1000000)) return [];
+    if (spaceDetailCache.has(item.id)) return spaceDetailCache.get(item.id);
+    if (!state.hasLiveProxy) return [];
+    try {
+      const resp = await fetch(`/api/catalog/item/${item.numericId}`);
+      if (!resp.ok) {
+        spaceDetailCache.set(item.id, []);
+        return [];
+      }
+      const d = await resp.json();
+      const raw = (d && d.raw) || {};
+      const refs = extractRawDcValues(raw, 'dcterms:isReferencedBy').filter((x) => x.uri);
+      spaceDetailCache.set(item.id, refs);
+      return refs;
+    } catch (_) {
+      spaceDetailCache.set(item.id, []);
+      return [];
+    }
+  }
+
+  async function resolveFramelessPdfUrl(pdfFile, itemSlug, itemId) {
+    if (!pdfFile || !pdfFile.url) return '';
+    const rawUrl = normalizeGpuraOrigin(String(pdfFile.url).trim());
+    if (pdfResolvedCache.has(rawUrl)) return pdfResolvedCache.get(rawUrl);
+
+    // 1. If running with our local proxy, resolve the 302 Location directly
+    //    (gpura.org sends X-Frame-Options: SAMEORIGIN on the 302 hop,
+    //    while the target CDN PDF URL allows iframe embedding cleanly).
+    if (state.hasLiveProxy && rawUrl.startsWith('https://gpura.org/archive/files/')) {
+      try {
+        const resp = await fetch(`/api/catalog/pdf-resolve?url=${encodeURIComponent(rawUrl)}`);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && data.url) {
+            if (itemId) clearRetrievalError({ itemId, source: 'PDF Resolve API' });
+            pdfResolvedCache.set(rawUrl, data.url);
+            return data.url;
+          }
+        } else if (itemId) {
+          recordRetrievalError({
+            itemId,
+            source: 'PDF Resolve API',
+            url: rawUrl,
+            message: await formatFetchHttpError(resp),
+          });
+        }
+      } catch (err) {
+        if (itemId) {
+          recordRetrievalError({
+            itemId,
+            source: 'PDF Resolve API',
+            url: rawUrl,
+            message: formatFetchNetworkError(err),
+          });
+        }
+      }
+    }
+
+    // 2. Direct CDN PDF URL fallback for static/offline hosts (e.g. GitHub Pages).
+    //    gpura.org/archive/files/<id>/ sets X-Frame-Options: SAMEORIGIN and has no
+    //    CORS headers, so static hosts map known archive buckets directly:
+    //    - Legacy Omeka file IDs (<= 2617) live on DigitalOcean Spaces under
+    //      /original/<40-hex-sha1>.pdf matching the item's Omeka thumbnail hash.
+    //    - Newer file IDs (>= 2618) live on artifacts.keraladigitalarchive.org/public/<slug>/<slug>.pdf.
+    if (!rawUrl.startsWith('https://gpura.org/')) {
+      pdfResolvedCache.set(rawUrl, rawUrl);
+      return rawUrl;
+    }
+    const fileIdMatch = rawUrl.match(/^https:\/\/gpura\.org\/archive\/files\/(\d+)\/?$/i);
+    const fileId = fileIdMatch ? parseInt(fileIdMatch[1], 10) : 0;
+    if (fileId > 0 && fileId <= 2617) {
+      const it = itemId ? getItemById(itemId) : null;
+      const thumbSrc = (it && (it.thumbLarge || it.thumbMedium)) || '';
+      const shaMatch = String(thumbSrc).match(/\/([0-9a-f]{40})\.[a-z]+$/i);
+      if (shaMatch) {
+        const legacyPdf = `https://kerala-digital-archive.sgp1.digitaloceanspaces.com/original/${shaMatch[1]}.pdf`;
+        pdfResolvedCache.set(rawUrl, legacyPdf);
+        return legacyPdf;
+      }
+      // Do not guess artifacts.keraladigitalarchive.org for legacy IDs (returns S3 AccessDenied XML)
+      return '';
+    }
+    if (itemSlug) {
+      const guess = `https://artifacts.keraladigitalarchive.org/public/${encodeURIComponent(itemSlug)}/${encodeURIComponent(itemSlug)}.pdf`;
+      pdfResolvedCache.set(rawUrl, guess);
+      return guess;
+    }
+    return '';
+  }
+
+  function extractWpPostCandidate(urlStr) {
+    try {
+      const u = new URL(urlStr);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+      const host = u.hostname.toLowerCase();
+      // Known WordPress archival blogs (shijualex.in, indicarchive blogs, etc.)
+      const segments = u.pathname.split('/').filter(Boolean);
+      if (segments.length === 0) return null;
+      const slug = segments[segments.length - 1];
+      if (!slug || /\.(pdf|jpg|jpeg|png|html|htm|php)$/i.test(slug)) return null;
+      const knownWp = host === 'shijualex.in' || host.endsWith('.shijualex.in') || host.endsWith('.wordpress.com');
+      return { origin: u.origin, host, slug, url: urlStr, knownWp };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function sanitizeBlogHtml(rawHtml) {
+    if (!rawHtml) return '';
+    try {
+      const doc = new DOMParser().parseFromString(String(rawHtml), 'text/html');
+      const DROP_TAGS = new Set([
+        'SCRIPT', 'STYLE', 'IFRAME', 'OBJECT', 'EMBED', 'FORM',
+        'FIGURE', 'FIGCAPTION', 'IMG', 'PICTURE', 'SVG', 'VIDEO', 'AUDIO', 'NOSCRIPT',
+      ]);
+      const KEEP_TAGS = new Set([
+        'P', 'BR', 'H2', 'H3', 'H4', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'STRONG', 'B', 'EM', 'I', 'A',
+      ]);
+
+      const walk = (node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+          return formatScriptHtml(node.nodeValue || '');
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) return '';
+        const tag = node.tagName;
+        if (DROP_TAGS.has(tag)) return '';
+        const cls = String(node.className || '');
+        if (/sharedaddy|jp-relatedposts|sd-sharing|wpcnt|wp-caption/i.test(cls)) return '';
+
+        let inner = '';
+        for (let i = 0; i < node.childNodes.length; i++) {
+          inner += walk(node.childNodes[i]);
+        }
+        if (!KEEP_TAGS.has(tag)) return inner;
+        if (tag === 'BR') return '<br />';
+
+        const trimmedText = inner.replace(/<[^>]+>/g, '').replace(/\u00A0/g, ' ').trim();
+        if (!trimmedText && tag !== 'BR') return '';
+
+        if (tag === 'A') {
+          const href = String(node.getAttribute('href') || '').trim();
+          if (!/^https?:\/\//i.test(href)) return inner;
+          return `<a href="${escapeHtml(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+        }
+        const outTag = tag === 'H2' ? 'h4' : tag.toLowerCase();
+        return `<${outTag}>${inner}</${outTag}>`;
+      };
+
+      let html = '';
+      for (let i = 0; i < doc.body.childNodes.length; i++) {
+        html += walk(doc.body.childNodes[i]);
+      }
+      return html;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  async function fetchBlogPostPreview(urlStr, opts = {}) {
+    if (!urlStr) return null;
+    if (blogPostCache.has(urlStr)) return blogPostCache.get(urlStr);
+    const cand = extractWpPostCandidate(urlStr);
+    if (!cand || !cand.knownWp) {
+      blogPostCache.set(urlStr, null);
+      return null;
+    }
+
+    const wpApi = `${cand.origin}/wp-json/wp/v2/posts?slug=${encodeURIComponent(cand.slug)}&_fields=id,date,link,title,excerpt,content`;
+    try {
+      const resp = await fetch(wpApi);
+      if (!resp.ok) {
+        if (opts.explicit && opts.itemId) {
+          recordRetrievalError({
+            itemId: opts.itemId,
+            source: 'Writeup API',
+            url: wpApi,
+            message: await formatFetchHttpError(resp),
+          });
+        }
+        return null;
+      }
+      const arr = await resp.json();
+      if (!Array.isArray(arr) || arr.length === 0) {
+        blogPostCache.set(urlStr, null);
+        return null;
+      }
+      const post = arr[0];
+      const titleDoc = new DOMParser().parseFromString(
+        String((post.title && post.title.rendered) || ''),
+        'text/html'
+      );
+      const title = (titleDoc.body.textContent || '').trim();
+      const bodyHtml = sanitizeBlogHtml(post.content && post.content.rendered);
+      const result = {
+        host: cand.host,
+        url: (post.link && String(post.link)) || urlStr,
+        date: String(post.date || '').slice(0, 10),
+        title,
+        bodyHtml,
+      };
+      if (opts.explicit && opts.itemId) {
+        clearRetrievalError({ itemId: opts.itemId, source: 'Writeup API' });
+      }
+      blogPostCache.set(urlStr, result);
+      return result;
+    } catch (err) {
+      if (opts.explicit && opts.itemId) {
+        recordRetrievalError({
+          itemId: opts.itemId,
+          source: 'Writeup API',
+          url: wpApi,
+          message: formatFetchNetworkError(err),
+        });
+      }
+      return null;
+    }
+  }
+
+  function renderBlogWriteupSection(blogContainer, extLinksContainer, refs, itemSlug, itemId) {
+    if (!blogContainer) return;
+    const dedup = new Map();
+    for (let i = 0; i < refs.length; i++) {
+      const r = refs[i];
+      if (!r || !r.uri) continue;
+      const key = r.uri.replace(/\/+$/, '');
+      if (!dedup.has(key)) dedup.set(key, r);
+    }
+    const uniqueRefs = [...dedup.values()];
+
+    // Prioritize known blog writeups (e.g., shijualex.in)
+    const blogRef = uniqueRefs.find((r) => {
+      const c = extractWpPostCandidate(r.uri);
+      return c && c.knownWp;
+    });
+
+    const otherRefs = uniqueRefs.filter((r) => r !== blogRef);
+
+    const renderExternalLinks = (list) => {
+      if (!extLinksContainer) return;
+      if (!list.length) {
+        extLinksContainer.innerHTML = '';
+        return;
+      }
+      extLinksContainer.innerHTML = `
+        <div class="modal-section">
+          <h3 class="modal-section-title">External Sources &amp; Links</h3>
+          <div class="modal-ext-sources">
+            ${list
+              .map((r) => {
+                const lbl =
+                  r.label && r.label !== 'Link' && r.label !== r.uri
+                    ? `${r.label} — ${r.uri}`
+                    : r.uri;
+                return `<div><a href="${escapeHtml(r.uri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(lbl)} ↗</a></div>`;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+    };
+
+    const targetBlogUrl = blogRef
+      ? blogRef.uri
+      : !state.hasLiveProxy && itemSlug
+        ? `https://shijualex.in/${encodeURIComponent(itemSlug)}/`
+        : '';
+
+    renderExternalLinks(otherRefs);
+    if (!targetBlogUrl) {
+      blogContainer.innerHTML = '';
+      return;
+    }
+
+    if (blogRef) {
+      blogContainer.innerHTML = `
+        <div class="blog-card blog-card-loading">
+          <div class="blog-head">
+            <span class="blog-label">Curator’s Writeup <span class="blog-host-note">· Loading post preview…</span></span>
+            <a class="blog-ext-link" href="${escapeHtml(blogRef.uri)}" target="_blank" rel="noopener noreferrer">Open blog post ↗</a>
+          </div>
+        </div>
+      `;
+    }
+
+    const activeItemId = state.modalItemId;
+    fetchBlogPostPreview(targetBlogUrl, { explicit: Boolean(blogRef), itemId: itemId || activeItemId }).then((post) => {
+      if (state.modalItemId !== activeItemId) return;
+      if (!post || !post.bodyHtml) {
+        blogContainer.innerHTML = '';
+        renderExternalLinks(uniqueRefs);
+        return;
+      }
+
+      const isLong = post.bodyHtml.length > 680;
+      blogContainer.innerHTML = `
+        <article class="blog-card">
+          <div class="blog-head">
+            <span class="blog-label">
+              Curator’s Writeup
+              <span class="blog-host-note">· ${escapeHtml(post.host)}${post.date ? ' · ' + escapeHtml(post.date) : ''}</span>
+            </span>
+            <a class="blog-ext-link" href="${escapeHtml(post.url)}" target="_blank" rel="noopener noreferrer">Read on ${escapeHtml(post.host)} ↗</a>
+          </div>
+          ${post.title ? `<div class="blog-post-title">${formatScriptHtml(post.title)}</div>` : ''}
+          <div class="blog-post-body${isLong ? ' is-clamped' : ''}" id="blog-post-body">${post.bodyHtml}</div>
+          ${
+            isLong
+              ? '<button type="button" class="blog-toggle-btn" id="blog-toggle-btn">Read full writeup ▾</button>'
+              : ''
+          }
+        </article>
+      `;
+
+      const toggleBtn = blogContainer.querySelector('#blog-toggle-btn');
+      const bodyEl = blogContainer.querySelector('#blog-post-body');
+      if (toggleBtn && bodyEl) {
+        toggleBtn.addEventListener('click', () => {
+          const expanded = !bodyEl.classList.toggle('is-clamped');
+          toggleBtn.textContent = expanded ? 'Show less ▴' : 'Read full writeup ▾';
+        });
+      }
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // OCR Text Layer (line-level page text from the independent Gpura Corpus)
+  //
+  // gpura.org has no full-text API, so page text comes from the Gpura Corpus
+  // project (https://beniza.github.io/gpura-corpus/), which places each line of
+  // machine-read text on its scan. Its static, CORS-enabled JSON:
+  //   specimen/index.json             the books it covers (a subset of the archive)
+  //   specimen/<book>/book.json       which pages (IIIF canvases) of a book have text
+  //   specimen/<book>/data/p011.json  regions and lines with [x, y, w, h] scan boxes
+  // -------------------------------------------------------------------------
+
+  const OCR_CORPUS_SITE = 'https://beniza.github.io/gpura-corpus/';
+  const OCR_CORPUS_DATA = `${OCR_CORPUS_SITE}specimen/`;
+  const OCR_ERROR_SOURCE = 'OCR text';
+  // Where the text of a line comes from (the corpus records this per line)
+  const OCR_SOURCE_LABELS = {
+    gpura: "Gpura's own text (machine-made)",
+    sarvam: 'Sarvam Vision OCR',
+    ai: 'AI reading of the line image',
+    tesseract: 'Tesseract OCR only',
+    reviewed: 'Checked line by line by an AI model',
+  };
+  // Corpus region type -> text style in the pane (anything else reads as a paragraph)
+  const OCR_REGION_CLASSES = {
+    heading: 'ocr-heading',
+    'page-number': 'ocr-furniture',
+    header: 'ocr-furniture',
+    footer: 'ocr-furniture',
+    marginalia: 'ocr-margin',
+    'annotation-graphic': 'ocr-margin',
+  };
+  const OCR_MAX_ALIAS_LOOKUPS = 8;
+  const OCR_PAGE_CACHE_MAX = 160;
+
+  let ocrIndexPromise = null;
+  let ocrIndexReady = null; // { bySlug: Map<gpura.org slug, corpus book id> } once loaded
+  const ocrBookCache = new Map(); // corpus book id -> Promise<book page index>
+  const ocrPageCache = new Map(); // "<book id>/<page id>" -> Promise<normalized page>
+  const ocrBookFullTextCache = new Map(); // corpus book id -> Promise<Array<searchable page>>
+
+  // Fetches corpus JSON, rejecting with an Error that carries a readable
+  // `message` (e.g. "HTTP 404 Not Found") and the failing `url`.
+  async function fetchOcrJson(url) {
+    let resp;
+    try {
+      resp = await fetch(url);
+    } catch (err) {
+      const netErr = new Error(formatFetchNetworkError(err));
+      netErr.url = url;
+      throw netErr;
+    }
+    if (!resp.ok) {
+      const httpErr = new Error(await formatFetchHttpError(resp));
+      httpErr.url = url;
+      throw httpErr;
+    }
+    try {
+      return await resp.json();
+    } catch (_) {
+      const parseErr = new Error('Unexpected non-JSON response');
+      parseErr.url = url;
+      throw parseErr;
+    }
+  }
+
+  // "https://gpura.org/items/1957-sir-isaac-newton/" -> "1957-sir-isaac-newton"
+  function gpuraSlugFromItemUrl(url) {
+    const m = String(url || '').match(/\/items?\/([^/?#]+)/);
+    if (!m) return '';
+    try {
+      return decodeURIComponent(m[1]);
+    } catch (_) {
+      return m[1];
+    }
+  }
+
+  function loadOcrBook(corpusItem) {
+    if (ocrBookCache.has(corpusItem)) return ocrBookCache.get(corpusItem);
+    const url = `${OCR_CORPUS_DATA}${encodeURIComponent(corpusItem)}/book.json`;
+    const promise = fetchOcrJson(url).then((raw) => {
+      const indexed = P.indexOcrBookPages(raw);
+      return {
+        corpusItem,
+        pagesByCanvas: indexed.pagesByCanvas,
+        textCanvases: indexed.textCanvases,
+        textCanvasSet: new Set(indexed.textCanvases),
+        gpuraSlug: gpuraSlugFromItemUrl(raw && raw.gpura_item),
+        titleEn: String((raw && (raw.title_en || raw.title)) || corpusItem),
+        status: String((raw && raw.summary && raw.summary.status) || ''),
+        tei: String((raw && raw.tei) || '').trim(),
+      };
+    });
+    // A failed load is not kept, so a later retry fetches again
+    promise.catch(() => ocrBookCache.delete(corpusItem));
+    ocrBookCache.set(corpusItem, promise);
+    return promise;
+  }
+
+  /**
+   * Loads searchable OCR text for every text-bearing page of a corpus book.
+   * Uses the single combined TEI XML file (`book.tei`, typically `tei-source.txt`)
+   * in one HTTP fetch, falling back to batched `data/pNNN.json` loads if absent.
+   */
+  function loadOcrBookFullText(corpusItem, book) {
+    if (!corpusItem) return Promise.resolve([]);
+    if (ocrBookFullTextCache.has(corpusItem)) return ocrBookFullTextCache.get(corpusItem);
+    const promise = (async () => {
+      const resolvedBook = book || (await loadOcrBook(corpusItem));
+      const teiRel = resolvedBook && resolvedBook.tei ? resolvedBook.tei.replace(/^\/+/, '') : '';
+      if (teiRel) {
+        const teiUrl = /^https?:\/\//i.test(teiRel)
+          ? teiRel
+          : `${OCR_CORPUS_DATA}${encodeURIComponent(corpusItem)}/${teiRel}`;
+        try {
+          const resp = await fetch(teiUrl);
+          if (resp.ok) {
+            const xmlText = await resp.text();
+            const parsed = P.parseOcrTeiPages(xmlText, resolvedBook.pagesByCanvas);
+            if (parsed.length > 0) return parsed;
+          }
+        } catch (_) {}
+      }
+      // Fallback: batch-load per-page JSONs when TEI file is missing or unreachable
+      const canvases = (resolvedBook && resolvedBook.textCanvases) || [];
+      const entries = [];
+      const concurrency = 8;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < canvases.length) {
+          const idx = cursor++;
+          const canvas = canvases[idx];
+          const info = resolvedBook.pagesByCanvas.get(canvas);
+          if (!info || !info.id) continue;
+          try {
+            const pageData = await loadOcrPage(corpusItem, info.id);
+            entries.push({ pageId: info.id, canvas, pageData });
+          } catch (_) {}
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(concurrency, canvases.length) }, worker));
+      return P.buildOcrSearchPagesFromJson(entries);
+    })();
+    promise.catch(() => ocrBookFullTextCache.delete(corpusItem));
+    ocrBookFullTextCache.set(corpusItem, promise);
+    return promise;
+  }
+
+  /**
+   * Loads the list of books the corpus covers and maps them to gpura.org slugs.
+   * Nearly all corpus book ids are the gpura.org slug itself. The few that are
+   * not (e.g. corpus `american-aikyanadu-1971` is gpura.org
+   * `1971-american-aikyanadinte-charithram`) are resolved through the IIIF image
+   * prefix in the index or the gpura.org link in their `book.json`.
+   */
+  function loadOcrCorpusIndex() {
+    if (ocrIndexPromise) return ocrIndexPromise;
+    ocrIndexPromise = (async () => {
+      const list = await fetchOcrJson(`${OCR_CORPUS_DATA}index.json`);
+      const entries = Array.isArray(list) ? list : [];
+      const bySlug = new Map();
+      const unresolved = [];
+      for (let i = 0; i < entries.length; i++) {
+        const corpusItem = String((entries[i] && entries[i].item) || '').trim();
+        if (!corpusItem) continue;
+        bySlug.set(corpusItem, corpusItem);
+        if (ITEMS_BY_SLUG.has(corpusItem)) continue;
+        // ".../iiif/3/<slug>__" -> "<slug>"
+        const prefix = String(entries[i].image_base || '').match(/\/iiif\/\d+\/([^/]+?)__$/);
+        let iiifSlug = '';
+        if (prefix) {
+          try {
+            iiifSlug = decodeURIComponent(prefix[1]);
+          } catch (_) {
+            iiifSlug = prefix[1];
+          }
+        }
+        if (iiifSlug && ITEMS_BY_SLUG.has(iiifSlug)) {
+          bySlug.set(iiifSlug, corpusItem);
+        } else {
+          unresolved.push(corpusItem);
+        }
+      }
+      await Promise.all(
+        unresolved.slice(0, OCR_MAX_ALIAS_LOOKUPS).map(async (corpusItem) => {
+          try {
+            const book = await loadOcrBook(corpusItem);
+            if (book.gpuraSlug) bySlug.set(book.gpuraSlug, corpusItem);
+          } catch (_) {}
+        })
+      );
+      ocrIndexReady = { bySlug };
+      return ocrIndexReady;
+    })();
+    // A failed load is forgotten, so the next opened item tries again
+    ocrIndexPromise.catch(() => {
+      ocrIndexPromise = null;
+    });
+    return ocrIndexPromise;
+  }
+
+  // Corpus book id for a gpura.org slug, or '' (also '' while the index is not loaded yet)
+  function lookupOcrCorpusItem(slug) {
+    if (!slug || !ocrIndexReady) return '';
+    return ocrIndexReady.bySlug.get(slug) || '';
+  }
+
+  function loadOcrPage(corpusItem, pageId) {
+    const key = `${corpusItem}/${pageId}`;
+    if (ocrPageCache.has(key)) return ocrPageCache.get(key);
+    const url = `${OCR_CORPUS_DATA}${encodeURIComponent(corpusItem)}/data/${encodeURIComponent(pageId)}.json`;
+    const promise = fetchOcrJson(url).then(P.normalizeOcrPage);
+    promise.catch(() => ocrPageCache.delete(key));
+    ocrPageCache.set(key, promise);
+    if (ocrPageCache.size > OCR_PAGE_CACHE_MAX) {
+      // Maps keep insertion order, so this drops the oldest page
+      ocrPageCache.delete(ocrPageCache.keys().next().value);
+    }
+    return promise;
+  }
+
+  // Active document viewer controls (bound while an item viewer is mounted)
+  let activeViewerControls = null;
+
+  // Lazy PDF.js loader (only fetched when user views a PDF in annotatable mode)
+  const PDFJS_CDN_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build';
+  let pdfJsLibPromise = null;
+  let pdfWorkerBlobUrl = null;
+
+  function loadPdfJsLib() {
+    if (window.pdfjsLib) return Promise.resolve(window.pdfjsLib);
+    if (pdfJsLibPromise) return pdfJsLibPromise;
+    pdfJsLibPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = `${PDFJS_CDN_BASE}/pdf.min.js`;
+      script.async = true;
+      script.onload = async () => {
+        if (!window.pdfjsLib) {
+          reject(new Error('PDF.js did not initialize'));
+          return;
+        }
+        try {
+          if (!pdfWorkerBlobUrl) {
+            const resp = await fetch(`${PDFJS_CDN_BASE}/pdf.worker.min.js`);
+            if (resp.ok) {
+              const code = await resp.text();
+              pdfWorkerBlobUrl = URL.createObjectURL(
+                new Blob([code], { type: 'application/javascript' })
+              );
+            }
+          }
+          if (pdfWorkerBlobUrl) {
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerBlobUrl;
+          }
+        } catch (_) {
+          // PDF.js falls back cleanly if worker fetch fails.
+        }
+        resolve(window.pdfjsLib);
+      };
+      script.onerror = () => {
+        pdfJsLibPromise = null;
+        reject(new Error('Could not load PDF.js'));
+      };
+      document.head.appendChild(script);
+    });
+    return pdfJsLibPromise;
+  }
+
+  const ANNOT_PALETTE = {
+    r: { label: 'Crimson', stroke: '#d63333', fill: 'rgba(214, 51, 51, 0.12)' },
+    s: { label: 'Saffron', stroke: '#d97706', fill: 'rgba(217, 119, 6, 0.14)' },
+    t: { label: 'Teal', stroke: '#1f7a8c', fill: 'rgba(31, 122, 140, 0.13)' },
+    k: { label: 'Navy', stroke: '#1b2a41', fill: 'rgba(27, 42, 65, 0.12)' },
+  };
+
+  /**
+   * Renders a full-width Zoomable & Annotatable Document Viewer inside the modal:
+   *  - IIIF Deep-Zoom Pages mode (default when IIIF scans exist)
+   *  - Annotatable PDF Canvas mode via PDF.js (byte-range streaming via local
+   *    proxy or direct CORS, with seamless fallback to native browser PDF iframe)
+   *  - Resolution-independent SVG annotations (Box, Underline, Arrow) shared
+   *    across Pages and PDF views and encoded losslessly into compact permalinks
+   *  - True Fullscreen mode for BOTH Pages and PDF views, with Copy Permalink
+   *    available in both modal and fullscreen headers.
+   */
+  function renderDocumentViewer(container, opts) {
+    if (!container) return;
+    const {
+      itemId,
+      itemSource = 'gpura',
+      pageBases,
+      iiifManifest,
+      pdfFile,
+      itemTitle,
+      itemSlug,
+      ocrProvider = null,
+      deepLink,
+      savedView,
+    } = opts;
+    const isGpuraItem = itemSource === 'gpura';
+    const hasIiif = Array.isArray(pageBases) && pageBases.length > 0;
+    const hasPdf = Boolean(pdfFile && pdfFile.url && !pdfFile.corsBlocked);
+    if (!hasIiif && !hasPdf) return;
+
+    const resumeView = !deepLink && savedView ? savedView : null;
+    const iiifTotal = hasIiif ? pageBases.length : 0;
+    let totalPages = iiifTotal;
+    const INITIAL_THUMBS = 14;
+    let shownThumbs = Math.min(INITIAL_THUMBS, iiifTotal);
+    const preferredMode =
+      (deepLink && deepLink.viewMode) || (resumeView && resumeView.mode) || '';
+    let mode =
+      preferredMode === 'pdf' && hasPdf
+        ? 'pdf'
+        : hasIiif
+          ? 'iiif'
+          : 'pdf';
+    let pdfUseNative = false;
+    let activeIdx = 0; // 0-based requested/selected page index
+    let displayedIdx = -1; // 0-based page index currently rendered on screen
+    let browseDir = 1; // +1 forward, -1 backward browsing momentum for smart prefetch
+    let iiifLoadSeq = 0;
+    let iiifLoadingActive = false;
+    let iiifPrefetchSeq = 0;
+    let iiifPrefetchTimer = null;
+    let iiifPrefetchActiveCount = 0;
+    let thumbHoverTimer = null;
+    let initialStripDeferred = true;
+    let stripDeferTimer = null;
+    let flushDeferredStrip = () => {};
+    const IIIF_CACHE_MAX = 16;
+    const iiifImgCache = new Map(); // url -> { img, idx, res } (decoded in RAM)
+    const iiifInflight = new Map(); // url -> Promise<HTMLImageElement>
+    let zoomPct =
+      (deepLink && deepLink.zoom) || (resumeView && resumeView.zoom) || 100;
+    let fitMode = zoomPct === 100 ? 'width' : null; // 'width' (horizontal fit) | 'height' (vertical fit) | null (manual zoom)
+    const desiredIiifRes = (pct) => (pct >= 300 ? Infinity : pct >= 140 ? 2400 : 1100);
+    let currentImgRes = desiredIiifRes(zoomPct);
+    let nativePdfLoaded = false;
+    let resolvedDirectPdfUrl = '';
+    let pdfDoc = null;
+    let pdfLoadingPromise = null;
+    let pdfRenderTask = null;
+    let pdfPrefetchTask = null;
+    let pdfPrefetchTimer = null;
+    let pdfPrefetchSeq = 0;
+    const PDF_CACHE_MAX = 6;
+    const pdfCanvasCache = new Map(); // "idx:desiredPxW" -> { idx, canvas, baseW, baseH }
+    let pdfRenderSeq = 0;
+    let pdfCanvasRenderTimer = null;
+    let lastPdfRenderKey = '';
+    let destroyed = false;
+
+    // OCR text pane state (unified across Gpura Corpus, Wikisource, IA, and BSB hOCR)
+    let activeOcrProvider = ocrProvider || null;
+    let ocrCorpusItem = activeOcrProvider ? activeOcrProvider.id : ''; // truthy once an OCR provider covers this item
+    let ocrBook = null; // which pages (IIIF canvases) of the book have text
+    let ocrBookLoading = false;
+    let ocrBookError = null;
+    let ocrPaneOpen = false;
+    let ocrPageData = null; // normalized text of the page the pane shows
+    let ocrPageCanvas = 0; // 1-based page number the pane currently describes
+    let ocrLoadSeq = 0;
+    let ocrLoadingTimer = null;
+    let ocrHoverLineId = '';
+    let ocrSelectedLineId = '';
+    let ocrErrorRetry = null;
+    let ocrErrorLine = '';
+    let ocrHoverRaf = 0;
+    let ocrPointer = null;
+    let ocrDownPt = null;
+    let ocrAlignPadTop = 0;
+    let ocrAlignPadBottom = 0;
+    let syncOcrFontSize = () => {};
+    let pendingOcrRestore =
+      resumeView &&
+      (resumeView.ocrScrollTop > 0 || resumeView.ocrAlignPadTop > 0 || resumeView.ocrAlignPadBottom > 0)
+        ? {
+            page: resumeView.page || 1,
+            scrollTop: resumeView.ocrScrollTop || 0,
+            padTop: resumeView.ocrAlignPadTop || 0,
+            padBottom: resumeView.ocrAlignPadBottom || 0,
+          }
+        : null;
+    let ocrSearchOpen = false;
+    let annotDrawerOpen = false;
+    let stripUserHidden = false;
+
+    // Shared normalized annotations across all pages of this item (scan and OCR text)
+    const annotations = Array.isArray(deepLink && deepLink.annotations)
+      ? deepLink.annotations.map((a) => ({ ...a }))
+      : [];
+    const deepLinkHasOcrAnns = Boolean(
+      deepLink &&
+        (annotations.some((a) => a && (a.target === 'ocr' || a.target2 === 'ocr')) ||
+          (Number.isInteger(deepLink.ocrLineIdx) && deepLink.ocrLineIdx >= 0) ||
+          Boolean(deepLink.ocrSel))
+    );
+    let activeOcrCharSel = null; // { lineIdx, start, end } UTF-16 offsets inside active OCR line
+    let suppressPopoverHideOnScroll = false;
+    let pendingDeepOcrLineIdx =
+      deepLink && Number.isInteger(deepLink.ocrLineIdx) && deepLink.ocrLineIdx >= 0
+        ? deepLink.ocrLineIdx
+        : -1;
+    let pendingDeepOcrSel =
+      deepLink && deepLink.ocrSel && typeof deepLink.ocrSel === 'object'
+        ? {
+            lineIdx: Number(deepLink.ocrSel.lineIdx),
+            start: Number(deepLink.ocrSel.start),
+            end: Number(deepLink.ocrSel.end),
+          }
+        : null;
+    let viewportRestoreInFlight = false;
+    let maybeApplyPendingDeepOcrState = () => {};
+    let ignoreNextScroll = { scan: null, ocr: null };
+    let suppressScrollSyncUntil = 0;
+    let programmaticScroll = null; // { target: 'scan'|'ocr', destTop: number, expiresAt: number }
+    const markIgnoredScroll = (pane, destTop) => {
+      ignoreNextScroll[pane] = { top: Math.round(destTop), expiresAt: Date.now() + 450 };
+    };
+    const markProgrammaticScroll = (target, destTop, maxMs = 1200) => {
+      programmaticScroll = { target, destTop: Math.round(destTop), expiresAt: Date.now() + maxMs };
+    };
+    const suppressScrollSyncFor = (ms = 260) => {
+      suppressScrollSyncUntil = Math.max(suppressScrollSyncUntil, Date.now() + ms);
+    };
+    let syncPaneScroll = () => {};
+    let activeTool = 'pan'; // 'pan' | 'b' | 'u' | 'a' | 't'
+    let activeColor = 'r';
+    let selectedAnnotIdx = -1;
+    let draftAnnot = null;
+    let aspectH = 1414; // Updated dynamically from loaded page natural aspect ratio
+    let ocrAspectH = 1000; // Updated dynamically from rendered OCR text surface dimensions
+
+    const modalCard = elModalBackdrop ? elModalBackdrop.querySelector('.item-modal') : null;
+    const modalScrollEl = elModalBackdrop ? elModalBackdrop.querySelector('.modal-scroll') : null;
+    const isExpanded = () => Boolean(modalCard && modalCard.classList.contains('is-expanded'));
+
+    const initialCountLabel = hasIiif
+      ? `(${iiifTotal.toLocaleString()} ${iiifTotal === 1 ? 'page' : 'pages'})`
+      : '(PDF)';
+
+    const ICO_FIT_H =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h12M4.8 5.2 2 8l2.8 2.8M11.2 5.2 14 8l-2.8 2.8"/></svg>';
+    const ICO_FIT_V =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M5.2 4.8 8 2l2.8 2.8M5.2 11.2 8 14l2.8-2.8"/></svg>';
+    const ICO_ANNOT =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z"/></svg>';
+    const ICO_LINK =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.8 9.2a3 3 0 0 0 4.2 0l1.8-1.8a3 3 0 0 0-4.2-4.2L7.5 4.3"/><path d="M9.2 6.8a3 3 0 0 0-4.2 0L3.2 8.6a3 3 0 0 0 4.2 4.2l1.1-1.1"/></svg>';
+    const ICO_CHECK =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.4 12 13 4.5"/></svg>';
+    const ICO_FS_ENTER =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
+    const ICO_FS_EXIT =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5V6H2.5M10 2.5V6h3.5M13.5 10H10v3.5M2.5 10H6v3.5"/></svg>';
+    const ICO_MORE =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.8" cy="8" r="1.25"/></svg>';
+
+    container.innerHTML = `
+      <div class="modal-section doc-viewer-section" id="doc-viewer-section">
+        <div class="doc-fs-head">
+          <span class="doc-fs-head-title">${formatScriptHtml(itemTitle)} <span class="iiif-count-note" id="doc-count-note">${initialCountLabel}</span></span>
+        </div>
+
+        <div class="iiif-zoom-panel">
+          <div class="iiif-zoom-bar">
+            <div class="doc-bar-nav-group">
+              <div class="iiif-zoom-nav">
+                <button type="button" class="modal-nav-btn" id="iiif-prev" title="Previous page (←)" aria-label="Previous page">‹</button>
+                <span class="doc-page-jump">
+                  <input type="number" id="doc-page-input" class="doc-page-input" min="1" max="${Math.max(1, totalPages)}" value="1" aria-label="Jump to page number" />
+                  <span class="doc-page-total" id="doc-page-total">/ ${totalPages || '…'}</span>
+                </span>
+                <button type="button" class="modal-nav-btn" id="iiif-next" title="Next page (→)" aria-label="Next page">›</button>
+              </div>
+              ${
+                hasIiif && hasPdf
+                  ? `<span class="doc-bar-sep" aria-hidden="true"></span>
+                     <div class="doc-mode-switch" role="group" aria-label="Viewer mode">
+                       <button type="button" class="doc-mode-btn${mode === 'iiif' ? ' is-active' : ''}" data-doc-mode="iiif">Pages</button>
+                       <button type="button" class="doc-mode-btn${mode === 'pdf' ? ' is-active' : ''}" data-doc-mode="pdf">PDF</button>
+                     </div>`
+                  : ''
+              }
+              <span class="doc-bar-sep doc-zoom-sep" aria-hidden="true"></span>
+              <div class="doc-zoom-controls">
+                <button type="button" class="modal-nav-btn" id="doc-zoom-out" title="Zoom out (-)" aria-label="Zoom out">−</button>
+                <span class="doc-zoom-readout" id="doc-zoom-readout">${zoomPct}%</span>
+                <button type="button" class="modal-nav-btn" id="doc-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+                <button type="button" class="doc-fit-btn" id="doc-zoom-fit" data-fit-mode="${fitMode || 'width'}" title="Fitted to width · click for vertical fit (0)" aria-label="Fit width active — click for vertical fit">${ICO_FIT_H}<span>Fit</span></button>
+              </div>
+            </div>
+
+            <div class="doc-bar-tools-group">
+              <div class="doc-bar-ocr-group">
+                <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-prev" disabled aria-label="Previous page with OCR text">‹</button>
+                <button type="button" class="doc-tool-btn doc-ocr-toggle is-unavailable" id="doc-ocr-toggle" aria-pressed="false" aria-hidden="true" tabindex="-1" title="Show the machine-read (OCR) text of this page beside the scan">OCR text</button>
+                <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-next" disabled aria-label="Next page with OCR text">›</button>
+                <button type="button" class="doc-tool-btn doc-ocr-copy-btn is-hidden" id="doc-ocr-copy" disabled title="Copy the OCR text of this page">Copy OCR</button>
+                <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Search OCR text across the whole document">
+                  <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+                  <span>Find</span>
+                </button>
+              </div>
+              <span class="doc-bar-sep doc-tools-sep" aria-hidden="true"></span>
+              <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Open annotation tools (Box, Underline, Arrow, Text, U+ Chars; shortcuts B/U/A/T/C)">
+                ${ICO_ANNOT}<span>Annotate</span>
+                <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
+              </button>
+              <button type="button" class="doc-link-btn" id="doc-permalink-btn" title="Copy permalink to this exact page, zoom, view, and annotations">
+                <span class="doc-btn-ico-slot" id="doc-permalink-ico">${ICO_LINK}</span>
+                <span id="doc-permalink-label">Permalink</span>
+                <span class="doc-link-count is-hidden" id="doc-permalink-count"></span>
+              </button>
+              <button type="button" class="doc-fs-btn" id="doc-fullscreen-btn" title="Open viewer in fullscreen (Esc to exit)">
+                ${ICO_FS_ENTER}<span>Fullscreen</span>
+              </button>
+              <div class="doc-more-wrap">
+                <button type="button" class="doc-tool-btn doc-more-btn" id="doc-more-btn" aria-haspopup="menu" aria-expanded="false" aria-label="More viewer options" title="More viewer options">
+                  ${ICO_MORE}
+                  <span class="suggest-error-badge is-hidden" id="doc-more-err-badge"></span>
+                </button>
+                <div class="doc-more-menu is-hidden" id="doc-more-menu" role="menu">
+                  <button type="button" class="doc-more-item${hasIiif && mode === 'iiif' ? '' : ' is-hidden'}" id="doc-strip-toggle-btn" role="menuitem">Hide page thumbnails</button>
+                  <button type="button" class="doc-more-item is-hidden" id="doc-native-pdf-btn" role="menuitem">Switch to browser PDF</button>
+                  <button type="button" class="doc-more-item" id="doc-suggest-btn" role="menuitem"><span class="doc-more-item-inner">${ICO_ANNOT}<span>Suggest</span></span></button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="doc-ocr-search-wrap doc-ocr-search-bar is-hidden" id="doc-ocr-search-wrap" role="search" aria-label="Search OCR text across whole document">
+            <div class="doc-ocr-search-box">
+              <svg class="doc-ocr-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+              <input type="search" id="doc-ocr-search-input" class="doc-ocr-search-input" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search document OCR…" aria-label="Search OCR text across whole document" />
+              <button type="button" id="doc-ocr-search-clear" class="doc-ocr-search-clear is-hidden" aria-label="Clear OCR search" title="Clear OCR search (Esc)">×</button>
+              <button type="button" id="doc-ocr-search-mozhi" class="doc-ocr-search-mozhi" aria-pressed="false" title="Mozhi 2 Malayalam typing (e.g. nyuuttan → ന്യൂട്ടൻ, \word for English)">മൊഴി</button>
+            </div>
+            <span class="doc-ocr-search-meta is-hidden" id="doc-ocr-search-meta" aria-live="polite"></span>
+            <div class="doc-ocr-search-nav is-hidden" id="doc-ocr-search-nav">
+              <button type="button" class="modal-nav-btn doc-ocr-match-btn" id="doc-ocr-match-prev" disabled aria-label="Previous matching page" title="Previous matching page (Shift+Enter)">‹</button>
+              <button type="button" class="modal-nav-btn doc-ocr-match-btn" id="doc-ocr-match-next" disabled aria-label="Next matching page" title="Next matching page (Enter)">›</button>
+            </div>
+            <button type="button" class="doc-tool-btn doc-ocr-search-close" id="doc-ocr-search-close" aria-label="Close document OCR search" title="Close search (Esc)">×</button>
+          </div>
+
+          <div class="doc-annot-bar is-hidden" id="doc-annot-bar" role="toolbar" aria-label="Page annotation tools">
+            <div class="doc-annot-group">
+              <div class="doc-annot-tools" role="group" aria-label="Annotation tools">
+                <button type="button" class="doc-tool-btn" data-annot-tool="b" aria-pressed="false" title="Box tool (B): drag on scan, OCR text, or across both">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.2"/></svg>
+                  Box
+                </button>
+                <button type="button" class="doc-tool-btn" data-annot-tool="u" aria-pressed="false" title="Underline tool (U): hold Shift for angled line">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2.2 12.2h11.6"/><path d="M4.5 3.8v3.6a3.5 3.5 0 0 0 7 0V3.8" stroke-width="1.3"/></svg>
+                  Underline
+                </button>
+                <button type="button" class="doc-tool-btn" data-annot-tool="a" aria-pressed="false" title="Arrow tool (A): drag across scan, OCR text, or both">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 12.5 3.5"/><path d="M6.8 3.5h5.7v5.7"/></svg>
+                  Arrow
+                </button>
+                <button type="button" class="doc-tool-btn" data-annot-tool="t" aria-pressed="false" title="Text &amp; U+ Chars tool (T): click a line to add a note or Unicode breakdown, click placed box to edit">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3.5h10M8 3.5v9M5.8 12.5h4.4"/></svg>
+                  Text
+                </button>
+              </div>
+              <div class="doc-annot-colors" role="group" aria-label="Annotation color">
+                <button type="button" class="doc-color-btn is-active" data-annot-color="r" style="--swatch:#d63333" title="Crimson" aria-label="Crimson"></button>
+                <button type="button" class="doc-color-btn" data-annot-color="s" style="--swatch:#d97706" title="Saffron" aria-label="Saffron"></button>
+                <button type="button" class="doc-color-btn" data-annot-color="t" style="--swatch:#1f7a8c" title="Teal" aria-label="Teal"></button>
+                <button type="button" class="doc-color-btn" data-annot-color="k" title="Navy ink (light slate in dark mode)" aria-label="Navy ink"></button>
+              </div>
+            </div>
+            <div class="doc-annot-actions">
+              <span class="doc-annot-hint" id="doc-annot-hint"></span>
+              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-del" disabled title="Delete selected mark (Delete / Backspace)">Remove</button>
+              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-undo" disabled title="Undo last mark on this page (Ctrl/⌘+Z)">Undo</button>
+              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-clear" disabled title="Clear all marks on this page">Clear</button>
+            </div>
+          </div>
+
+          <div class="doc-iiif-pane" id="doc-canvas-pane">
+            <div class="doc-stage-row" id="doc-stage-row">
+              <div class="doc-stage-wrap">
+                <div class="doc-page-loader is-hidden" id="doc-page-loader" role="status" aria-live="polite">
+                  <span class="doc-spinner" aria-hidden="true"></span>
+                  <span id="doc-page-loader-text">Loading page…</span>
+                </div>
+                <div class="retrieval-error-banner doc-viewer-error is-hidden" id="doc-viewer-error" role="alert" aria-live="polite"></div>
+                <div class="iiif-zoom-stage" id="iiif-zoom-stage" title="Double-click to zoom, drag to pan when zoomed, Ctrl/⌘+scroll to zoom">
+                  <div class="doc-stage-canvas" id="doc-stage-canvas">
+                    <div class="doc-pdf-loading-note is-hidden" id="doc-pdf-loading-note">Loading annotatable PDF page…</div>
+                    <div class="doc-page-surface" id="doc-page-surface">
+                      <img id="iiif-zoom-img" class="iiif-zoom-img${mode === 'iiif' ? '' : ' is-hidden'}" src="" alt="" draggable="false" />
+                      <canvas id="doc-pdf-canvas" class="doc-pdf-canvas${mode === 'pdf' ? '' : ' is-hidden'}"></canvas>
+                      <div class="doc-ocr-layer" aria-hidden="true">
+                        <div class="doc-ocr-box is-hover" id="doc-ocr-box-hover"></div>
+                        <div class="doc-ocr-box is-selected" id="doc-ocr-box-selected"></div>
+                      </div>
+                      <svg id="doc-annot-svg" class="doc-annot-svg" viewBox="0 0 1000 1414" aria-label="Page annotations"></svg>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="doc-split-handle is-hidden" id="doc-ocr-resizer" role="separator" aria-orientation="vertical" aria-label="Resize scan and OCR text panes" aria-valuemin="20" aria-valuemax="75" aria-valuenow="46" tabindex="0" title="Drag to resize (double-click to reset)"></div>
+              <aside class="doc-ocr-pane is-hidden" id="doc-ocr-pane" aria-label="OCR text of this page">
+                <div class="doc-ocr-inner">
+                  <div class="doc-ocr-scroll" id="doc-ocr-scroll" tabindex="0" role="region" aria-label="Machine-read text of this page">
+                    <div class="doc-ocr-body" id="doc-ocr-body">
+                      <div class="doc-ocr-surface" id="doc-ocr-surface">
+                        <div class="doc-ocr-lines" id="doc-ocr-lines"></div>
+                        <svg id="doc-ocr-annot-svg" class="doc-annot-svg doc-ocr-annot-svg" viewBox="0 0 1000 1000" aria-label="OCR text annotations"></svg>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </aside>
+              <svg id="doc-bridge-annot-svg" class="doc-bridge-annot-svg" aria-label="Cross-pane annotations"></svg>
+              <div class="doc-char-cards-layer" id="doc-char-cards-layer" aria-label="Unicode character cards"></div>
+            </div>
+            <div class="iiif-strip${mode === 'iiif' ? '' : ' is-hidden'}" id="iiif-strip" role="list"></div>
+          </div>
+
+          <div class="doc-pdf-pane is-hidden" id="doc-pdf-pane">
+            <div class="doc-pdf-status" id="doc-pdf-status">Loading embedded PDF viewer…</div>
+          </div>
+        </div>
+
+        <div class="ocr-char-popover is-hidden" id="ocr-char-popover" role="dialog" aria-label="Unicode character details"></div>
+        <div class="doc-fs-toast" id="doc-fs-toast" role="status" aria-live="polite"></div>
+      </div>
+    `;
+
+    const viewerSection = container.querySelector('#doc-viewer-section');
+    const canvasPane = container.querySelector('#doc-canvas-pane');
+    const pdfFallbackPane = container.querySelector('#doc-pdf-pane');
+    const countNoteEl = container.querySelector('#doc-count-note');
+    const fsBtn = container.querySelector('#doc-fullscreen-btn');
+    const permalinkBtn = container.querySelector('#doc-permalink-btn');
+    const permalinkIco = container.querySelector('#doc-permalink-ico');
+    const permalinkLabel = container.querySelector('#doc-permalink-label');
+    const permalinkCount = container.querySelector('#doc-permalink-count');
+    const viewerSuggestBtn = container.querySelector('#doc-suggest-btn');
+    const moreBtn = container.querySelector('#doc-more-btn');
+    const moreMenu = container.querySelector('#doc-more-menu');
+    const stripToggleBtn = container.querySelector('#doc-strip-toggle-btn');
+    const annotToggleBtn = container.querySelector('#doc-annot-toggle');
+    const annotBadgeEl = container.querySelector('#doc-annot-badge');
+    const annotBarEl = container.querySelector('#doc-annot-bar');
+    const viewerErrorEl = container.querySelector('#doc-viewer-error');
+    const fsToastEl = container.querySelector('#doc-fs-toast');
+
+    const stripEl = container.querySelector('#iiif-strip');
+    const stageEl = container.querySelector('#iiif-zoom-stage');
+    const surfaceEl = container.querySelector('#doc-page-surface');
+    const zoomImg = container.querySelector('#iiif-zoom-img');
+    const pdfCanvas = container.querySelector('#doc-pdf-canvas');
+    const pdfLoadingNote = container.querySelector('#doc-pdf-loading-note');
+    const annotSvg = container.querySelector('#doc-annot-svg');
+    const pageInput = container.querySelector('#doc-page-input');
+    const pageTotalEl = container.querySelector('#doc-page-total');
+    const zoomReadout = container.querySelector('#doc-zoom-readout');
+    const zoomOutBtn = container.querySelector('#doc-zoom-out');
+    const zoomInBtn = container.querySelector('#doc-zoom-in');
+    const zoomFitBtn = container.querySelector('#doc-zoom-fit');
+    const nativePdfSwitchBtn = container.querySelector('#doc-native-pdf-btn');
+    const prevBtn = container.querySelector('#iiif-prev');
+    const nextBtn = container.querySelector('#iiif-next');
+    const annotHintEl = container.querySelector('#doc-annot-hint');
+    const annotDelBtn = container.querySelector('#doc-annot-del');
+    const annotUndoBtn = container.querySelector('#doc-annot-undo');
+    const annotClearBtn = container.querySelector('#doc-annot-clear');
+    const pageLoaderEl = container.querySelector('#doc-page-loader');
+    const pageLoaderTextEl = container.querySelector('#doc-page-loader-text');
+    const stageRowEl = container.querySelector('#doc-stage-row');
+    const ocrToggleBtn = container.querySelector('#doc-ocr-toggle');
+    const ocrFindToggleBtn = container.querySelector('#doc-ocr-find-toggle');
+    const ocrSearchWrapEl = container.querySelector('#doc-ocr-search-wrap');
+    const ocrSearchInputEl = container.querySelector('#doc-ocr-search-input');
+    const ocrSearchClearEl = container.querySelector('#doc-ocr-search-clear');
+    const ocrSearchCloseEl = container.querySelector('#doc-ocr-search-close');
+    const ocrSearchMozhiBtn = container.querySelector('#doc-ocr-search-mozhi');
+    const ocrSearchMetaEl = container.querySelector('#doc-ocr-search-meta');
+    const ocrSearchNavEl = container.querySelector('#doc-ocr-search-nav');
+    const ocrMatchPrevBtn = container.querySelector('#doc-ocr-match-prev');
+    const ocrMatchNextBtn = container.querySelector('#doc-ocr-match-next');
+    const ocrResizerEl = container.querySelector('#doc-ocr-resizer');
+    const ocrPaneEl = container.querySelector('#doc-ocr-pane');
+    const ocrPrevBtn = container.querySelector('#doc-ocr-prev');
+    const ocrNextBtn = container.querySelector('#doc-ocr-next');
+    const ocrCopyBtn = container.querySelector('#doc-ocr-copy');
+    const ocrScrollEl = container.querySelector('#doc-ocr-scroll');
+    const ocrBodyEl = container.querySelector('#doc-ocr-body');
+    const ocrSurfaceEl = container.querySelector('#doc-ocr-surface');
+    const ocrLinesEl = container.querySelector('#doc-ocr-lines');
+    const ocrAnnotSvg = container.querySelector('#doc-ocr-annot-svg');
+    const bridgeAnnotSvg = container.querySelector('#doc-bridge-annot-svg');
+    const charCardsLayerEl = container.querySelector('#doc-char-cards-layer');
+    const ocrCharPopoverEl = container.querySelector('#ocr-char-popover');
+    const ocrHoverBox = container.querySelector('#doc-ocr-box-hover');
+    const ocrSelectedBox = container.querySelector('#doc-ocr-box-selected');
+
+    let pageLoaderTimer = null;
+    const showPageLoader = (msg, immediate = false) => {
+      clearTimeout(pageLoaderTimer);
+      const reveal = () => {
+        pageLoaderTimer = null;
+        if (destroyed) return;
+        if (pageLoaderTextEl && msg) pageLoaderTextEl.textContent = msg;
+        if (pageLoaderEl) pageLoaderEl.classList.remove('is-hidden');
+        if (surfaceEl) surfaceEl.classList.add('is-page-loading');
+      };
+      if (immediate) reveal();
+      else pageLoaderTimer = setTimeout(reveal, 90);
+    };
+
+    const hidePageLoader = () => {
+      clearTimeout(pageLoaderTimer);
+      pageLoaderTimer = null;
+      if (pageLoaderEl) pageLoaderEl.classList.add('is-hidden');
+      if (surfaceEl) surfaceEl.classList.remove('is-page-loading');
+    };
+
+    // Pending exact viewport center restore from shared permalink or remembered book view
+    let pendingViewport =
+      deepLink && deepLink.viewport
+        ? { ...deepLink.viewport }
+        : resumeView && resumeView.viewport
+          ? { ...resumeView.viewport }
+          : null;
+    let charEditState = null; // Unified Text / U+ Chars window currently in edit mode
+    let nextTextDefaultsToChars = false;
+    let renderCharWindows = () => {};
+    let positionCharWindows = () => {};
+    let markDragState = null;
+    let hideCharPopover = () => {};
+
+    const currentPageNum = () => (displayedIdx >= 0 ? displayedIdx + 1 : activeIdx + 1);
+
+    const isViewerFullscreen = () =>
+      Boolean(
+        viewerSection &&
+          (viewerSection.classList.contains('is-fullscreen') ||
+            document.fullscreenElement === viewerSection)
+      );
+
+    let fsToastTimer = null;
+    const showViewerToast = (msg) => {
+      if (!isViewerFullscreen()) {
+        showToast(msg);
+        return;
+      }
+      if (!fsToastEl) return;
+      fsToastEl.textContent = msg;
+      fsToastEl.classList.add('is-visible');
+      clearTimeout(fsToastTimer);
+      fsToastTimer = setTimeout(() => {
+        fsToastEl.classList.remove('is-visible');
+      }, 2400);
+    };
+
+    const setMoreMenuOpen = (open) => {
+      if (!moreMenu || !moreBtn) return;
+      moreMenu.classList.toggle('is-hidden', !open);
+      moreBtn.setAttribute('aria-expanded', String(open));
+    };
+
+    const setAnnotDrawerOpen = (open) => {
+      annotDrawerOpen = Boolean(open);
+      if (annotBarEl) annotBarEl.classList.toggle('is-hidden', !annotDrawerOpen);
+      if (annotToggleBtn) {
+        annotToggleBtn.classList.toggle('is-active', annotDrawerOpen);
+        annotToggleBtn.setAttribute('aria-expanded', String(annotDrawerOpen));
+      }
+    };
+
+    const setOcrSearchOpen = (open, focusInput = false) => {
+      ocrSearchOpen = Boolean(open);
+      if (!ocrSearchOpen && ocrSearchWrapEl && ocrSearchWrapEl.contains(document.activeElement)) {
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      }
+      if (ocrSearchWrapEl) ocrSearchWrapEl.classList.toggle('is-hidden', !ocrSearchOpen);
+      if (ocrFindToggleBtn) {
+        ocrFindToggleBtn.classList.toggle('is-active', ocrSearchOpen);
+        ocrFindToggleBtn.setAttribute('aria-expanded', String(ocrSearchOpen));
+      }
+      if (ocrSearchOpen && focusInput && ocrSearchInputEl) {
+        requestAnimationFrame(() => {
+          if (!destroyed) {
+            ocrSearchInputEl.focus();
+            ocrSearchInputEl.select();
+          }
+        });
+      }
+    };
+
+    // Captures the exact normalized (0..1000) page point currently centered in the stage viewport
+    const getViewportCenterNorm = () => {
+      if (pdfUseNative || displayedIdx < 0) return null;
+      const sRect = stageEl.getBoundingClientRect();
+      const pRect = surfaceEl.getBoundingClientRect();
+      if (!pRect.width || !pRect.height || !stageEl.clientWidth || !stageEl.clientHeight) return null;
+      if (zoomPct === 100 && stageEl.scrollTop <= 2 && stageEl.scrollLeft <= 2) return null;
+      const centerX = sRect.left + stageEl.clientWidth / 2;
+      const centerY = sRect.top + stageEl.clientHeight / 2;
+      const vx = Math.max(0, Math.min(1000, Math.round(((centerX - pRect.left) / pRect.width) * 1000)));
+      const vy = Math.max(0, Math.min(1000, Math.round(((centerY - pRect.top) / pRect.height) * 1000)));
+      return { vx, vy };
+    };
+
+    const scrollToViewportNorm = (vp, onDone) => {
+      if (!vp || pdfUseNative) {
+        if (onDone) onDone();
+        return;
+      }
+      viewportRestoreInFlight = true;
+      const applyScroll = () => {
+        if (destroyed || pdfUseNative) return false;
+        const sRect = stageEl.getBoundingClientRect();
+        const pRect = surfaceEl.getBoundingClientRect();
+        if (pRect.width < 40 || pRect.height < 40 || sRect.width < 40 || sRect.height < 40) {
+          return false;
+        }
+        const targetPageX = (vp.vx / 1000) * pRect.width;
+        const targetPageY = (vp.vy / 1000) * pRect.height;
+        const surfLeftInScroll = pRect.left - sRect.left + stageEl.scrollLeft;
+        const surfTopInScroll = pRect.top - sRect.top + stageEl.scrollTop;
+        stageEl.scrollLeft = Math.max(
+          0,
+          Math.round(surfLeftInScroll + targetPageX - stageEl.clientWidth / 2)
+        );
+        suppressScrollSyncFor(260);
+        stageEl.scrollTop = Math.max(
+          0,
+          Math.round(surfTopInScroll + targetPageY - stageEl.clientHeight / 2)
+        );
+        return true;
+      };
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          applyScroll();
+          viewportRestoreInFlight = false;
+          if (!destroyed && onDone) onDone();
+        });
+      });
+    };
+
+    const consumePendingViewportRestore = (onDone) => {
+      if (!pendingViewport) {
+        if (onDone) onDone();
+        return;
+      }
+      const vp = pendingViewport;
+      pendingViewport = null;
+      scrollToViewportNorm(vp, onDone);
+    };
+
+    const getSelectedOcrLineIdx = () => {
+      if (!ocrPaneOpen || !ocrPageData || !ocrSelectedLineId || ocrPageCanvas !== currentPageNum()) {
+        return -1;
+      }
+      for (let i = 0; i < ocrPageData.lines.length; i++) {
+        if (ocrPageData.lines[i].id === ocrSelectedLineId) return i;
+      }
+      return -1;
+    };
+
+    const buildCurrentPermalink = () => {
+      const ocrReady = Boolean(
+        ocrPaneOpen && ocrPageData && ocrPageCanvas === currentPageNum() && mode === 'iiif'
+      );
+      return buildDocumentPermalink({
+        itemId,
+        mode: mode === 'iiif' ? 'iiif' : 'pdf',
+        page: currentPageNum(),
+        zoomPct,
+        viewport: getViewportCenterNorm(),
+        fullscreen: isViewerFullscreen(),
+        annotations,
+        ocrLineIdx: ocrReady ? getSelectedOcrLineIdx() : -1,
+        ocrSel: ocrReady && activeOcrCharSel ? activeOcrCharSel : null,
+      });
+    };
+
+    const syncPermalinkBadge = () => {
+      if (!permalinkCount) return;
+      if (annotations.length > 0) {
+        permalinkCount.textContent = String(annotations.length);
+        permalinkCount.classList.remove('is-hidden');
+      } else {
+        permalinkCount.classList.add('is-hidden');
+      }
+    };
+
+    const syncBrowserPermalinkIfAnnotated = () => {
+      if (annotations.length > 0 || (deepLink && deepLink.itemId === itemId)) {
+        const url = buildCurrentPermalink();
+        const qIdx = location.protocol === 'file:' ? url.indexOf('#') : url.indexOf('?');
+        if (qIdx >= 0) replaceBrowserWithQs(url.slice(qIdx + 1));
+      }
+    };
+
+    // ---- Annotation SVG rendering & interaction (shared across Scan & OCR panes) ----
+
+    const getAnnotUnitPerPx = (svgEl) => {
+      const targetSvg = svgEl || annotSvg;
+      const rect = targetSvg.getBoundingClientRect();
+      const renderedW =
+        rect && rect.width > 40
+          ? rect.width
+          : targetSvg === ocrAnnotSvg
+            ? Math.max(240, (ocrPaneEl && ocrPaneEl.clientWidth) || 360)
+            : Math.max(320, (stageEl.clientWidth || 780) - 24) * (zoomPct / 100);
+      return 1000 / Math.max(1, renderedW);
+    };
+
+    const computeOcrAspectH = () => {
+      if (!ocrSurfaceEl) return ocrAspectH;
+      const r = ocrSurfaceEl.getBoundingClientRect();
+      if (r.width > 40 && r.height > 20) {
+        ocrAspectH = Math.max(100, Math.round((1000 * r.height) / r.width));
+      }
+      return ocrAspectH;
+    };
+
+    const isOcrAnnotReady = () =>
+      Boolean(
+        ocrPaneOpen &&
+          ocrPaneEl &&
+          ocrSurfaceEl &&
+          ocrPageData &&
+          ocrPageCanvas === currentPageNum() &&
+          mode === 'iiif'
+      );
+
+    const getMarkTarget1 = (m) => (m && m.target === 'ocr' ? 'ocr' : 'scan');
+    const getMarkTarget2 = (m) =>
+      m && (m.target2 === 'ocr' || m.target2 === 'scan') ? m.target2 : getMarkTarget1(m);
+    const isCrossPaneMark = (m) => Boolean(m && getMarkTarget1(m) !== getMarkTarget2(m));
+    const isCharCardMark = (m) => Boolean(m && m.type === 't' && m.chars);
+    const isBridgeRenderedMark = (m, ocrReady) =>
+      Boolean(ocrReady && m && !isCharCardMark(m) && (m.type === 't' || isCrossPaneMark(m)));
+
+    const normalizeSpanTargets = (mark, t1, t2) => {
+      if (t1 === t2) {
+        delete mark.target2;
+        if (t1 === 'ocr') mark.target = 'ocr';
+        else delete mark.target;
+      } else {
+        mark.target = t1;
+        mark.target2 = t2;
+      }
+    };
+
+    const surfaceElForTarget = (target) => (target === 'ocr' ? ocrSurfaceEl : surfaceEl);
+
+    const targetNormToClient = (nx, ny, target) => {
+      const surf = surfaceElForTarget(target);
+      if (!surf) return { x: 0, y: 0 };
+      const rect = surf.getBoundingClientRect();
+      return {
+        x: rect.left + (nx / 1000) * rect.width,
+        y: rect.top + (ny / 1000) * rect.height,
+      };
+    };
+
+    const clientToTargetNorm = (clientX, clientY, target) => {
+      const surf = surfaceElForTarget(target);
+      if (!surf) return { nx: 0, ny: 0 };
+      const rect = surf.getBoundingClientRect();
+      const nx = Math.max(
+        0,
+        Math.min(1000, Math.round(((clientX - rect.left) / Math.max(1, rect.width)) * 1000))
+      );
+      const ny = Math.max(
+        0,
+        Math.min(1000, Math.round(((clientY - rect.top) / Math.max(1, rect.height)) * 1000))
+      );
+      return { nx, ny };
+    };
+
+    // Resolves which pane (scan vs OCR) any annotation point lies in across the stage row.
+    const resolvePanePoint = (clientX, clientY, fallbackTarget) => {
+      if (!isOcrAnnotReady()) {
+        const pt = clientToTargetNorm(clientX, clientY, 'scan');
+        return { target: 'scan', nx: pt.nx, ny: pt.ny };
+      }
+      const sRect = stageEl.getBoundingClientRect();
+      const oRect = ocrPaneEl.getBoundingClientRect();
+      let target = fallbackTarget === 'ocr' ? 'ocr' : 'scan';
+      const inScan =
+        clientX >= sRect.left &&
+        clientX <= sRect.right &&
+        clientY >= sRect.top &&
+        clientY <= sRect.bottom;
+      const inOcr =
+        clientX >= oRect.left &&
+        clientX <= oRect.right &&
+        clientY >= oRect.top &&
+        clientY <= oRect.bottom;
+      if (inOcr && !inScan) {
+        target = 'ocr';
+      } else if (inScan && !inOcr) {
+        target = 'scan';
+      } else if (!inScan && !inOcr) {
+        const sideBySide = oRect.width > 0 && oRect.left >= sRect.right - 20;
+        if (sideBySide) {
+          target = clientX >= (sRect.right + oRect.left) / 2 ? 'ocr' : 'scan';
+        } else {
+          target = clientY >= (sRect.bottom + oRect.top) / 2 ? 'ocr' : 'scan';
+        }
+      }
+      const pt = clientToTargetNorm(clientX, clientY, target);
+      return { target, nx: pt.nx, ny: pt.ny };
+    };
+
+    const computeLineCurveGeom = (sx1, sy1, sx2, sy2, curveVal, curveShiftVal) => {
+      const dx = sx2 - sx1;
+      const dy = sy2 - sy1;
+      const dist = Math.hypot(dx, dy);
+      const midX = (sx1 + sx2) / 2;
+      const midY = (sy1 + sy2) / 2;
+      const c = Number(curveVal) || 0;
+      const ct = c ? Number(curveShiftVal) || 0 : 0;
+      if (!c || dist < 1e-3) {
+        return {
+          dist,
+          curved: false,
+          cx: midX,
+          cy: midY,
+          mx: midX,
+          my: midY,
+          endAng: Math.atan2(dy, dx),
+        };
+      }
+      const tx = dx / dist;
+      const ty = dy / dist;
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const sagitta = (c / 250) * dist;
+      const shift = (ct / 250) * dist;
+      const mx = midX + tx * shift + nx * sagitta;
+      const my = midY + ty * shift + ny * sagitta;
+      const cx = midX + 2 * tx * shift + 2 * nx * sagitta;
+      const cy = midY + 2 * ty * shift + 2 * ny * sagitta;
+      return {
+        dist,
+        curved: true,
+        cx,
+        cy,
+        mx,
+        my,
+        endAng: Math.atan2(sy2 - cy, sx2 - cx),
+      };
+    };
+
+    const renderGeometrySvg = (m, idx, isDraft, sx1, sy1, sx2, sy2, uPerPx, extraCls = '') => {
+      const colKey = m.color || 'r';
+      const pal = ANNOT_PALETTE[colKey] || ANNOT_PALETTE.r;
+      const isSel = !isDraft && idx === selectedAnnotIdx;
+      const cls = `annot-mark${extraCls ? ' ' + extraCls : ''} annot-c-${colKey}${isSel ? ' is-selected' : ''}`;
+      const dataAttr = isDraft ? 'data-draft="1"' : `data-annot-idx="${idx}"`;
+
+      // Constant screen-pixel dimensions irrespective of page zoom (50% to 2000%) or modal width
+      const handleR = (5.5 * uPerPx).toFixed(2);
+      const handleSw = (1.8 * uPerPx).toFixed(2);
+      const hitW = (15 * uPerPx).toFixed(2);
+      const renderHandle = (hx, hy, name) =>
+        `<circle class="annot-handle" data-annot-idx="${idx}" data-handle="${name}" cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="${handleR}" fill="#faf7f2" stroke="#1f7a8c" stroke-width="${handleSw}" />`;
+      const midR = 5.6 * uPerPx;
+      const midHitR = (10 * uPerPx).toFixed(2);
+      const renderMidHandle = (hx, hy, isCurved) => {
+        const dPts = `M ${hx.toFixed(1)} ${(hy - midR).toFixed(1)} L ${(hx + midR).toFixed(1)} ${hy.toFixed(1)} L ${hx.toFixed(1)} ${(hy + midR).toFixed(1)} L ${(hx - midR).toFixed(1)} ${hy.toFixed(1)} Z`;
+        const fill = isCurved ? '#f59e0b' : '#fffbeb';
+        return `<g class="annot-handle annot-handle-mid" data-annot-idx="${idx}" data-handle="mid"><title>Drag to curve · double-click to straighten</title><circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="${midHitR}" fill="transparent" /><path class="annot-mid-diamond" d="${dPts}" fill="${fill}" stroke="#d97706" stroke-width="${handleSw}" stroke-linejoin="round" /></g>`;
+      };
+
+      if (m.type === 'b') {
+        const rx = Math.min(sx1, sx2);
+        const ry = Math.min(sy1, sy2);
+        const rw = Math.max(1, Math.abs(sx2 - sx1));
+        const rh = Math.max(1, Math.abs(sy2 - sy1));
+        const cornerR = (3 * uPerPx).toFixed(2);
+        const haloW = (5.2 * uPerPx).toFixed(2);
+        const mainW = (2.6 * uPerPx).toFixed(2);
+        const handles = isSel
+          ? [
+              renderHandle(rx, ry, 'nw'),
+              renderHandle(rx + rw, ry, 'ne'),
+              renderHandle(rx, ry + rh, 'sw'),
+              renderHandle(rx + rw, ry + rh, 'se'),
+            ].join('')
+          : '';
+        return `
+          <g class="${cls} annot-box-mark" ${dataAttr}>
+            <rect class="annot-hit-stroke" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="${cornerR}" fill="none" stroke="transparent" stroke-width="${hitW}" />
+            <rect class="annot-halo" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="${cornerR}" fill="none" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" />
+            <rect class="annot-ink-box" x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" rx="${cornerR}" fill="${pal.fill}" stroke="${pal.stroke}" stroke-width="${mainW}" />
+            ${handles}
+          </g>
+        `;
+      }
+
+      if (m.type === 'u') {
+        const haloW = (5.6 * uPerPx).toFixed(2);
+        const mainW = (2.8 * uPerPx).toFixed(2);
+        const cg = computeLineCurveGeom(sx1, sy1, sx2, sy2, m.c, m.ct);
+        const handles = isSel
+          ? renderHandle(sx1, sy1, 'p1') + renderMidHandle(cg.mx, cg.my, cg.curved) + renderHandle(sx2, sy2, 'p2')
+          : '';
+        if (cg.curved) {
+          const d = `M ${sx1.toFixed(1)} ${sy1.toFixed(1)} Q ${cg.cx.toFixed(1)} ${cg.cy.toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)}`;
+          return `
+            <g class="${cls} annot-underline-mark" ${dataAttr}>
+              <path d="${d}" fill="none" stroke="transparent" stroke-width="${hitW}" stroke-linecap="round" />
+              <path class="annot-halo" d="${d}" fill="none" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
+              <path class="annot-ink-stroke" d="${d}" fill="none" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
+              ${handles}
+            </g>
+          `;
+        }
+        return `
+          <g class="${cls} annot-underline-mark" ${dataAttr}>
+            <line x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${sx2.toFixed(1)}" y2="${sy2.toFixed(1)}" stroke="transparent" stroke-width="${hitW}" stroke-linecap="round" />
+            <line class="annot-halo" x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${sx2.toFixed(1)}" y2="${sy2.toFixed(1)}" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
+            <line class="annot-ink-stroke" x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${sx2.toFixed(1)}" y2="${sy2.toFixed(1)}" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
+            ${handles}
+          </g>
+        `;
+      }
+
+      if (m.type === 't') {
+        if (m.chars) return '';
+        const lines = String(m.text || '')
+          .split('\n')
+          .filter((ln, li, arr) => ln.length > 0 || (li > 0 && li < arr.length - 1));
+        const safeLines = lines.length ? lines : [' '];
+        const fontSize = (13.5 * uPerPx).toFixed(2);
+        const strokeW = (1.6 * uPerPx).toFixed(2);
+        const rx = (4.5 * uPerPx).toFixed(2);
+        const tspans = safeLines
+          .map(
+            (ln, li) =>
+              `<tspan x="${sx1.toFixed(1)}" dy="${li === 0 ? '0' : '1.3em'}">${escapeHtml(ln)}</tspan>`
+          )
+          .join('');
+        return `
+          <g class="${cls} annot-text-mark" ${dataAttr} data-anchor-x="${sx1.toFixed(2)}" data-anchor-y="${sy1.toFixed(2)}">
+            <rect class="annot-halo annot-text-bg annot-ink-stroke" x="${sx1.toFixed(1)}" y="${sy1.toFixed(1)}" width="${(80 * uPerPx).toFixed(1)}" height="${(24 * uPerPx).toFixed(1)}" rx="${rx}" fill="rgba(250, 247, 242, 0.94)" stroke="${pal.stroke}" stroke-width="${strokeW}" />
+            <text class="annot-text-label annot-ink-fill" x="${sx1.toFixed(1)}" y="${sy1.toFixed(1)}" fill="${pal.stroke}" style="font-size:${fontSize}px">${tspans}</text>
+          </g>
+        `;
+      }
+
+      // Arrow ('a'): straight or quadratic Bezier shaft + crisp constant-screen-size triangular arrowhead
+      const cg = computeLineCurveGeom(sx1, sy1, sx2, sy2, m.c, m.ct);
+      const dist = cg.dist;
+      const ang = cg.endAng;
+      const headLen = Math.min(16 * uPerPx, Math.max(7 * uPerPx, dist * 0.6));
+      const headW = headLen * 0.44;
+      const lx = sx2 - Math.cos(ang) * headLen - Math.sin(ang) * headW;
+      const ly = sy2 - Math.sin(ang) * headLen + Math.cos(ang) * headW;
+      const rx = sx2 - Math.cos(ang) * headLen + Math.sin(ang) * headW;
+      const ry = sy2 - Math.sin(ang) * headLen - Math.cos(ang) * headW;
+      const pts = `${sx2.toFixed(1)},${sy2.toFixed(1)} ${lx.toFixed(1)},${ly.toFixed(1)} ${rx.toFixed(1)},${ry.toFixed(1)}`;
+      const haloW = (5.2 * uPerPx).toFixed(2);
+      const headHaloW = (2.4 * uPerPx).toFixed(2);
+      const mainW = (2.6 * uPerPx).toFixed(2);
+      const arrowHandles = isSel
+        ? renderHandle(sx1, sy1, 'p1') + renderMidHandle(cg.mx, cg.my, cg.curved) + renderHandle(sx2, sy2, 'p2')
+        : '';
+      if (cg.curved) {
+        // Trim curved shaft back along exact Bezier tangent via de Casteljau subdivision
+        const endTangLen = 2 * Math.hypot(sx2 - cg.cx, sy2 - cg.cy);
+        const dt = Math.min(0.35, (headLen * 0.72) / Math.max(1e-3, endTangLen));
+        const t = Math.max(0.05, 1 - dt);
+        const subCx = (1 - t) * sx1 + t * cg.cx;
+        const subCy = (1 - t) * sy1 + t * cg.cy;
+        const shaftEndX = (1 - t) * (1 - t) * sx1 + 2 * (1 - t) * t * cg.cx + t * t * sx2;
+        const shaftEndY = (1 - t) * (1 - t) * sy1 + 2 * (1 - t) * t * cg.cy + t * t * sy2;
+        const hitD = `M ${sx1.toFixed(1)} ${sy1.toFixed(1)} Q ${cg.cx.toFixed(1)} ${cg.cy.toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)}`;
+        const shaftD = `M ${sx1.toFixed(1)} ${sy1.toFixed(1)} Q ${subCx.toFixed(1)} ${subCy.toFixed(1)} ${shaftEndX.toFixed(1)} ${shaftEndY.toFixed(1)}`;
+        return `
+          <g class="${cls} annot-arrow-mark" ${dataAttr}>
+            <path d="${hitD}" fill="none" stroke="transparent" stroke-width="${hitW}" stroke-linecap="round" />
+            <path class="annot-halo" d="${shaftD}" fill="none" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
+            <polygon class="annot-halo" points="${pts}" fill="rgba(255,255,255,0.78)" stroke="rgba(255,255,255,0.78)" stroke-width="${headHaloW}" stroke-linejoin="round" />
+            <path class="annot-ink-stroke" d="${shaftD}" fill="none" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
+            <polygon class="annot-ink-fill" points="${pts}" fill="${pal.stroke}" />
+            ${arrowHandles}
+          </g>
+        `;
+      }
+      const shaftEndX = sx2 - Math.cos(ang) * headLen * 0.72;
+      const shaftEndY = sy2 - Math.sin(ang) * headLen * 0.72;
+      return `
+        <g class="${cls} annot-arrow-mark" ${dataAttr}>
+          <line x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${sx2.toFixed(1)}" y2="${sy2.toFixed(1)}" stroke="transparent" stroke-width="${hitW}" stroke-linecap="round" />
+          <line class="annot-halo" x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${shaftEndX.toFixed(1)}" y2="${shaftEndY.toFixed(1)}" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
+          <polygon class="annot-halo" points="${pts}" fill="rgba(255,255,255,0.78)" stroke="rgba(255,255,255,0.78)" stroke-width="${headHaloW}" stroke-linejoin="round" />
+          <line class="annot-ink-stroke" x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${shaftEndX.toFixed(1)}" y2="${shaftEndY.toFixed(1)}" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
+          <polygon class="annot-ink-fill" points="${pts}" fill="${pal.stroke}" />
+          ${arrowHandles}
+        </g>
+      `;
+    };
+
+    const renderMarkSvg = (m, idx, isDraft, uPerPx, surfAspectH) => {
+      const sx1 = m.x1;
+      const sy1 = (m.y1 * surfAspectH) / 1000;
+      const sx2 = m.x2;
+      const sy2 = (m.y2 * surfAspectH) / 1000;
+      return renderGeometrySvg(m, idx, isDraft, sx1, sy1, sx2, sy2, uPerPx);
+    };
+
+    let bridgeScrollRaf = 0;
+
+    const sizeTextPillsInSvg = (svgEl, uPerPx) => {
+      if (!svgEl) return;
+      svgEl.querySelectorAll('.annot-text-mark').forEach((g) => {
+        const textEl = g.querySelector('.annot-text-label');
+        const bgEl = g.querySelector('.annot-text-bg');
+        if (!textEl || !bgEl) return;
+        try {
+          textEl.removeAttribute('transform');
+          const bb = textEl.getBBox();
+          if (bb.width > 0 && bb.height > 0) {
+            const padX = 7 * uPerPx;
+            const padY = 4 * uPerPx;
+            const ax = parseFloat(g.dataset.anchorX);
+            const ay = parseFloat(g.dataset.anchorY);
+            if (Number.isFinite(ax) && Number.isFinite(ay)) {
+              const tx = ax + padX - bb.x;
+              const ty = ay + padY - bb.y;
+              textEl.setAttribute('transform', `translate(${tx.toFixed(2)}, ${ty.toFixed(2)})`);
+              bgEl.setAttribute('x', ax.toFixed(1));
+              bgEl.setAttribute('y', ay.toFixed(1));
+            } else {
+              bgEl.setAttribute('x', (bb.x - padX).toFixed(1));
+              bgEl.setAttribute('y', (bb.y - padY).toFixed(1));
+            }
+            bgEl.setAttribute('width', (bb.width + padX * 2).toFixed(1));
+            bgEl.setAttribute('height', (bb.height + padY * 2).toFixed(1));
+          }
+        } catch (_) {}
+      });
+    };
+
+    const renderBridgeMarks = () => {
+      if (!bridgeAnnotSvg || !stageRowEl) return;
+      const pg = currentPageNum();
+      const ocrReady = isOcrAnnotReady();
+      if (!ocrReady) {
+        if (bridgeAnnotSvg.innerHTML) bridgeAnnotSvg.innerHTML = '';
+        return;
+      }
+      const bridgeItems = [];
+      for (let i = 0; i < annotations.length; i++) {
+        const ann = annotations[i];
+        if (ann.page === pg && isBridgeRenderedMark(ann, ocrReady)) {
+          if (charEditState && charEditState.mode === 'edit' && charEditState.editIdx === i) {
+            continue;
+          }
+          bridgeItems.push({ ann, idx: i, isDraft: false });
+        }
+      }
+      if (draftAnnot && draftAnnot.page === pg && isBridgeRenderedMark(draftAnnot, ocrReady)) {
+        bridgeItems.push({ ann: draftAnnot, idx: -1, isDraft: true });
+      }
+      if (bridgeItems.length === 0) {
+        if (bridgeAnnotSvg.innerHTML) bridgeAnnotSvg.innerHTML = '';
+        return;
+      }
+      const rowRect = stageRowEl.getBoundingClientRect();
+      const stageRect = stageEl.getBoundingClientRect();
+      const ocrPaneRect = ocrPaneEl.getBoundingClientRect();
+      const scanRect = surfaceEl.getBoundingClientRect();
+      const ocrRect = ocrSurfaceEl.getBoundingClientRect();
+      if (
+        rowRect.width < 20 ||
+        rowRect.height < 20 ||
+        scanRect.width < 20 ||
+        ocrRect.width < 20
+      ) {
+        return;
+      }
+      const toRowPt = (nx, ny, target) => {
+        const sr = target === 'ocr' ? ocrRect : scanRect;
+        return {
+          x: sr.left - rowRect.left + (nx / 1000) * sr.width,
+          y: sr.top - rowRect.top + (ny / 1000) * sr.height,
+        };
+      };
+      const scanVisLeft = stageRect.left - rowRect.left;
+      const scanVisRight = stageRect.right - rowRect.left;
+      const ocrVisLeft = ocrPaneRect.left - rowRect.left;
+      const ocrVisRight = ocrPaneRect.right - rowRect.left;
+      const sideBySide = ocrPaneRect.width > 0 && ocrPaneRect.left >= stageRect.right - 20;
+      const divX = (scanVisRight + ocrVisLeft) / 2;
+
+      const parts = [];
+      for (let i = 0; i < bridgeItems.length; i++) {
+        const { ann, idx, isDraft } = bridgeItems[i];
+        const t1 = getMarkTarget1(ann);
+        const p1 = toRowPt(ann.x1, ann.y1, t1);
+        if (ann.type === 't') {
+          // Hide zoomed-out-of-view text notes whose anchor scrolled horizontally out of their own pane
+          if (t1 === 'scan' && (p1.x < scanVisLeft - 8 || p1.x > scanVisRight + 12)) continue;
+          if (t1 === 'ocr' && (p1.x < ocrVisLeft - 12 || p1.x > ocrVisRight + 8)) continue;
+          parts.push(renderGeometrySvg(ann, idx, isDraft, p1.x, p1.y, p1.x, p1.y, 1, 'annot-bridge-mark'));
+        } else {
+          const p2 = toRowPt(ann.x2, ann.y2, getMarkTarget2(ann));
+          parts.push(renderGeometrySvg(ann, idx, isDraft, p1.x, p1.y, p2.x, p2.y, 1, 'annot-bridge-mark'));
+        }
+      }
+      bridgeAnnotSvg.setAttribute(
+        'viewBox',
+        `0 0 ${Math.round(rowRect.width)} ${Math.round(rowRect.height)}`
+      );
+      bridgeAnnotSvg.innerHTML = parts.join('');
+      sizeTextPillsInSvg(bridgeAnnotSvg, 1);
+
+      // Automatically tag Text marks whose rendered pill crosses the Scan/OCR divider so permalinks preserve OCR+Expanded view
+      if (sideBySide) {
+        bridgeAnnotSvg.querySelectorAll('.annot-text-mark[data-annot-idx]').forEach((g) => {
+          const idx = Number(g.dataset.annotIdx);
+          const ann = annotations[idx];
+          const bgEl = g.querySelector('.annot-text-bg');
+          if (!ann || !bgEl) return;
+          const bx = parseFloat(bgEl.getAttribute('x') || '0');
+          const bw = parseFloat(bgEl.getAttribute('width') || '0');
+          const t1 = getMarkTarget1(ann);
+          if (bw > 0 && bx < divX && bx + bw > divX) {
+            ann.target = t1;
+            ann.target2 = t1 === 'scan' ? 'ocr' : 'scan';
+          } else {
+            delete ann.target2;
+            if (t1 === 'ocr') ann.target = 'ocr';
+            else delete ann.target;
+          }
+        });
+      }
+    };
+
+    const scheduleBridgeRender = () => {
+      if (destroyed || bridgeScrollRaf) return;
+      const pg = currentPageNum();
+      const ocrReady = isOcrAnnotReady();
+      const hasCharCards = Boolean(
+        charEditState || annotations.some((a) => a.page === pg && isCharCardMark(a))
+      );
+      const hasBridge =
+        ocrReady &&
+        ((draftAnnot && draftAnnot.page === pg && isBridgeRenderedMark(draftAnnot, ocrReady)) ||
+          annotations.some((a) => a.page === pg && isBridgeRenderedMark(a, ocrReady)));
+      if (!hasBridge && !hasCharCards) return;
+      bridgeScrollRaf = requestAnimationFrame(() => {
+        bridgeScrollRaf = 0;
+        if (!destroyed) {
+          if (hasBridge) renderBridgeMarks();
+          if (hasCharCards) positionCharWindows();
+        }
+      });
+    };
+
+    const syncThumbAnnotBadges = () => {
+      if (!stripEl) return;
+      const annotatedPages = new Set(annotations.map((a) => a.page));
+      stripEl.querySelectorAll('.iiif-thumb-btn').forEach((b) => {
+        const pg = Number(b.dataset.pageIdx) + 1;
+        b.classList.toggle('has-annot', annotatedPages.has(pg));
+      });
+    };
+
+    const renderAnnotations = () => {
+      const pg = currentPageNum();
+      const scanUPerPx = getAnnotUnitPerPx(annotSvg);
+      const ocrReady = isOcrAnnotReady();
+      const curOcrAspectH = ocrReady ? computeOcrAspectH() : ocrAspectH;
+      const ocrUPerPx = ocrReady ? getAnnotUnitPerPx(ocrAnnotSvg) : 1;
+      const scanParts = [];
+      const ocrParts = [];
+      let pageCount = 0;
+
+      for (let i = 0; i < annotations.length; i++) {
+        const ann = annotations[i];
+        if (ann.page !== pg) continue;
+        pageCount++;
+        if (isCharCardMark(ann)) continue;
+        if (charEditState && charEditState.mode === 'edit' && charEditState.editIdx === i) {
+          continue;
+        }
+        if (isBridgeRenderedMark(ann, ocrReady)) continue;
+        if (isCrossPaneMark(ann)) continue;
+        if (ann.target === 'ocr') {
+          if (ocrReady) ocrParts.push(renderMarkSvg(ann, i, false, ocrUPerPx, curOcrAspectH));
+        } else {
+          scanParts.push(renderMarkSvg(ann, i, false, scanUPerPx, aspectH));
+        }
+      }
+      if (draftAnnot && draftAnnot.page === pg && !isBridgeRenderedMark(draftAnnot, ocrReady)) {
+        if (draftAnnot.target === 'ocr') {
+          if (ocrReady) ocrParts.push(renderMarkSvg(draftAnnot, -1, true, ocrUPerPx, curOcrAspectH));
+        } else {
+          scanParts.push(renderMarkSvg(draftAnnot, -1, true, scanUPerPx, aspectH));
+        }
+      }
+
+      annotSvg.setAttribute('viewBox', `0 0 1000 ${aspectH}`);
+      annotSvg.innerHTML = scanParts.join('');
+      sizeTextPillsInSvg(annotSvg, scanUPerPx);
+
+      if (ocrAnnotSvg) {
+        ocrAnnotSvg.setAttribute('viewBox', `0 0 1000 ${curOcrAspectH}`);
+        ocrAnnotSvg.innerHTML = ocrReady ? ocrParts.join('') : '';
+        if (ocrReady) sizeTextPillsInSvg(ocrAnnotSvg, ocrUPerPx);
+      }
+      renderBridgeMarks();
+      renderCharWindows();
+
+      if (selectedAnnotIdx >= 0 && (!annotations[selectedAnnotIdx] || annotations[selectedAnnotIdx].page !== pg)) {
+        selectedAnnotIdx = -1;
+      }
+      annotDelBtn.disabled = selectedAnnotIdx < 0;
+      annotDelBtn.classList.toggle('is-hidden', selectedAnnotIdx < 0);
+      annotUndoBtn.disabled = pageCount === 0;
+      annotUndoBtn.classList.toggle('is-hidden', pageCount === 0);
+      annotClearBtn.disabled = pageCount === 0;
+      annotClearBtn.classList.toggle('is-hidden', pageCount === 0);
+
+      if (annotBadgeEl) {
+        if (annotations.length > 0) {
+          annotBadgeEl.textContent = String(annotations.length);
+          annotBadgeEl.classList.remove('is-hidden');
+        } else {
+          annotBadgeEl.classList.add('is-hidden');
+        }
+      }
+
+      if (selectedAnnotIdx >= 0) {
+        const selMark = annotations[selectedAnnotIdx];
+        if (selMark && selMark.type === 't') {
+          annotHintEl.textContent = selMark.chars
+            ? 'Click to edit · drag to move / resize'
+            : 'Click to edit · drag to move';
+        } else if (selMark && (selMark.type === 'a' || selMark.type === 'u')) {
+          annotHintEl.textContent = 'Drag ◆ to curve · dbl-click reset';
+        } else {
+          annotHintEl.textContent = 'Drag to move · handles resize';
+        }
+      } else if (activeTool === 't') {
+        annotHintEl.textContent = nextTextDefaultsToChars
+          ? ocrPaneOpen
+            ? 'Click scan or OCR to place U+ Chars'
+            : 'Click scan to place U+ Chars'
+          : ocrPaneOpen
+            ? 'Click scan or OCR to add text / U+ Chars'
+            : 'Click scan to add text / U+ Chars';
+      } else if (activeTool !== 'pan') {
+        const names = { b: 'box', u: 'underline', a: 'arrow' };
+        annotHintEl.textContent = `Drag to draw ${names[activeTool]}`;
+      } else if (pageCount > 0) {
+        annotHintEl.textContent =
+          annotations.length > pageCount
+            ? `${pageCount} on p. ${pg} · ${annotations.length} total`
+            : `${pageCount} ${pageCount === 1 ? 'mark' : 'marks'} on p. ${pg}`;
+      } else if (annotations.length > 0) {
+        annotHintEl.textContent = `${annotations.length} total across book`;
+      } else {
+        annotHintEl.textContent = 'Pick a tool (B/U/A/T)';
+      }
+
+      syncPermalinkBadge();
+      syncThumbAnnotBadges();
+    };
+
+    let applyFitHeight = () => {};
+    const setSurfaceAspect = (natW, natH) => {
+      if (!natW || !natH) return;
+      const nextH = Math.max(100, Math.round((1000 * natH) / natW));
+      if (nextH !== aspectH) {
+        aspectH = nextH;
+        if (fitMode === 'height') {
+          applyFitHeight();
+        } else {
+          renderAnnotations();
+        }
+      } else if (fitMode === 'height') {
+        applyFitHeight();
+      }
+    };
+
+    let suppressStageClickUntil = 0;
+
+    // Collects visible bounding boxes of the active selected OCR line (scan highlight & OCR line)
+    // in #doc-stage-row coordinates so floating annotation boxes never obscure the selected line.
+    const getSelectedLineRectsInRow = () => {
+      if (!stageRowEl) return [];
+      const rowRect = stageRowEl.getBoundingClientRect();
+      if (rowRect.width < 20 || rowRect.height < 20) return [];
+      const out = [];
+      const addRect = (r) => {
+        if (!r || r.width < 2 || r.height < 2) return;
+        const left = Math.max(0, r.left - rowRect.left);
+        const right = Math.min(rowRect.width, r.right - rowRect.left);
+        const top = Math.max(0, r.top - rowRect.top);
+        const bottom = Math.min(rowRect.height, r.bottom - rowRect.top);
+        if (right > left + 1 && bottom > top + 1) out.push({ left, right, top, bottom });
+      };
+      if (ocrSelectedBox && ocrSelectedBox.classList.contains('is-shown')) {
+        addRect(ocrSelectedBox.getBoundingClientRect());
+      }
+      if (ocrPaneOpen && ocrLinesEl) {
+        const selEl = ocrLinesEl.querySelector('.ocr-line.is-selected');
+        if (selEl) addRect(selEl.getBoundingClientRect());
+      }
+      return out;
+    };
+
+    const targetNormToRow = (nx, ny, target) => {
+      if (!stageRowEl) return null;
+      const surf = surfaceElForTarget(target);
+      if (!surf) return null;
+      const rowRect = stageRowEl.getBoundingClientRect();
+      const sr = surf.getBoundingClientRect();
+      if (rowRect.width < 20 || rowRect.height < 20 || sr.width < 20 || sr.height < 20) return null;
+      return {
+        x: sr.left - rowRect.left + (nx / 1000) * sr.width,
+        y: sr.top - rowRect.top + (ny / 1000) * sr.height,
+      };
+    };
+
+    const findRenderedTextPillBg = (idx) => {
+      const svgs = [bridgeAnnotSvg, annotSvg, ocrAnnotSvg];
+      for (let i = 0; i < svgs.length; i++) {
+        const s = svgs[i];
+        if (!s) continue;
+        const bg = s.querySelector(`.annot-text-mark[data-annot-idx="${idx}"] .annot-text-bg`);
+        if (bg) return bg;
+      }
+      return null;
+    };
+
+    // Returns visible placement bounds { minX, maxX, minY, maxY } in #doc-stage-row px
+    // for the clicked scan/OCR pane so near-edge clicks flip cleanly to right/bottom corners.
+    const getAnchorPaneBounds = (target, ax, ay) => {
+      const pad = 6;
+      if (!stageRowEl) {
+        return { minX: pad, maxX: 800, minY: pad, maxY: 600 };
+      }
+      const rowRect = stageRowEl.getBoundingClientRect();
+      const rowW = Math.max(200, rowRect.width);
+      const rowH = Math.max(140, rowRect.height);
+      const ocrReady = isOcrAnnotReady();
+      if (target === 'ocr' && ocrReady && ocrPaneEl) {
+        const oRect = ocrPaneEl.getBoundingClientRect();
+        return {
+          minX: Math.max(pad, Math.round(oRect.left - rowRect.left + pad)),
+          maxX: Math.min(rowW - pad, Math.round(oRect.right - rowRect.left - pad)),
+          minY: pad,
+          maxY: Math.min(rowH - pad, Math.round(oRect.bottom - rowRect.top - pad)),
+        };
+      }
+      const stRect = stageEl ? stageEl.getBoundingClientRect() : rowRect;
+      const scRect = surfaceEl ? surfaceEl.getBoundingClientRect() : stRect;
+      const stageLeft = Math.max(pad, Math.round(stRect.left - rowRect.left + pad));
+      const stageRight = Math.min(rowW - pad, Math.round(stRect.right - rowRect.left - pad));
+      const stageBottom = Math.min(rowH - pad, Math.round(stRect.bottom - rowRect.top - pad));
+      const scanRight = Math.round(scRect.right - rowRect.left);
+      const scanBottom = Math.round(scRect.bottom - rowRect.top);
+      const maxX =
+        scRect.width > 120 && ax <= scanRight + 6
+          ? Math.min(stageRight, Math.max(stageLeft + 180, scanRight))
+          : stageRight;
+      const maxY =
+        scRect.height > 160 && ay <= scanBottom + 6
+          ? Math.min(stageBottom, Math.max(pad + 120, scanBottom))
+          : stageBottom;
+      return { minX: stageLeft, maxX, minY: pad, maxY };
+    };
+
+    // Chooses which corner of the box locks onto the click point (ax, ay):
+    // top-left by default, top-right near the right edge, bottom-left near the bottom,
+    // and bottom-right near the bottom-right corner (growing upward from the click).
+    const computeCornerAnchor = (ax, ay, cardW, cardH, bounds) => {
+      const spaceRight = bounds.maxX - ax;
+      const spaceLeft = ax - bounds.minX;
+      const spaceBelow = bounds.maxY - ay;
+      const spaceAbove = ay - bounds.minY;
+      const anchorX = spaceRight >= cardW || spaceRight >= spaceLeft ? 'left' : 'right';
+      const anchorY = spaceBelow >= cardH || spaceBelow >= spaceAbove ? 'top' : 'bottom';
+      return { anchorX, anchorY };
+    };
+
+    // Places a floating annotation box strictly inside the visible stage area, never hiding the
+    // clicked line (or any selected line). Strongly prefers appearing just BELOW the clicked line,
+    // flipping ABOVE the line only when there is not enough space below.
+    const computeSafeCardPlacement = ({ desiredLeft, desiredTop, cardW, cardH, minH = 110, anchorLine = null }) => {
+      const pad = 8;
+      const gap = 6;
+      if (!stageRowEl) {
+        return {
+          left: Math.max(pad, desiredLeft),
+          top: Math.max(pad, desiredTop),
+          maxCardH: cardH,
+          placement: 'below',
+          anchorBottom: null,
+        };
+      }
+      const rowRect = stageRowEl.getBoundingClientRect();
+      const rowW = Math.max(200, rowRect.width);
+      const rowH = Math.max(140, rowRect.height);
+      const w = Math.min(cardW, Math.max(180, rowW - pad * 2));
+      const left = Math.max(pad, Math.min(rowW - w - pad, Math.round(desiredLeft)));
+      const visTop = pad;
+      const visBottom = Math.max(pad + minH, rowH - pad);
+
+      const selRects = getSelectedLineRectsInRow().filter(
+        (f) => f.right > left && f.left < left + w && f.bottom > visTop && f.top < visBottom
+      );
+
+      // Anchor on the clicked line (merging with any overlapping selected line)
+      let band = anchorLine ? { top: anchorLine.top, bottom: anchorLine.bottom } : null;
+      const otherSel = [];
+      for (const f of selRects) {
+        if (band && f.top <= band.bottom + gap && f.bottom >= band.top - gap) {
+          band.top = Math.min(band.top, f.top);
+          band.bottom = Math.max(band.bottom, f.bottom);
+        } else {
+          otherSel.push(f);
+        }
+      }
+      if (!band && otherSel.length) {
+        band = {
+          top: Math.min(...otherSel.map((f) => f.top)),
+          bottom: Math.max(...otherSel.map((f) => f.bottom)),
+        };
+        otherSel.length = 0;
+      }
+
+      if (!band) {
+        const maxAvail = Math.max(minH, visBottom - visTop);
+        const useH = Math.min(cardH, maxAvail);
+        const top = Math.max(visTop, Math.min(visBottom - useH, Math.round(desiredTop)));
+        return {
+          left,
+          top,
+          maxCardH: Math.max(minH, visBottom - top),
+          placement: 'below',
+          anchorBottom: null,
+        };
+      }
+
+      const belowTop = Math.max(visTop, Math.round(band.bottom + gap));
+      const aboveBottom = Math.min(visBottom, Math.round(band.top - gap));
+
+      let belowLimit = visBottom;
+      let aboveLimit = visTop;
+      for (const f of otherSel) {
+        if (f.top - gap >= belowTop) belowLimit = Math.min(belowLimit, Math.round(f.top - gap));
+        if (f.bottom + gap <= aboveBottom) aboveLimit = Math.max(aboveLimit, Math.round(f.bottom + gap));
+      }
+
+      const availBelow = Math.max(0, belowLimit - belowTop);
+      const availAbove = Math.max(0, aboveBottom - aboveLimit);
+
+      // 1. Prefer appearing directly BELOW the clicked line whenever it fits
+      if (availBelow >= cardH) {
+        return {
+          left,
+          top: belowTop,
+          maxCardH: Math.max(minH, availBelow),
+          placement: 'below',
+          anchorBottom: null,
+        };
+      }
+      // 2. Otherwise appear directly ABOVE the clicked line if there is space above
+      if (availAbove >= cardH) {
+        return {
+          left,
+          top: Math.max(aboveLimit, Math.round(aboveBottom - cardH)),
+          maxCardH: Math.max(minH, availAbove),
+          placement: 'above',
+          anchorBottom: aboveBottom,
+        };
+      }
+      // 3. Tight viewport fallback: prefer below if >= minH & at least as tall as above, else above
+      if (availBelow >= minH && availBelow >= availAbove) {
+        return {
+          left,
+          top: belowTop,
+          maxCardH: Math.max(minH, availBelow),
+          placement: 'below',
+          anchorBottom: null,
+        };
+      }
+      if (availAbove >= availBelow) {
+        const capped = Math.max(minH, availAbove);
+        return {
+          left,
+          top: Math.max(aboveLimit, Math.round(aboveBottom - capped)),
+          maxCardH: capped,
+          placement: 'above',
+          anchorBottom: aboveBottom,
+        };
+      }
+      return {
+        left,
+        top: belowTop,
+        maxCardH: Math.max(minH, availBelow),
+        placement: 'below',
+        anchorBottom: null,
+      };
+    };
+
+    const renderCharRowsData = (rawText) => {
+      const clean = String(rawText || '').replace(/\r\n/g, '\n').trim();
+      const items = P.describeUnicodeChars(clean);
+      const total = items.length;
+      const samplePts = Array.from(clean.replace(/\s+/g, ' ').trim());
+      const sampleStr =
+        samplePts.length > 14 ? `${samplePts.slice(0, 14).join('')}…` : samplePts.join('');
+      const countLabel = total > 0 ? `${total} ${total === 1 ? 'char' : 'chars'}` : '';
+      const rowsHtml = total
+        ? items
+            .map((c) => {
+              const glyphCell = c.isFormat
+                ? `<span class="ocr-char-badge">${escapeHtml(c.badge)}</span>`
+                : `<span class="ocr-char-glyph${c.isCombining ? ' is-combining' : ''}">${escapeHtml(c.display)}</span>`;
+              return `
+                <div class="ocr-char-row${c.isFormat ? ' is-format' : ''}">
+                  ${glyphCell}
+                  <span class="ocr-char-hex">U+${c.hex}</span>
+                  <span class="ocr-char-name">${escapeHtml(c.name)}</span>
+                </div>
+              `;
+            })
+            .join('')
+        : '<div class="doc-text-char-empty">Type or paste text to inspect characters, codepoints, and short names</div>';
+      return { items, total, sampleStr, countLabel, rowsHtml };
+    };
+
+    const setCharWinColorClass = (el, colKey) => {
+      if (!el) return;
+      el.classList.remove('annot-c-r', 'annot-c-s', 'annot-c-t', 'annot-c-k');
+      el.classList.add(`annot-c-${colKey || 'r'}`);
+    };
+
+    const syncCharWinContent = (el, rawText) => {
+      if (!el) return;
+      const data = renderCharRowsData(rawText);
+      const sampleEl = el.querySelector('.doc-char-win-sample');
+      const countEl = el.querySelector('.doc-char-win-count');
+      const listEl = el.querySelector('.doc-char-win-list');
+      if (sampleEl) sampleEl.textContent = data.sampleStr;
+      if (countEl) {
+        countEl.textContent = data.countLabel;
+        countEl.classList.toggle('is-hidden', !data.countLabel);
+      }
+      if (listEl) listEl.innerHTML = data.rowsHtml;
+      return data;
+    };
+
+    const syncCharWinInputMeta = (el, isChars, forcedMozhiOn) => {
+      if (!el) return;
+      el.classList.toggle('is-note-mode', !isChars);
+      const charsBtn = el.querySelector('[data-char-win-action="toggle-chars"]');
+      if (charsBtn) {
+        charsBtn.classList.toggle('is-active', isChars);
+        charsBtn.setAttribute('aria-pressed', String(isChars));
+      }
+      const inputEl = el.querySelector('.doc-char-win-input');
+      const mozhiBtn = el.querySelector('[data-char-win-mozhi]');
+      if (inputEl) {
+        const mozhiOn =
+          typeof forcedMozhiOn === 'boolean'
+            ? forcedMozhiOn
+            : mozhiBtn?.getAttribute('aria-pressed') === 'true';
+        inputEl.rows = isChars ? 1 : 2;
+        if (mozhiOn) {
+          inputEl.placeholder = isChars
+            ? 'Type Manglish (e.g. ente → എൻ്റെ, \\word for English)…'
+            : 'Type Manglish for മലയാളം (\\word for English)…';
+        } else {
+          inputEl.placeholder = isChars
+            ? 'Type characters (e.g. ൻെറ or ന്റെ)…'
+            : 'Add note (English or മലയാളം)…';
+        }
+      }
+    };
+
+    const syncDraftAnchorFromEl = (el, draft, preferredTarget) => {
+      if (!el || !draft || !stageRowEl) return;
+      const rowRect = stageRowEl.getBoundingClientRect();
+      const winLeft = parseFloat(el.style.left || '0') || 0;
+      const winTop = parseFloat(el.style.top || '0') || 0;
+      const target = preferredTarget || getMarkTarget1(draft);
+      const pt = clientToTargetNorm(rowRect.left + winLeft, rowRect.top + winTop, target);
+      draft.x1 = pt.nx;
+      draft.y1 = pt.ny;
+      if (target === 'ocr') draft.target = 'ocr';
+      else delete draft.target;
+    };
+
+    // Keeps an active editing window pinned by its (anchorX, anchorY) corner onto the click point
+    // (anchorNormX, anchorNormY), flipping cleanly if expanding past right/bottom edges and growing
+    // upward whenever bottom-anchored.
+    const positionAnchoredEditWin = (el, st, opts = {}) => {
+      if (!el || !st || !stageRowEl) return;
+      const rowRect = stageRowEl.getBoundingClientRect();
+      if (rowRect.width < 20 || rowRect.height < 20) return;
+      const pt = targetNormToRow(st.anchorNormX, st.anchorNormY, st.anchorTarget);
+      if (!pt) return;
+      const ax = pt.x;
+      const ay = pt.y;
+      const pad = 6;
+      const bounds = getAnchorPaneBounds(st.anchorTarget, ax, ay);
+      const isNoteMode = el.classList.contains('is-note-mode');
+      const listEl = el.querySelector('.doc-char-win-list');
+      const ann = getCharWinMark(el);
+
+      // Measure natural width without right-edge shrink-wrap distortion
+      el.style.left = '0px';
+      const naturalW = el.offsetWidth || (isNoteMode ? 256 : 286);
+
+      if (opts.recheckAnchors) {
+        const targetH = isNoteMode ? Math.max(el.offsetHeight || 108, 108) : Math.max(el.offsetHeight || 210, 210);
+        const spaceRight = bounds.maxX - ax;
+        const spaceLeft = ax - bounds.minX;
+        const spaceBelow = bounds.maxY - ay;
+        const spaceAbove = ay - bounds.minY;
+        st.anchorX =
+          st.origAnchorX === 'right' || (spaceRight < naturalW && spaceLeft > spaceRight)
+            ? 'right'
+            : 'left';
+        st.anchorY =
+          st.origAnchorY === 'bottom' || (spaceBelow < targetH && spaceAbove > spaceBelow)
+            ? 'bottom'
+            : 'top';
+      } else {
+        // Dynamic growth sticky flip: if typing widens/lengthens past right/bottom edge, flip inward
+        if (st.anchorX === 'left' && ax + naturalW > bounds.maxX + 2 && ax - bounds.minX > bounds.maxX - ax) {
+          st.anchorX = 'right';
+        }
+        if (st.anchorY === 'top') {
+          if (!isNoteMode && listEl) {
+            const chromeH = Math.max(76, el.offsetHeight - listEl.offsetHeight);
+            const availListBelow = Math.floor(bounds.maxY - ay - chromeH);
+            if (availListBelow < 78 && ay - bounds.minY > bounds.maxY - ay) {
+              st.anchorY = 'bottom';
+            }
+          } else if (ay + (el.offsetHeight || 108) > bounds.maxY + 2 && ay - bounds.minY > bounds.maxY - ay) {
+            st.anchorY = 'bottom';
+          }
+        }
+      }
+
+      if (!isNoteMode && listEl) {
+        const chromeH = Math.max(76, el.offsetHeight - listEl.offsetHeight);
+        const availH =
+          st.anchorY === 'bottom'
+            ? Math.floor(ay - bounds.minY - chromeH)
+            : Math.floor(bounds.maxY - ay - chromeH);
+        const safeMaxListH = Math.max(46, availH);
+        if (ann && Number(ann.listH) > 0) {
+          const clampedH = Math.max(46, Math.min(Math.round(ann.listH), safeMaxListH));
+          listEl.style.height = `${clampedH}px`;
+          listEl.style.maxHeight = `${clampedH}px`;
+        } else {
+          listEl.style.height = '';
+          listEl.style.maxHeight = `${Math.min(220, safeMaxListH)}px`;
+        }
+      }
+
+      const winW = el.offsetWidth || naturalW;
+      const winH = el.offsetHeight || (isNoteMode ? 108 : 200);
+      let left = st.anchorX === 'right' ? ax - winW : ax;
+      let top = st.anchorY === 'bottom' ? ay - winH : ay;
+      left = Math.max(pad, Math.min(Math.max(pad, rowRect.width - winW - pad), Math.round(left)));
+      top = Math.max(pad, Math.min(Math.max(pad, rowRect.height - winH - pad), Math.round(top)));
+      el.style.left = `${left}px`;
+      el.style.top = `${top}px`;
+      if (st.mode === 'new' && st.draft) {
+        syncDraftAnchorFromEl(el, st.draft, st.anchorTarget);
+      }
+    };
+
+    // Sizes a placed (non-editing) U+ Chars card list height without shifting its anchored top-left.
+    const fitPlacedCharWinHeight = (el, ann) => {
+      if (!el || !stageRowEl) return;
+      const listEl = el.querySelector('.doc-char-win-list');
+      if (!listEl || el.classList.contains('is-note-mode')) return;
+      const rowRect = stageRowEl.getBoundingClientRect();
+      if (rowRect.width < 20 || rowRect.height < 20) return;
+      if (ann && Number(ann.listH) > 0) {
+        const clampedH = Math.max(46, Math.min(Math.round(ann.listH), Math.max(46, rowRect.height - 80)));
+        listEl.style.height = `${clampedH}px`;
+        listEl.style.maxHeight = `${clampedH}px`;
+      } else {
+        listEl.style.height = '';
+        listEl.style.maxHeight = `${Math.min(220, Math.max(46, rowRect.height - 80))}px`;
+      }
+    };
+
+    const getCharWinMark = (el) => {
+      if (!el) return null;
+      if (el.dataset.draft === '1') {
+        return charEditState && charEditState.draft ? charEditState.draft : null;
+      }
+      const idx = Number(el.dataset.annotIdx);
+      return Number.isInteger(idx) && idx >= 0 && annotations[idx] ? annotations[idx] : null;
+    };
+
+    // Clicking [×] on the Text / U+ Chars box ALWAYS removes that box (both new draft and existing mark)
+    const removeActiveCharWin = () => {
+      if (!charEditState) return;
+      const st = charEditState;
+      charEditState = null;
+      if (st.mozhiCtrl) {
+        try {
+          st.mozhiCtrl.detach();
+        } catch (_) {}
+      }
+      const inputEl = st.el ? st.el.querySelector('.doc-char-win-input') : null;
+      if (inputEl && document.activeElement === inputEl) inputEl.blur();
+      if (st.el && st.el.parentNode) st.el.parentNode.removeChild(st.el);
+      if (st.mode === 'edit' && st.editIdx >= 0 && annotations[st.editIdx]) {
+        annotations.splice(st.editIdx, 1);
+        selectedAnnotIdx = -1;
+        renderAnnotations();
+        syncBrowserPermalinkIfAnnotated();
+      }
+    };
+
+    // Esc / cancel discards unsaved edits on existing marks without deleting them (or drops a new draft)
+    const closeCharWinEdit = (skipRender = false) => {
+      if (!charEditState) return;
+      const st = charEditState;
+      charEditState = null;
+      if (st.mozhiCtrl) {
+        try {
+          st.mozhiCtrl.detach();
+        } catch (_) {}
+      }
+      const inputEl = st.el ? st.el.querySelector('.doc-char-win-input') : null;
+      if (inputEl && document.activeElement === inputEl) inputEl.blur();
+      if (st.mode === 'new' || !st.origChars) {
+        if (st.el && st.el.parentNode) st.el.parentNode.removeChild(st.el);
+        if (st.mode === 'edit' && st.editIdx >= 0 && annotations[st.editIdx]) {
+          annotations[st.editIdx].color = st.origColor;
+        }
+      } else if (st.editIdx >= 0 && annotations[st.editIdx]) {
+        annotations[st.editIdx].color = st.origColor;
+        if (st.el) {
+          st.el.classList.remove('is-editing', 'is-note-mode');
+          setCharWinColorClass(st.el, st.origColor);
+          syncCharWinContent(st.el, st.origText);
+        }
+      }
+      if (!skipRender) {
+        renderAnnotations();
+        syncBrowserPermalinkIfAnnotated();
+      }
+    };
+
+    const closeAnyTextEditor = (skipRender = false) => {
+      closeCharWinEdit(skipRender);
+    };
+
+    const commitCharWinEdit = () => {
+      if (!charEditState) return;
+      const st = charEditState;
+      const inputEl = st.el ? st.el.querySelector('.doc-char-win-input') : null;
+      const val = inputEl ? inputEl.value.replace(/\r\n/g, '\n').trim().slice(0, 160) : '';
+      const useChars = Boolean(st.chars);
+      const anchorX = st.anchorX || 'left';
+      const anchorY = st.anchorY || 'top';
+      const anchorTarget = st.anchorTarget || (st.draft ? getMarkTarget1(st.draft) : 'scan');
+      const anchorNormX = Number.isFinite(st.anchorNormX) ? st.anchorNormX : st.draft ? st.draft.x1 : 0;
+      const anchorNormY = Number.isFinite(st.anchorNormY) ? st.anchorNormY : st.draft ? st.draft.y1 : 0;
+      charEditState = null;
+      if (st.mozhiCtrl) {
+        try {
+          st.mozhiCtrl.detach();
+        } catch (_) {}
+      }
+      if (inputEl && document.activeElement === inputEl) inputEl.blur();
+
+      if (!val) {
+        if (st.el && st.el.parentNode) st.el.parentNode.removeChild(st.el);
+        if (st.mode === 'edit' && st.editIdx >= 0 && annotations[st.editIdx]) {
+          annotations.splice(st.editIdx, 1);
+          selectedAnnotIdx = -1;
+          renderAnnotations();
+          syncBrowserPermalinkIfAnnotated();
+        }
+        return;
+      }
+
+      const rowRect = stageRowEl ? stageRowEl.getBoundingClientRect() : null;
+      let targetMark = null;
+      let savedIdx = -1;
+
+      if (st.mode === 'edit' && st.editIdx >= 0 && annotations[st.editIdx]) {
+        savedIdx = st.editIdx;
+        targetMark = annotations[savedIdx];
+        targetMark.text = val;
+        targetMark.color = st.color || activeColor;
+        if (useChars) {
+          targetMark.chars = true;
+        } else {
+          delete targetMark.chars;
+          delete targetMark.listH;
+        }
+      } else if (st.draft) {
+        targetMark = {
+          page: currentPageNum(),
+          type: 't',
+          x1: anchorNormX,
+          y1: anchorNormY,
+          color: st.color || st.draft.color || activeColor,
+          text: val,
+        };
+        if (useChars) {
+          targetMark.chars = true;
+          if (st.draft.listH) targetMark.listH = st.draft.listH;
+        }
+        if (anchorTarget === 'ocr') targetMark.target = 'ocr';
+        if (st.draft.target2) targetMark.target2 = st.draft.target2;
+        annotations.push(targetMark);
+        savedIdx = annotations.length - 1;
+      }
+
+      if (targetMark) {
+        targetMark._ax = anchorX;
+        targetMark._ay = anchorY;
+        if (anchorTarget === 'ocr') targetMark.target = 'ocr';
+        else delete targetMark.target;
+
+        if (useChars && st.el && rowRect) {
+          // Measure display-mode card dimensions and lock its (anchorX, anchorY) corner onto the click point
+          st.el.classList.remove('is-editing', 'is-note-mode');
+          syncCharWinContent(st.el, val);
+          st.el.style.left = '0px';
+          fitPlacedCharWinHeight(st.el, targetMark);
+          const anchorRow = targetNormToRow(anchorNormX, anchorNormY, anchorTarget);
+          if (anchorRow) {
+            const dispW = st.el.offsetWidth || 260;
+            const dispH = st.el.offsetHeight || 140;
+            const pad = 6;
+            let dispLeft = anchorX === 'right' ? anchorRow.x - dispW : anchorRow.x;
+            let dispTop = anchorY === 'bottom' ? anchorRow.y - dispH : anchorRow.y;
+            dispLeft = Math.max(pad, Math.min(Math.max(pad, rowRect.width - dispW - pad), Math.round(dispLeft)));
+            dispTop = Math.max(pad, Math.min(Math.max(pad, rowRect.height - dispH - pad), Math.round(dispTop)));
+            const pt = clientToTargetNorm(rowRect.left + dispLeft, rowRect.top + dispTop, anchorTarget);
+            targetMark.x1 = pt.nx;
+            targetMark.y1 = pt.ny;
+          }
+        } else if (!useChars) {
+          targetMark.x1 = anchorNormX;
+          targetMark.y1 = anchorNormY;
+        }
+      }
+
+      if (st.el && st.el.parentNode) st.el.parentNode.removeChild(st.el);
+      selectedAnnotIdx = -1;
+      renderAnnotations();
+
+      // For right- or bottom-anchored plain Text pills, align the pill's anchored corner exactly to the click point
+      if (targetMark && !useChars && savedIdx >= 0 && (anchorX === 'right' || anchorY === 'bottom')) {
+        const bgEl = findRenderedTextPillBg(savedIdx);
+        if (bgEl) {
+          const pillRect = bgEl.getBoundingClientRect();
+          if (pillRect.width > 0 && pillRect.height > 0) {
+            const anchorClient = targetNormToClient(anchorNormX, anchorNormY, anchorTarget);
+            const pillLeft = anchorX === 'right' ? anchorClient.x - pillRect.width : anchorClient.x;
+            const pillTop = anchorY === 'bottom' ? anchorClient.y - pillRect.height : anchorClient.y;
+            const pt = clientToTargetNorm(pillLeft, pillTop, anchorTarget);
+            targetMark.x1 = pt.nx;
+            targetMark.y1 = pt.ny;
+            renderAnnotations();
+          }
+        }
+      }
+
+      syncBrowserPermalinkIfAnnotated();
+    };
+
+    const commitAnyTextEditor = () => {
+      if (charEditState) commitCharWinEdit();
+    };
+
+    const bindCharWinEvents = (el) => {
+      const headEl = el.querySelector('.doc-char-win-head');
+      const listEl = el.querySelector('.doc-char-win-list');
+      const copyBtn = el.querySelector('[data-char-win-action="copy"]');
+      const removeBtn = el.querySelector('[data-char-win-action="remove"]');
+      const toggleCharsBtn = el.querySelector('[data-char-win-action="toggle-chars"]');
+      const resizerEl = el.querySelector('.doc-char-win-resizer');
+      const inputEl = el.querySelector('.doc-char-win-input');
+
+      if (copyBtn) {
+        copyBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        copyBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const mark = getCharWinMark(el);
+          const raw = el.classList.contains('is-editing') && inputEl ? inputEl.value : mark ? mark.text : '';
+          const items = P.describeUnicodeChars(String(raw || '').trim());
+          const payload = items.map((c) => `${c.display || c.badge} [U+${c.hex}] ${c.name}`).join('\n');
+          if (payload) {
+            copyTextToClipboard(payload);
+            showViewerToast('Copied Unicode character list');
+          }
+        });
+      }
+
+      if (removeBtn) {
+        removeBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        removeBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          removeActiveCharWin();
+        });
+      }
+
+      if (toggleCharsBtn) {
+        toggleCharsBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        toggleCharsBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!charEditState || charEditState.el !== el) return;
+          const nextChars = !charEditState.chars;
+          charEditState.chars = nextChars;
+          if (charEditState.draft) {
+            if (nextChars) charEditState.draft.chars = true;
+            else delete charEditState.draft.chars;
+          }
+          syncCharWinInputMeta(el, nextChars);
+          if (nextChars && inputEl) syncCharWinContent(el, inputEl.value);
+          positionAnchoredEditWin(el, charEditState, { recheckAnchors: true });
+          if (inputEl) inputEl.focus();
+        });
+      }
+
+      if (listEl) {
+        listEl.addEventListener(
+          'wheel',
+          (e) => {
+            if (e.ctrlKey || e.metaKey) return;
+            if (listEl.scrollHeight > listEl.clientHeight + 1) {
+              e.stopPropagation();
+            }
+          },
+          { passive: true }
+        );
+      }
+
+      if (resizerEl && listEl) {
+        resizerEl.addEventListener('pointerdown', (e) => {
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          e.preventDefault();
+          e.stopPropagation();
+          // Dragging the bottom resize bar anchors the top edge so resizing follows the pointer cleanly
+          const resizeMark = getCharWinMark(el);
+          if (resizeMark) delete resizeMark._ay;
+          if (charEditState && charEditState.el === el && charEditState.anchorY === 'bottom' && stageRowEl) {
+            const rowRect = stageRowEl.getBoundingClientRect();
+            const curTop = parseFloat(el.style.top || '0') || 0;
+            const topPt = clientToTargetNorm(rowRect.left, rowRect.top + curTop, charEditState.anchorTarget);
+            charEditState.anchorY = 'top';
+            charEditState.origAnchorY = 'top';
+            charEditState.anchorNormY = topPt.ny;
+          }
+          const listRect = listEl.getBoundingClientRect();
+          const drag = {
+            pointerId: e.pointerId,
+            startY: e.clientY,
+            startH: listRect.height,
+            listTop: listRect.top,
+          };
+          el.classList.add('is-resizing');
+          if (resizerEl.setPointerCapture) {
+            try {
+              resizerEl.setPointerCapture(e.pointerId);
+            } catch (_) {}
+          }
+          const onMove = (me) => {
+            if (me.pointerId !== drag.pointerId) return;
+            me.preventDefault();
+            const rowRect = stageRowEl ? stageRowEl.getBoundingClientRect() : null;
+            const resizerH = resizerEl.offsetHeight || 10;
+            const maxH = rowRect
+              ? Math.max(56, Math.floor(rowRect.bottom - drag.listTop - resizerH - 8))
+              : 420;
+            const nextH = Math.max(
+              46,
+              Math.min(maxH, Math.round(drag.startH + (me.clientY - drag.startY)))
+            );
+            listEl.style.height = `${nextH}px`;
+            listEl.style.maxHeight = `${nextH}px`;
+            const mark = getCharWinMark(el);
+            if (mark) mark.listH = nextH;
+          };
+          const finishResize = (ue) => {
+            if (ue && ue.pointerId !== drag.pointerId) return;
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', finishResize);
+            window.removeEventListener('pointercancel', finishResize);
+            el.classList.remove('is-resizing');
+            suppressStageClickUntil = performance.now() + 350;
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', finishResize);
+          window.addEventListener('pointercancel', finishResize);
+        });
+        resizerEl.addEventListener('dblclick', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const mark = getCharWinMark(el);
+          if (mark) delete mark.listH;
+          if (el.classList.contains('is-editing') && charEditState && charEditState.el === el) {
+            positionAnchoredEditWin(el, charEditState);
+          } else {
+            fitPlacedCharWinHeight(el, mark);
+          }
+        });
+      }
+
+      if (inputEl) {
+        inputEl.addEventListener('input', () => {
+          if (!el.classList.contains('is-note-mode')) {
+            syncCharWinContent(el, inputEl.value);
+          }
+          if (charEditState && charEditState.el === el) {
+            if (charEditState.draft) charEditState.draft.text = inputEl.value;
+            positionAnchoredEditWin(el, charEditState);
+          }
+        });
+        inputEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            closeCharWinEdit(false);
+          } else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+            e.preventDefault();
+            e.stopPropagation();
+            commitCharWinEdit();
+          }
+        });
+      }
+
+      // Unified drag-to-move (header in Display & Edit, body in Display) + single-click-to-edit
+      const startDrag = (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (e.target.closest('button, textarea, input, .doc-char-win-resizer')) return;
+        const isEditing = el.classList.contains('is-editing');
+        if (isEditing && !e.target.closest('.doc-char-win-head')) return;
+        // Let the user drag the native scrollbar on tall scrollable lists
+        if (
+          listEl &&
+          listEl.contains(e.target) &&
+          listEl.scrollHeight > listEl.clientHeight + 1 &&
+          e.clientX >= listEl.getBoundingClientRect().right - 16
+        ) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        const mark = getCharWinMark(el);
+        if (!mark) return;
+        const origLeft = parseFloat(el.style.left || '0') || 0;
+        const origTop = parseFloat(el.style.top || '0') || 0;
+        const drag = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origLeft,
+          origTop,
+          moved: false,
+          wasEditing: isEditing,
+        };
+        const onMove = (me) => {
+          if (me.pointerId !== drag.pointerId) return;
+          const dx = me.clientX - drag.startX;
+          const dy = me.clientY - drag.startY;
+          if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+          drag.moved = true;
+          me.preventDefault();
+          if (!stageRowEl) return;
+          const rowRect = stageRowEl.getBoundingClientRect();
+          const winW = el.offsetWidth || 268;
+          const winH = el.offsetHeight || 120;
+          const nextLeft = Math.max(4, Math.min(Math.max(4, rowRect.width - winW - 4), Math.round(drag.origLeft + dx)));
+          const nextTop = Math.max(4, Math.min(Math.max(4, rowRect.height - winH - 4), Math.round(drag.origTop + dy)));
+          el.style.left = `${nextLeft}px`;
+          el.style.top = `${nextTop}px`;
+          const curMark = getCharWinMark(el);
+          const dragPt = resolvePanePoint(
+            rowRect.left + nextLeft,
+            rowRect.top + nextTop,
+            curMark ? getMarkTarget1(curMark) : 'scan'
+          );
+          // Once manually dragged, anchor cleanly at the new top-left drop position
+          if (charEditState && charEditState.el === el) {
+            charEditState.anchorX = 'left';
+            charEditState.anchorY = 'top';
+            charEditState.origAnchorX = 'left';
+            charEditState.origAnchorY = 'top';
+            charEditState.anchorNormX = dragPt.nx;
+            charEditState.anchorNormY = dragPt.ny;
+            charEditState.anchorTarget = dragPt.target;
+          }
+          if (curMark) {
+            curMark.x1 = dragPt.nx;
+            curMark.y1 = dragPt.ny;
+            delete curMark._ax;
+            delete curMark._ay;
+            delete curMark.target2;
+            if (dragPt.target === 'ocr') curMark.target = 'ocr';
+            else delete curMark.target;
+          }
+        };
+        const finishDrag = (isCancel) => (ue) => {
+          if (ue && ue.pointerId !== drag.pointerId) return;
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          suppressStageClickUntil = performance.now() + 450;
+          if (drag.moved) {
+            positionCharWindows();
+            if (el.dataset.draft !== '1') syncBrowserPermalinkIfAnnotated();
+            return;
+          }
+          if (!isCancel && !drag.wasEditing && el.dataset.draft !== '1') {
+            const idx = Number(el.dataset.annotIdx);
+            if (Number.isInteger(idx) && idx >= 0 && annotations[idx]) {
+              openCharWinEditForIdx(idx);
+            }
+          }
+        };
+        const onUp = finishDrag(false);
+        const onCancel = finishDrag(true);
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onCancel);
+      };
+
+      el.addEventListener('pointerdown', startDrag);
+      if (headEl) {
+        headEl.addEventListener('dblclick', (e) => e.stopPropagation());
+      }
+    };
+
+    const createCharWinElement = (ann, idx, isEditing) => {
+      const colKey = ann.color || 'r';
+      const isChars = Boolean(ann.chars);
+      const el = document.createElement('div');
+      el.className = `doc-char-win annot-char-card annot-c-${colKey}${isEditing ? ' is-editing' : ''}${!isChars ? ' is-note-mode' : ''}${idx >= 0 && idx === selectedAnnotIdx ? ' is-selected' : ''}`;
+      if (idx >= 0) el.dataset.annotIdx = String(idx);
+      else el.dataset.draft = '1';
+      el.setAttribute('role', 'region');
+      el.setAttribute('aria-label', isChars ? 'Unicode character card' : 'Text annotation');
+      el.innerHTML = `
+        <div class="doc-char-win-head" title="Click to edit · drag to move">
+          <div class="doc-char-win-head-left">
+            <button type="button" class="doc-text-mozhi-btn doc-char-win-chars-btn doc-char-win-edit-only${isChars ? ' is-active' : ''}" data-char-win-action="toggle-chars" aria-pressed="${String(isChars)}" title="Show Unicode codepoints &amp; character names"><span class="doc-tool-mono" aria-hidden="true">U+</span> Chars</button>
+            <button type="button" class="doc-text-mozhi-btn doc-char-win-edit-only" data-char-win-mozhi aria-pressed="false" title="Mozhi 2 Malayalam typing (type Manglish, e.g. ente → എൻ്റെ, \\word for English)">മൊഴി</button>
+            <span class="doc-char-win-sample doc-char-win-view-only"></span>
+            <span class="doc-char-win-count"></span>
+          </div>
+          <div class="doc-char-win-head-right">
+            <button type="button" class="doc-tool-btn doc-char-win-copy doc-char-win-view-only" data-char-win-action="copy" title="Copy character breakdown">Copy</button>
+            <button type="button" class="doc-tool-btn doc-text-close-btn doc-char-win-edit-only" data-char-win-action="remove" aria-label="Remove box" title="Remove box">×</button>
+          </div>
+        </div>
+        <div class="doc-char-win-input-wrap doc-char-win-edit-only">
+          <textarea class="doc-text-input doc-char-win-input" rows="${isChars ? '1' : '2'}" maxlength="160" placeholder="Add note (English or മലയാളം)…"></textarea>
+        </div>
+        <div class="doc-char-win-list" aria-live="polite"></div>
+        <div class="doc-char-win-resizer" role="separator" aria-orientation="horizontal" aria-label="Resize character card height" title="Drag to resize height (double-click to reset)">
+          <span class="doc-char-win-grip" aria-hidden="true"></span>
+        </div>
+      `;
+      syncCharWinContent(el, ann.text || '');
+      bindCharWinEvents(el);
+      return el;
+    };
+
+    const attachCharWinMozhi = (el) => {
+      const inputEl = el.querySelector('.doc-char-win-input');
+      const mozhiBtn = el.querySelector('[data-char-win-mozhi]');
+      const ctrl = bindMozhiToggle({
+        input: inputEl,
+        btn: mozhiBtn,
+        storageKey: STORAGE_KEY_MOZHI_ANNOT,
+        eagerIfEnabled: false,
+        onToggle: (on) => syncCharWinInputMeta(el, !el.classList.contains('is-note-mode'), on),
+        onError: (err) => showViewerToast((err && err.message) || 'Could not load Mozhi 2 typing'),
+      });
+      if (ctrl.isEnabled()) ctrl.ensureLoaded();
+      return ctrl;
+    };
+
+    positionCharWindows = () => {
+      if (!charCardsLayerEl || !stageRowEl) return;
+      const cards = charCardsLayerEl.querySelectorAll('.doc-char-win');
+      if (!cards.length) return;
+      const rowRect = stageRowEl.getBoundingClientRect();
+      const stageRect = stageEl.getBoundingClientRect();
+      const scanRect = surfaceEl.getBoundingClientRect();
+      if (rowRect.width < 20 || rowRect.height < 20 || scanRect.width < 20) return;
+      const ocrReady = isOcrAnnotReady();
+      const ocrPaneRect = ocrReady && ocrPaneEl ? ocrPaneEl.getBoundingClientRect() : null;
+      const ocrRect = ocrReady && ocrSurfaceEl ? ocrSurfaceEl.getBoundingClientRect() : null;
+      const scanVisLeft = stageRect.left - rowRect.left;
+      const scanVisRight = stageRect.right - rowRect.left;
+      const ocrVisLeft = ocrPaneRect ? ocrPaneRect.left - rowRect.left : 0;
+      const ocrVisRight = ocrPaneRect ? ocrPaneRect.right - rowRect.left : 0;
+      const sideBySide = Boolean(ocrReady && ocrPaneRect && ocrPaneRect.width > 0 && ocrPaneRect.left >= stageRect.right - 20);
+      const divX = sideBySide ? (scanVisRight + ocrVisLeft) / 2 : -1;
+
+      cards.forEach((el) => {
+        const isActiveEdit = Boolean(charEditState && charEditState.el === el);
+        const ann = getCharWinMark(el);
+        if (!ann) return;
+        const t1 = isActiveEdit ? charEditState.anchorTarget || getMarkTarget1(ann) : getMarkTarget1(ann);
+        if (t1 === 'ocr' && (!ocrReady || !ocrRect || ocrRect.width < 20)) {
+          el.classList.add('is-offpane');
+          return;
+        }
+        const sr = t1 === 'ocr' ? ocrRect : scanRect;
+        if (isActiveEdit) {
+          const ax = sr.left - rowRect.left + (charEditState.anchorNormX / 1000) * sr.width;
+          const offPane =
+            (t1 === 'scan' && (ax < scanVisLeft - 24 || ax > scanVisRight + 24)) ||
+            (t1 === 'ocr' && (ax < ocrVisLeft - 24 || ax > ocrVisRight + 24));
+          el.classList.toggle('is-offpane', offPane);
+          if (offPane) return;
+          positionAnchoredEditWin(el, charEditState);
+          return;
+        }
+        const px = sr.left - rowRect.left + (ann.x1 / 1000) * sr.width;
+        const py = sr.top - rowRect.top + (ann.y1 / 1000) * sr.height;
+        const w = el.offsetWidth || 268;
+        const offPane =
+          (t1 === 'scan' && (px + w < scanVisLeft - 8 || px > scanVisRight + 12)) ||
+          (t1 === 'ocr' && (px + w < ocrVisLeft - 12 || px > ocrVisRight + 8));
+        el.classList.toggle('is-offpane', offPane);
+        if (offPane) return;
+        el.style.left = `${Math.round(px)}px`;
+        el.style.top = `${Math.round(py)}px`;
+        fitPlacedCharWinHeight(el, ann);
+
+        if (sideBySide && el.dataset.draft !== '1') {
+          if (w > 0 && px < divX && px + w > divX) {
+            ann.target = t1;
+            ann.target2 = t1 === 'scan' ? 'ocr' : 'scan';
+          } else {
+            delete ann.target2;
+            if (t1 === 'ocr') ann.target = 'ocr';
+            else delete ann.target;
+          }
+        }
+      });
+    };
+
+    renderCharWindows = () => {
+      if (!charCardsLayerEl) return;
+      const pg = currentPageNum();
+      const activeEl = charEditState && charEditState.el && charCardsLayerEl.contains(charEditState.el)
+        ? charEditState.el
+        : null;
+
+      // Remove stale non-editing cards while preserving the live editing window untouched
+      Array.from(charCardsLayerEl.children).forEach((child) => {
+        if (child !== activeEl) child.remove();
+      });
+
+      const ocrReady = isOcrAnnotReady();
+      for (let i = 0; i < annotations.length; i++) {
+        const ann = annotations[i];
+        if (ann.page !== pg || !isCharCardMark(ann)) continue;
+        if (ann.target === 'ocr' && !ocrReady) continue;
+        if (activeEl && charEditState.mode === 'edit' && charEditState.editIdx === i) {
+          activeEl.dataset.annotIdx = String(i);
+          setCharWinColorClass(activeEl, ann.color || 'r');
+          activeEl.classList.toggle('is-selected', i === selectedAnnotIdx);
+          continue;
+        }
+        const el = createCharWinElement(ann, i, false);
+        charCardsLayerEl.appendChild(el);
+      }
+
+      if (activeEl && charEditState && charEditState.mode === 'new' && charEditState.draft) {
+        setCharWinColorClass(activeEl, charEditState.color || charEditState.draft.color || 'r');
+      }
+
+      positionCharWindows();
+    };
+
+    const openCharWinEditForIdx = (idx) => {
+      const mark = annotations[idx];
+      if (!mark || mark.type !== 't') return false;
+      if (charEditState) {
+        if (charEditState.mode === 'edit' && charEditState.editIdx === idx) return true;
+        commitCharWinEdit();
+      }
+      const isChars = Boolean(mark.chars);
+      const anchorTarget = getMarkTarget1(mark);
+
+      // Measure placed mark rect BEFORE hiding SVG pill or toggling edit chrome so the exact corner stays locked
+      let placedRect = null;
+      let el = isChars && charCardsLayerEl
+        ? charCardsLayerEl.querySelector(`.doc-char-win[data-annot-idx="${idx}"]`)
+        : null;
+      if (el) {
+        placedRect = el.getBoundingClientRect();
+      } else if (!isChars) {
+        const bgEl = findRenderedTextPillBg(idx);
+        if (bgEl) placedRect = bgEl.getBoundingClientRect();
+      }
+
+      let anchorX = mark._ax === 'right' ? 'right' : 'left';
+      let anchorY = mark._ay === 'bottom' ? 'bottom' : 'top';
+      let cornerClient = null;
+      if (placedRect && placedRect.width > 0 && placedRect.height > 0) {
+        cornerClient = {
+          x: anchorX === 'right' ? placedRect.right : placedRect.left,
+          y: anchorY === 'bottom' ? placedRect.bottom : placedRect.top,
+        };
+      } else {
+        cornerClient = targetNormToClient(mark.x1, mark.y1, anchorTarget);
+      }
+
+      // If page was scrolled since placement so the edit box would overflow, flip cleanly onto the opposite corner
+      const rowRect = stageRowEl ? stageRowEl.getBoundingClientRect() : null;
+      if (rowRect && cornerClient) {
+        const rowX = cornerClient.x - rowRect.left;
+        const rowY = cornerClient.y - rowRect.top;
+        const bounds = getAnchorPaneBounds(anchorTarget, rowX, rowY);
+        const estW = isChars ? 286 : 256;
+        const estH = isChars ? 224 : 112;
+        if (anchorX === 'left' && rowX + estW > bounds.maxX + 2 && rowX - bounds.minX > bounds.maxX - rowX) {
+          anchorX = 'right';
+          if (placedRect && placedRect.width > 0) cornerClient.x = placedRect.right;
+        }
+        if (anchorY === 'top' && rowY + estH > bounds.maxY + 2 && rowY - bounds.minY > bounds.maxY - rowY) {
+          anchorY = 'bottom';
+          if (placedRect && placedRect.height > 0) cornerClient.y = placedRect.bottom;
+        }
+      }
+      const anchorNorm = cornerClient
+        ? clientToTargetNorm(cornerClient.x, cornerClient.y, anchorTarget)
+        : { nx: mark.x1, ny: mark.y1 };
+
+      selectedAnnotIdx = idx;
+      if (!annotDrawerOpen) setAnnotDrawerOpen(true);
+      activeColor = mark.color || activeColor;
+      container.querySelectorAll('[data-annot-color]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.annotColor === activeColor);
+      });
+      if (!el && charCardsLayerEl) {
+        el = createCharWinElement(mark, idx, true);
+        charCardsLayerEl.appendChild(el);
+      }
+      if (!el) return false;
+      el.classList.add('is-editing', 'is-selected');
+      const inputEl = el.querySelector('.doc-char-win-input');
+      if (inputEl) inputEl.value = mark.text || '';
+      const mozhiCtrl = attachCharWinMozhi(el);
+      syncCharWinInputMeta(el, isChars, mozhiCtrl.isEnabled());
+      charEditState = {
+        mode: 'edit',
+        editIdx: idx,
+        draft: null,
+        chars: isChars,
+        origChars: isChars,
+        color: mark.color || activeColor,
+        origText: mark.text || '',
+        origColor: mark.color || activeColor,
+        el,
+        mozhiCtrl,
+        openedAt: performance.now(),
+        anchorX,
+        anchorY,
+        origAnchorX: anchorX,
+        origAnchorY: anchorY,
+        anchorNormX: anchorNorm.nx,
+        anchorNormY: anchorNorm.ny,
+        anchorTarget,
+      };
+      renderAnnotations();
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+      }
+      requestAnimationFrame(() => {
+        if (charEditState && charEditState.el === el && inputEl) {
+          inputEl.focus();
+          inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length);
+        }
+      });
+      return true;
+    };
+
+    const openNewCharWin = ({
+      target,
+      x1,
+      y1,
+      color,
+      chars = false,
+      anchorX = 'left',
+      anchorY = 'top',
+    }) => {
+      if (!charCardsLayerEl) return;
+      if (charEditState) commitCharWinEdit();
+      const isChars = Boolean(chars);
+      const anchorTarget = target === 'ocr' ? 'ocr' : 'scan';
+      const draft = {
+        page: currentPageNum(),
+        type: 't',
+        x1,
+        y1,
+        color: color || activeColor,
+        text: '',
+      };
+      if (isChars) draft.chars = true;
+      if (anchorTarget === 'ocr') draft.target = 'ocr';
+      const el = createCharWinElement(draft, -1, true);
+      charCardsLayerEl.appendChild(el);
+      const mozhiCtrl = attachCharWinMozhi(el);
+      syncCharWinInputMeta(el, isChars, mozhiCtrl.isEnabled());
+      charEditState = {
+        mode: 'new',
+        editIdx: -1,
+        draft,
+        chars: isChars,
+        origChars: isChars,
+        color: draft.color,
+        origText: '',
+        origColor: draft.color,
+        el,
+        mozhiCtrl,
+        openedAt: performance.now(),
+        anchorX,
+        anchorY,
+        origAnchorX: anchorX,
+        origAnchorY: anchorY,
+        anchorNormX: x1,
+        anchorNormY: y1,
+        anchorTarget,
+      };
+      positionCharWindows();
+      const inputEl = el.querySelector('.doc-char-win-input');
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.setSelectionRange(0, 0);
+      }
+      requestAnimationFrame(() => {
+        if (charEditState && charEditState.el === el && inputEl) {
+          inputEl.focus();
+          inputEl.setSelectionRange(0, 0);
+        }
+      });
+    };
+
+    const onTextEditorOutsidePointerDown = (e) => {
+      suppressStageClickUntil = 0;
+      if (!charEditState) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const target = e.target;
+      if (charEditState.el && target && charEditState.el.contains(target)) return;
+      // Color swatches recolor the active box live without closing it
+      if (target && target.closest && target.closest('[data-annot-color]')) return;
+      // Destructive toolbar actions act directly without committing first
+      if (target && target.closest && target.closest('#doc-annot-del, #doc-annot-undo, #doc-annot-clear')) {
+        return;
+      }
+      const inStage = Boolean(stageRowEl && target && stageRowEl.contains(target));
+      commitAnyTextEditor();
+      if (inStage) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressStageClickUntil = performance.now() + 450;
+      }
+    };
+
+    const onStageClickSuppress = (e) => {
+      if (!suppressStageClickUntil) return;
+      if (performance.now() > suppressStageClickUntil) {
+        suppressStageClickUntil = 0;
+        return;
+      }
+      if (e.target && e.target.closest && e.target.closest('.doc-char-win')) return;
+      if (stageRowEl && e.target && stageRowEl.contains(e.target)) {
+        suppressStageClickUntil = 0;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    document.addEventListener('pointerdown', onTextEditorOutsidePointerDown, true);
+    document.addEventListener('click', onStageClickSuppress, true);
+
+    const setActiveTool = (tool, optsTool = {}) => {
+      closeAnyTextEditor(true);
+      if (tool === 'c') {
+        nextTextDefaultsToChars = true;
+        tool = 't';
+      } else if (tool === 't') {
+        nextTextDefaultsToChars = Boolean(optsTool.chars);
+      } else {
+        nextTextDefaultsToChars = false;
+      }
+      if (tool !== 'pan') {
+        hideCharPopover();
+        if (!annotDrawerOpen) setAnnotDrawerOpen(true);
+      }
+      activeTool = tool;
+      if (tool !== 'pan') selectedAnnotIdx = -1;
+      container.querySelectorAll('[data-annot-tool]').forEach((btn) => {
+        const active = btn.dataset.annotTool === tool;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      });
+      const isText = tool === 't';
+      const isDraw = tool !== 'pan' && !isText;
+      annotSvg.classList.toggle('is-drawing', isDraw);
+      annotSvg.classList.toggle('is-text-mode', isText);
+      if (ocrAnnotSvg) {
+        ocrAnnotSvg.classList.toggle('is-drawing', isDraw);
+        ocrAnnotSvg.classList.toggle('is-text-mode', isText);
+      }
+      if (bridgeAnnotSvg) {
+        bridgeAnnotSvg.classList.toggle('is-drawing', isDraw);
+        bridgeAnnotSvg.classList.toggle('is-text-mode', isText);
+      }
+      if (stageRowEl) {
+        stageRowEl.classList.toggle('is-annot-active', tool !== 'pan');
+        stageRowEl.classList.toggle('is-annot-draw', isDraw);
+        stageRowEl.classList.toggle('is-annot-text', isText);
+      }
+      stageEl.classList.toggle('is-zoomed', tool === 'pan' && zoomPct > 100);
+      renderAnnotations();
+    };
+
+    const undoPageAnnotation = () => {
+      closeAnyTextEditor(true);
+      const pg = currentPageNum();
+      for (let i = annotations.length - 1; i >= 0; i--) {
+        if (annotations[i].page === pg) {
+          annotations.splice(i, 1);
+          selectedAnnotIdx = -1;
+          renderAnnotations();
+          syncBrowserPermalinkIfAnnotated();
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const deleteSelectedAnnotation = () => {
+      closeAnyTextEditor(true);
+      if (selectedAnnotIdx < 0 || selectedAnnotIdx >= annotations.length) return false;
+      annotations.splice(selectedAnnotIdx, 1);
+      selectedAnnotIdx = -1;
+      renderAnnotations();
+      syncBrowserPermalinkIfAnnotated();
+      return true;
+    };
+
+    const clearPageAnnotations = () => {
+      closeAnyTextEditor(true);
+      const pg = currentPageNum();
+      let removed = 0;
+      for (let i = annotations.length - 1; i >= 0; i--) {
+        if (annotations[i].page === pg) {
+          annotations.splice(i, 1);
+          removed++;
+        }
+      }
+      if (removed > 0) {
+        selectedAnnotIdx = -1;
+        renderAnnotations();
+        syncBrowserPermalinkIfAnnotated();
+        showViewerToast(`Cleared ${removed} ${removed === 1 ? 'mark' : 'marks'} on p. ${pg}`);
+      }
+    };
+
+    container.querySelectorAll('[data-annot-tool]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const chosen = btn.dataset.annotTool;
+        setActiveTool(chosen === activeTool ? 'pan' : chosen);
+      });
+    });
+
+    container.querySelectorAll('[data-annot-color]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activeColor = btn.dataset.annotColor || 'r';
+        container.querySelectorAll('[data-annot-color]').forEach((b) => {
+          b.classList.toggle('is-active', b.dataset.annotColor === activeColor);
+        });
+        if (charEditState) {
+          charEditState.color = activeColor;
+          if (charEditState.draft) charEditState.draft.color = activeColor;
+          setCharWinColorClass(charEditState.el, activeColor);
+        }
+        if (selectedAnnotIdx >= 0 && annotations[selectedAnnotIdx]) {
+          annotations[selectedAnnotIdx].color = activeColor;
+          renderAnnotations();
+          syncBrowserPermalinkIfAnnotated();
+        }
+        if (charEditState && charEditState.el) {
+          const inp = charEditState.el.querySelector('.doc-char-win-input');
+          if (inp) inp.focus();
+        }
+      });
+    });
+
+    annotUndoBtn.addEventListener('click', undoPageAnnotation);
+    annotDelBtn.addEventListener('click', deleteSelectedAnnotation);
+    annotClearBtn.addEventListener('click', clearPageAnnotations);
+
+    // Unified mark selection, drag-to-move, handle-resize/curve, Copy, and click-to-edit text/chars
+    // Works across ALL 3 SVG layers (Scan, OCR, Bridge) and in ALL tool modes.
+    let lastMidTap = null;
+
+    const openTextEditForIdx = (idx) => openCharWinEditForIdx(idx);
+
+    const tryResetCurveHandle = (e) => {
+      const midEl = e.target.closest('.annot-handle[data-handle="mid"]');
+      if (!midEl || midEl.dataset.annotIdx === undefined) return false;
+      const idx = Number(midEl.dataset.annotIdx);
+      const mark = annotations[idx];
+      if (!mark || (mark.type !== 'a' && mark.type !== 'u')) return false;
+      e.preventDefault();
+      e.stopPropagation();
+      lastMidTap = null;
+      if (mark.c || mark.ct) {
+        delete mark.c;
+        delete mark.ct;
+        renderAnnotations();
+        syncBrowserPermalinkIfAnnotated();
+      }
+      return true;
+    };
+
+    const tryStartMarkInteraction = (captureEl, captureKey, e) => {
+      const copyBtnG = e.target.closest('.annot-char-copy');
+      if (copyBtnG && copyBtnG.dataset.annotIdx !== undefined) {
+        e.preventDefault();
+        e.stopPropagation();
+        lastMidTap = null;
+        const idx = Number(copyBtnG.dataset.annotIdx);
+        const mark = annotations[idx];
+        if (mark && mark.text) {
+          const items = P.describeUnicodeChars(mark.text);
+          const payload = items
+            .map((c) => `${c.display || c.badge} [U+${c.hex}] ${c.name}`)
+            .join('\n');
+          if (payload) {
+            copyTextToClipboard(payload);
+            showViewerToast('Copied Unicode character list');
+          }
+        }
+        return true;
+      }
+      const handleEl = e.target.closest('.annot-handle');
+      if (handleEl && handleEl.dataset.annotIdx !== undefined) {
+        e.preventDefault();
+        e.stopPropagation();
+        const idx = Number(handleEl.dataset.annotIdx);
+        const handleName = handleEl.dataset.handle;
+        const mark = annotations[idx];
+        if (!mark) return true;
+        const now = Date.now();
+        if (handleName === 'mid' && lastMidTap && lastMidTap.idx === idx && now - lastMidTap.time < 420) {
+          lastMidTap = null;
+          markDragState = null;
+          if (mark.c || mark.ct) {
+            delete mark.c;
+            delete mark.ct;
+            renderAnnotations();
+            syncBrowserPermalinkIfAnnotated();
+          }
+          return true;
+        }
+        lastMidTap = handleName === 'mid' ? { idx, time: now } : null;
+        const selChanged = selectedAnnotIdx !== idx;
+        selectedAnnotIdx = idx;
+        const origT1 = getMarkTarget1(mark);
+        const origT2 = getMarkTarget2(mark);
+        const origP1 = targetNormToClient(mark.x1, mark.y1, origT1);
+        const origP2 = targetNormToClient(mark.x2, mark.y2, origT2);
+        markDragState = {
+          mode: 'handle',
+          captureKey,
+          handle: handleName,
+          idx,
+          pointerId: e.pointerId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origT1,
+          origT2,
+          origP1,
+          origP2,
+          origLeft: Math.min(origP1.x, origP2.x),
+          origRight: Math.max(origP1.x, origP2.x),
+          origTop: Math.min(origP1.y, origP2.y),
+          origBottom: Math.max(origP1.y, origP2.y),
+          moved: false,
+        };
+        if (captureEl.setPointerCapture) captureEl.setPointerCapture(e.pointerId);
+        if (selChanged) renderAnnotations();
+        return true;
+      }
+      const markG = e.target.closest('.annot-mark');
+      if (markG && markG.dataset.annotIdx !== undefined) {
+        e.preventDefault();
+        e.stopPropagation();
+        lastMidTap = null;
+        const idx = Number(markG.dataset.annotIdx);
+        const mark = annotations[idx];
+        if (!mark) return true;
+        const selChanged = selectedAnnotIdx !== idx;
+        selectedAnnotIdx = idx;
+        if (!annotDrawerOpen) setAnnotDrawerOpen(true);
+        activeColor = mark.color || activeColor;
+        container.querySelectorAll('[data-annot-color]').forEach((b) => {
+          b.classList.toggle('is-active', b.dataset.annotColor === activeColor);
+        });
+        const origT1 = getMarkTarget1(mark);
+        const origT2 = getMarkTarget2(mark);
+        const origP1 = targetNormToClient(mark.x1, mark.y1, origT1);
+        const origP2 = mark.type === 't' ? origP1 : targetNormToClient(mark.x2, mark.y2, origT2);
+        markDragState = {
+          mode: 'move',
+          captureKey,
+          idx,
+          pointerId: e.pointerId,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          origT1,
+          origT2,
+          origP1,
+          origP2,
+          moved: false,
+        };
+        if (captureEl.setPointerCapture) captureEl.setPointerCapture(e.pointerId);
+        if (selChanged) renderAnnotations();
+        return true;
+      }
+      return false;
+    };
+
+    const handleMarkInteractionMove = (captureKey, e) => {
+      if (!markDragState || markDragState.captureKey !== captureKey) return false;
+      e.preventDefault();
+      const dxPx = e.clientX - markDragState.startClientX;
+      const dyPx = e.clientY - markDragState.startClientY;
+      const dragThresh = markDragState.mode === 'move' ? 4 : 2;
+      if (Math.hypot(dxPx, dyPx) >= dragThresh) {
+        markDragState.moved = true;
+        lastMidTap = null;
+      }
+      const mark = annotations[markDragState.idx];
+      if (!mark || !markDragState.moved) return true;
+
+      const ocrReady = isOcrAnnotReady();
+      const boundsEl = ocrReady ? stageRowEl : surfaceElForTarget(markDragState.origT1);
+      const bounds = boundsEl ? boundsEl.getBoundingClientRect() : null;
+
+      if (markDragState.mode === 'move') {
+        if (mark.type === 't') {
+          let tx = markDragState.origP1.x + dxPx;
+          let ty = markDragState.origP1.y + dyPx;
+          if (bounds) {
+            tx = Math.max(bounds.left + 4, Math.min(bounds.right - 24, tx));
+            ty = Math.max(bounds.top + 4, Math.min(bounds.bottom - 24, ty));
+          }
+          const pt = resolvePanePoint(tx, ty, markDragState.origT1);
+          mark.x1 = pt.nx;
+          mark.y1 = pt.ny;
+          delete mark._ax;
+          delete mark._ay;
+          delete mark.target2;
+          if (pt.target === 'ocr') mark.target = 'ocr';
+          else delete mark.target;
+        } else {
+          const minX = Math.min(markDragState.origP1.x, markDragState.origP2.x);
+          const maxX = Math.max(markDragState.origP1.x, markDragState.origP2.x);
+          const minY = Math.min(markDragState.origP1.y, markDragState.origP2.y);
+          const maxY = Math.max(markDragState.origP1.y, markDragState.origP2.y);
+          let cdx = dxPx;
+          let cdy = dyPx;
+          if (bounds) {
+            cdx = Math.max(bounds.left - minX, Math.min(bounds.right - maxX, dxPx));
+            cdy = Math.max(bounds.top - minY, Math.min(bounds.bottom - maxY, dyPx));
+          }
+          const pt1 = resolvePanePoint(
+            markDragState.origP1.x + cdx,
+            markDragState.origP1.y + cdy,
+            markDragState.origT1
+          );
+          const pt2 = resolvePanePoint(
+            markDragState.origP2.x + cdx,
+            markDragState.origP2.y + cdy,
+            markDragState.origT2
+          );
+          mark.x1 = pt1.nx;
+          mark.y1 = pt1.ny;
+          mark.x2 = pt2.nx;
+          mark.y2 = pt2.ny;
+          normalizeSpanTargets(mark, pt1.target, pt2.target);
+        }
+        renderAnnotations();
+        return true;
+      }
+
+      if (markDragState.mode === 'handle') {
+        const h = markDragState.handle;
+        if (mark.type === 'b') {
+          let left = markDragState.origLeft;
+          let right = markDragState.origRight;
+          let top = markDragState.origTop;
+          let bottom = markDragState.origBottom;
+          if (h === 'nw' || h === 'sw') left = Math.min(right - 12, e.clientX);
+          if (h === 'ne' || h === 'se') right = Math.max(left + 12, e.clientX);
+          if (h === 'nw' || h === 'ne') top = Math.min(bottom - 12, e.clientY);
+          if (h === 'sw' || h === 'se') bottom = Math.max(top + 12, e.clientY);
+          const pt1 = resolvePanePoint(left, top, markDragState.origT1);
+          const pt2 = resolvePanePoint(right, bottom, markDragState.origT2);
+          mark.x1 = pt1.nx;
+          mark.y1 = pt1.ny;
+          mark.x2 = pt2.nx;
+          mark.y2 = pt2.ny;
+          normalizeSpanTargets(mark, pt1.target, pt2.target);
+        } else if (h === 'p1') {
+          const otherT = getMarkTarget2(mark);
+          const otherPt = targetNormToClient(mark.x2, mark.y2, otherT);
+          const snapFlat = mark.type === 'u' && !e.shiftKey && Math.abs(e.clientY - otherPt.y) < 14;
+          const pt = resolvePanePoint(e.clientX, snapFlat ? otherPt.y : e.clientY, getMarkTarget1(mark));
+          mark.x1 = pt.nx;
+          mark.y1 = snapFlat && pt.target === otherT ? mark.y2 : pt.ny;
+          normalizeSpanTargets(mark, pt.target, otherT);
+        } else if (h === 'p2') {
+          const otherT = getMarkTarget1(mark);
+          const otherPt = targetNormToClient(mark.x1, mark.y1, otherT);
+          const snapFlat = mark.type === 'u' && !e.shiftKey && Math.abs(e.clientY - otherPt.y) < 14;
+          const pt = resolvePanePoint(e.clientX, snapFlat ? otherPt.y : e.clientY, getMarkTarget2(mark));
+          mark.x2 = pt.nx;
+          mark.y2 = snapFlat && pt.target === otherT ? mark.y1 : pt.ny;
+          normalizeSpanTargets(mark, otherT, pt.target);
+        } else if (h === 'mid' && (mark.type === 'a' || mark.type === 'u')) {
+          const p1 = targetNormToClient(mark.x1, mark.y1, getMarkTarget1(mark));
+          const p2 = targetNormToClient(mark.x2, mark.y2, getMarkTarget2(mark));
+          const dx = p2.x - p1.x;
+          const dy = p2.y - p1.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist >= 2) {
+            const midX = (p1.x + p2.x) / 2;
+            const midY = (p1.y + p2.y) / 2;
+            const tx = dx / dist;
+            const ty = dy / dist;
+            const nx = -dy / dist;
+            const ny = dx / dist;
+            const sagitta = (e.clientX - midX) * nx + (e.clientY - midY) * ny;
+            const along = (e.clientX - midX) * tx + (e.clientY - midY) * ty;
+            let curve = Math.max(-250, Math.min(250, Math.round((sagitta / dist) * 250)));
+            let curveT = Math.max(-250, Math.min(250, Math.round((along / dist) * 250)));
+            if (Math.abs(sagitta) < 5 || Math.abs(curve) <= 4) {
+              curve = 0;
+              curveT = 0;
+            } else if (Math.abs(along) < 5 || Math.abs(curveT) <= 4) {
+              curveT = 0;
+            }
+            if (curve) {
+              mark.c = curve;
+              if (curveT) mark.ct = curveT;
+              else delete mark.ct;
+            } else {
+              delete mark.c;
+              delete mark.ct;
+            }
+          }
+        }
+        renderAnnotations();
+        return true;
+      }
+      return true;
+    };
+
+    const handleMarkInteractionEnd = (captureKey, isCancel = false) => {
+      if (!markDragState || markDragState.captureKey !== captureKey) return false;
+      const { moved, mode: dragMode, idx: dragIdx } = markDragState;
+      markDragState = null;
+      suppressStageClickUntil = performance.now() + 450;
+      if (moved) {
+        syncBrowserPermalinkIfAnnotated();
+      } else if (!isCancel && dragMode === 'move') {
+        const mark = annotations[dragIdx];
+        if (mark && mark.type === 't') {
+          openTextEditForIdx(dragIdx);
+        }
+      }
+      return true;
+    };
+
+    const tryOpenTextMarkEdit = (e) => {
+      const markG = e.target.closest('.annot-text-mark');
+      if (!markG || markG.dataset.annotIdx === undefined) return false;
+      const idx = Number(markG.dataset.annotIdx);
+      if (!annotations[idx] || annotations[idx].type !== 't') return false;
+      e.preventDefault();
+      e.stopPropagation();
+      if (charEditState && charEditState.mode === 'edit' && charEditState.editIdx === idx) {
+        return true;
+      }
+      return openTextEditForIdx(idx);
+    };
+
+    const startNewMarkAtPoint = (captureEl, captureKey, e, fallbackTarget) => {
+      e.preventDefault();
+      e.stopPropagation();
+      selectedAnnotIdx = -1;
+      const pt = resolvePanePoint(e.clientX, e.clientY, fallbackTarget);
+      if (activeTool === 't') {
+        const initialChars = Boolean(nextTextDefaultsToChars);
+        const anchorRow = targetNormToRow(pt.nx, pt.ny, pt.target);
+        const estW = initialChars ? 286 : 256;
+        const estH = initialChars ? 224 : 112;
+        const corner = anchorRow
+          ? computeCornerAnchor(
+              anchorRow.x,
+              anchorRow.y,
+              estW,
+              estH,
+              getAnchorPaneBounds(pt.target, anchorRow.x, anchorRow.y)
+            )
+          : { anchorX: 'left', anchorY: 'top' };
+        openNewCharWin({
+          target: pt.target,
+          x1: pt.nx,
+          y1: pt.ny,
+          color: activeColor,
+          chars: initialChars,
+          anchorX: corner.anchorX,
+          anchorY: corner.anchorY,
+        });
+        return;
+      }
+      draftAnnot = {
+        page: currentPageNum(),
+        type: activeTool,
+        x1: pt.nx,
+        y1: pt.ny,
+        x2: pt.nx,
+        y2: pt.ny,
+        color: activeColor,
+        _captureKey: captureKey,
+        _startTarget: pt.target,
+        _startClientY: e.clientY,
+      };
+      if (pt.target === 'ocr') draftAnnot.target = 'ocr';
+      if (captureEl.setPointerCapture) captureEl.setPointerCapture(e.pointerId);
+      renderAnnotations();
+    };
+
+    const handleDraftMove = (captureKey, e) => {
+      if (!draftAnnot || draftAnnot._captureKey !== captureKey) return false;
+      e.preventDefault();
+      const snapFlat =
+        draftAnnot.type === 'u' && !e.shiftKey && Math.abs(e.clientY - draftAnnot._startClientY) < 14;
+      const pt = resolvePanePoint(
+        e.clientX,
+        snapFlat ? draftAnnot._startClientY : e.clientY,
+        draftAnnot._startTarget
+      );
+      draftAnnot.x2 = pt.nx;
+      draftAnnot.y2 = snapFlat && pt.target === draftAnnot._startTarget ? draftAnnot.y1 : pt.ny;
+      normalizeSpanTargets(draftAnnot, draftAnnot._startTarget, pt.target);
+      renderAnnotations();
+      return true;
+    };
+
+    const handleDraftEnd = (captureKey) => {
+      if (!draftAnnot || draftAnnot._captureKey !== captureKey) return false;
+      const raw = draftAnnot;
+      draftAnnot = null;
+      const done = {
+        page: raw.page,
+        type: raw.type,
+        x1: raw.x1,
+        y1: raw.y1,
+        x2: raw.x2,
+        y2: raw.y2,
+        color: raw.color,
+      };
+      if (raw.target) done.target = raw.target;
+      if (raw.target2) done.target2 = raw.target2;
+      if (isCrossPaneMark(done) || Math.hypot(done.x2 - done.x1, done.y2 - done.y1) >= 8) {
+        annotations.push(done);
+        if (done.type === 'a' || done.type === 'u') {
+          selectedAnnotIdx = annotations.length - 1;
+        }
+        renderAnnotations();
+        syncBrowserPermalinkIfAnnotated();
+      } else {
+        renderAnnotations();
+      }
+      return true;
+    };
+
+    const bindAnnotSvg = (svgEl, targetName) => {
+      if (!svgEl) return;
+      const isOcrTarget = targetName === 'ocr';
+      svgEl.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || activeTool === 'pan') return;
+        if (isOcrTarget && !isOcrAnnotReady()) return;
+        e.preventDefault();
+      });
+      svgEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (isOcrTarget && !isOcrAnnotReady()) return;
+        if (tryStartMarkInteraction(svgEl, targetName, e)) return;
+        if (activeTool === 'pan') return;
+        startNewMarkAtPoint(svgEl, targetName, e, targetName);
+      });
+      svgEl.addEventListener('dblclick', (e) => {
+        if (tryResetCurveHandle(e)) return;
+        tryOpenTextMarkEdit(e);
+      });
+      svgEl.addEventListener('pointermove', (e) => {
+        if (handleMarkInteractionMove(targetName, e)) return;
+        handleDraftMove(targetName, e);
+      });
+      const finish = (isCancel) => () => {
+        if (handleMarkInteractionEnd(targetName, isCancel)) return;
+        handleDraftEnd(targetName);
+      };
+      svgEl.addEventListener('pointerup', finish(false));
+      svgEl.addEventListener('pointercancel', finish(true));
+    };
+
+    bindAnnotSvg(annotSvg, 'scan');
+    bindAnnotSvg(ocrAnnotSvg, 'ocr');
+
+    // Cross-pane & Text annotation interaction in ALL tool modes
+    if (bridgeAnnotSvg) {
+      bridgeAnnotSvg.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        tryStartMarkInteraction(bridgeAnnotSvg, 'bridge', e);
+      });
+      bridgeAnnotSvg.addEventListener('dblclick', (e) => {
+        if (tryResetCurveHandle(e)) return;
+        tryOpenTextMarkEdit(e);
+      });
+      bridgeAnnotSvg.addEventListener('pointermove', (e) => {
+        handleMarkInteractionMove('bridge', e);
+      });
+      bridgeAnnotSvg.addEventListener('pointerup', () => handleMarkInteractionEnd('bridge', false));
+      bridgeAnnotSvg.addEventListener('pointercancel', () => handleMarkInteractionEnd('bridge', true));
+    }
+
+    // Fallback on .doc-stage-row so clicking directly on the divider seam (or empty margin) in draw/text mode works too
+    if (stageRowEl) {
+      stageRowEl.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || activeTool === 'pan') return;
+        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle')) return;
+        e.preventDefault();
+      });
+      stageRowEl.addEventListener('pointerdown', (e) => {
+        if (activeTool === 'pan') return;
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle')) return;
+        startNewMarkAtPoint(stageRowEl, 'row', e, 'scan');
+      });
+      stageRowEl.addEventListener('pointermove', (e) => {
+        handleDraftMove('row', e);
+      });
+      const finishRow = () => {
+        handleDraftEnd('row');
+      };
+      stageRowEl.addEventListener('pointerup', finishRow);
+      stageRowEl.addEventListener('pointercancel', finishRow);
+    }
+
+    stageEl.addEventListener(
+      'scroll',
+      () => {
+        syncPaneScroll('scan');
+        scheduleBridgeRender();
+      },
+      { passive: true }
+    );
+
+    // ---- Fullscreen, Annotate Drawer, Overflow Menu & Permalink controls ----
+
+    // Keep annotation strokes constant screen-pixel width across OCR split, Fullscreen & viewport resizes
+    let surfaceResizeObserver = null;
+    let lastObservedSvgW = 0;
+    let lastObservedOcrW = 0;
+    let lastObservedOcrH = 0;
+    let lastObservedStageW = 0;
+    let lastObservedStageH = 0;
+    let annotResizeRaf = 0;
+    if (typeof ResizeObserver !== 'undefined' && surfaceEl) {
+      surfaceResizeObserver = new ResizeObserver(() => {
+        if (destroyed) return;
+        const w = Math.round(annotSvg.getBoundingClientRect().width);
+        const ocrR = ocrSurfaceEl ? ocrSurfaceEl.getBoundingClientRect() : null;
+        const ow = ocrR ? Math.round(ocrR.width) : 0;
+        const oh = ocrR ? Math.round(ocrR.height) : 0;
+        const stW = stageEl ? Math.round(stageEl.clientWidth) : 0;
+        const stH = stageEl ? Math.round(stageEl.clientHeight) : 0;
+        const stageChanged =
+          fitMode === 'height' &&
+          stW > 40 &&
+          stH > 40 &&
+          (Math.abs(stW - lastObservedStageW) >= 2 || Math.abs(stH - lastObservedStageH) >= 2);
+        const scanChanged = w > 40 && Math.abs(w - lastObservedSvgW) >= 2;
+        const ocrChanged =
+          ow > 40 &&
+          (Math.abs(ow - lastObservedOcrW) >= 2 || Math.abs(oh - lastObservedOcrH) >= 2);
+        if (stageChanged || scanChanged || ocrChanged) {
+          if (stageChanged) {
+            lastObservedStageW = stW;
+            lastObservedStageH = stH;
+          }
+          if (scanChanged) lastObservedSvgW = w;
+          if (ocrChanged) {
+            lastObservedOcrW = ow;
+            lastObservedOcrH = oh;
+          }
+          if (!annotResizeRaf) {
+            annotResizeRaf = requestAnimationFrame(() => {
+              annotResizeRaf = 0;
+              if (!destroyed) {
+                if (stageChanged && fitMode === 'height') {
+                  applyFitHeight();
+                } else {
+                  if (scanChanged) syncOcrFontSize();
+                  renderAnnotations();
+                }
+              }
+            });
+          }
+        }
+      });
+      surfaceResizeObserver.observe(surfaceEl);
+      if (stageEl) surfaceResizeObserver.observe(stageEl);
+      if (ocrSurfaceEl) surfaceResizeObserver.observe(ocrSurfaceEl);
+    }
+
+    if (annotToggleBtn) {
+      annotToggleBtn.addEventListener('click', () => {
+        const next = !annotDrawerOpen;
+        setAnnotDrawerOpen(next);
+        if (!next && activeTool !== 'pan') {
+          setActiveTool('pan');
+        }
+      });
+    }
+
+    if (ocrFindToggleBtn) {
+      ocrFindToggleBtn.addEventListener('click', () => {
+        if (ocrSearchOpen) {
+          if (ocrSearchQuery) clearOcrSearch({ focusInput: false });
+          setOcrSearchOpen(false);
+        } else {
+          setOcrSearchOpen(true, true);
+        }
+      });
+    }
+
+    if (ocrSearchCloseEl) {
+      ocrSearchCloseEl.addEventListener('click', () => {
+        if (ocrSearchQuery) clearOcrSearch({ focusInput: false });
+        setOcrSearchOpen(false);
+      });
+    }
+
+    const onDocOutsideClick = (e) => {
+      if (moreMenu && !moreMenu.classList.contains('is-hidden')) {
+        if (!e.target.closest || !e.target.closest('.doc-more-wrap')) {
+          setMoreMenuOpen(false);
+        }
+      }
+    };
+    document.addEventListener('click', onDocOutsideClick);
+
+    if (moreBtn) {
+      moreBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = moreMenu && !moreMenu.classList.contains('is-hidden');
+        setMoreMenuOpen(!open);
+      });
+    }
+
+    if (stripToggleBtn) {
+      stripToggleBtn.addEventListener('click', () => {
+        stripUserHidden = !stripUserHidden;
+        if (stripEl) stripEl.classList.toggle('is-user-hidden', stripUserHidden);
+        stripToggleBtn.textContent = stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails';
+        setMoreMenuOpen(false);
+      });
+    }
+
+    const syncFsBtn = () => {
+      if (!fsBtn) return;
+      const fs = isViewerFullscreen();
+      fsBtn.innerHTML = fs ? `${ICO_FS_EXIT}<span>Exit</span>` : `${ICO_FS_ENTER}<span>Fullscreen</span>`;
+      fsBtn.classList.toggle('is-active', fs);
+    };
+
+    const enterFullscreen = (useNativeApi = true) => {
+      if (!viewerSection) return;
+      viewerSection.classList.add('is-fullscreen');
+      syncFsBtn();
+      if (useNativeApi && viewerSection.requestFullscreen) {
+        viewerSection.requestFullscreen().catch(() => {
+          // Fixed-viewport overlay fallback remains active seamlessly.
+        });
+      }
+    };
+
+    const exitFullscreen = () => {
+      if (!viewerSection) return;
+      viewerSection.classList.remove('is-fullscreen');
+      syncFsBtn();
+      if (document.fullscreenElement === viewerSection && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    };
+
+    if (fsBtn) {
+      fsBtn.addEventListener('click', () => {
+        if (isViewerFullscreen()) exitFullscreen();
+        else enterFullscreen(true);
+      });
+    }
+
+    const getViewerSuggestContext = () => {
+      const curPageObj = mode === 'iiif' && pageBases[activeIdx] ? pageBases[activeIdx] : null;
+      return {
+        page: currentPageNum(),
+        mode,
+        iiifImageUrl: curPageObj ? iiifUrlForPage(curPageObj, 'max') : '',
+        iiifManifest: iiifManifest || '',
+        pdfUrl: pdfFile && pdfFile.url ? normalizeGpuraOrigin(pdfFile.url) : '',
+        fromViewer: true,
+      };
+    };
+
+    if (viewerSuggestBtn) {
+      if (!isGpuraItem) {
+        viewerSuggestBtn.classList.add('is-hidden');
+      } else {
+        viewerSuggestBtn.addEventListener('click', () => {
+          setMoreMenuOpen(false);
+          const currentItem = getItemById(itemId);
+          if (currentItem) {
+            openSuggestCorrectionDialog(currentItem, getViewerSuggestContext());
+          }
+        });
+      }
+    }
+
+    let copyFlashTimer = null;
+    if (permalinkBtn) {
+      permalinkBtn.addEventListener('mousedown', (e) => {
+        // Keep active OCR text selection and Unicode popup intact when clicking Permalink
+        e.preventDefault();
+      });
+      permalinkBtn.addEventListener('click', async () => {
+        const url = buildCurrentPermalink();
+        const qIdx = location.protocol === 'file:' ? url.indexOf('#') : url.indexOf('?');
+        if (qIdx >= 0) replaceBrowserWithQs(url.slice(qIdx + 1));
+        await copyTextToClipboard(url);
+        permalinkBtn.classList.add('is-copied');
+        if (permalinkIco) permalinkIco.innerHTML = ICO_CHECK;
+        if (permalinkLabel) permalinkLabel.textContent = 'Copied';
+        clearTimeout(copyFlashTimer);
+        copyFlashTimer = setTimeout(() => {
+          permalinkBtn.classList.remove('is-copied');
+          if (permalinkIco) permalinkIco.innerHTML = ICO_LINK;
+          if (permalinkLabel) permalinkLabel.textContent = 'Permalink';
+        }, 1800);
+        const extras = [];
+        if (annotations.length > 0) {
+          extras.push(`${annotations.length} ${annotations.length === 1 ? 'annotation' : 'annotations'}`);
+        }
+        if (activeOcrCharSel) {
+          extras.push('OCR highlight');
+        } else if (getSelectedOcrLineIdx() >= 0) {
+          extras.push('line aligned');
+        }
+        if (url.length > 1800) {
+          extras.push(`long URL: ${url.length} chars`);
+        }
+        const note =
+          extras.length > 0
+            ? `Permalink copied · p. ${currentPageNum()} (${extras.join(', ')})`
+            : `Permalink copied · p. ${currentPageNum()}`;
+        showViewerToast(note);
+      });
+    }
+
+    const onFsChange = () => {
+      if (!viewerSection) return;
+      if (document.fullscreenElement === viewerSection) {
+        viewerSection.classList.add('is-fullscreen');
+      } else if (!document.fullscreenElement) {
+        viewerSection.classList.remove('is-fullscreen');
+      }
+      syncFsBtn();
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+
+    // ---- IIIF + PDF.js shared Zoom & Page engine ----
+
+    const iiifUrlForPage = (pageObj, targetW) =>
+      Iiif.buildPageImageUrl(pageObj, targetW, { isMobile: isMobileViewport() });
+
+    const hideViewerError = () => {
+      if (!viewerErrorEl) return;
+      viewerErrorEl.innerHTML = '';
+      viewerErrorEl.classList.add('is-hidden');
+    };
+
+    const showViewerError = (source, url, message, onRetry) => {
+      if (!viewerErrorEl || destroyed) return;
+      const line = formatRetrievalErrorLine({ source, url, message });
+      const curItemForErr = getItemById(itemId);
+      const extLinkForErr = curItemForErr ? Sources.getArchiveLink(curItemForErr) : null;
+      viewerErrorEl.innerHTML = `
+        <div class="retrieval-error-head">
+          <span class="retrieval-error-title">⚠ ${escapeHtml(source)} retrieval error</span>
+          <div class="retrieval-error-actions">
+            ${onRetry ? '<button type="button" class="retrieval-error-btn" id="doc-err-retry">Retry</button>' : ''}
+            <button type="button" class="retrieval-error-btn" id="doc-err-copy">Copy error</button>
+            ${
+              isGpuraItem
+                ? '<button type="button" class="retrieval-error-btn is-primary" id="doc-err-suggest">✎ Suggest correction</button>'
+                : extLinkForErr && extLinkForErr.url
+                  ? `<a class="retrieval-error-btn is-primary" href="${escapeHtml(extLinkForErr.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLinkForErr.label)} ↗</a>`
+                  : ''
+            }
+          </div>
+        </div>
+        <div class="retrieval-error-item">
+          <div class="retrieval-error-msg">${escapeHtml(message)}</div>
+          ${url ? `<div class="retrieval-error-url">${escapeHtml(url)}</div>` : ''}
+        </div>
+      `;
+      viewerErrorEl.classList.remove('is-hidden');
+      const retryBtn = viewerErrorEl.querySelector('#doc-err-retry');
+      if (retryBtn && onRetry) {
+        retryBtn.addEventListener('click', () => {
+          hideViewerError();
+          onRetry();
+        });
+      }
+      const copyBtn = viewerErrorEl.querySelector('#doc-err-copy');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', async () => {
+          await copyTextToClipboard(line);
+          showViewerToast('Error message copied');
+        });
+      }
+      const sugBtn = viewerErrorEl.querySelector('#doc-err-suggest');
+      if (sugBtn) {
+        sugBtn.addEventListener('click', () => {
+          const currentItem = getItemById(itemId);
+          if (currentItem) {
+            const curPageObj = mode === 'iiif' && pageBases[activeIdx] ? pageBases[activeIdx] : null;
+            openSuggestCorrectionDialog(currentItem, {
+              page: currentPageNum(),
+              mode,
+              iiifImageUrl: curPageObj ? iiifUrlForPage(curPageObj, 'max') : '',
+              iiifManifest: iiifManifest || '',
+              pdfUrl: pdfFile && pdfFile.url ? normalizeGpuraOrigin(pdfFile.url) : '',
+              fromViewer: true,
+            });
+          }
+        });
+      }
+    };
+
+    const loadNativePdfIframe = async (reasonNote, errorDetail) => {
+      pdfUseNative = true;
+      if (viewerSection) viewerSection.classList.add('is-native-pdf');
+      canvasPane.classList.add('is-hidden');
+      pdfFallbackPane.classList.remove('is-hidden');
+      if (nativePdfSwitchBtn) {
+        nativePdfSwitchBtn.classList.remove('is-hidden');
+        nativePdfSwitchBtn.textContent = 'Switch to annotatable PDF';
+      }
+      if (nativePdfLoaded && !errorDetail) return;
+      nativePdfLoaded = true;
+      const activeId = state.modalItemId;
+      const directUrl =
+        resolvedDirectPdfUrl || (await resolveFramelessPdfUrl(pdfFile, itemSlug, itemId));
+      resolvedDirectPdfUrl = directUrl;
+      if (state.modalItemId !== activeId || destroyed) return;
+      const rawPdfHref = pdfFile && pdfFile.url ? normalizeGpuraOrigin(pdfFile.url) : '';
+      if (!directUrl) {
+        const missingMsg =
+          errorDetail ||
+          'Embedded PDF preview is unavailable because gpura.org blocks cross-origin framing (X-Frame-Options: SAMEORIGIN) and the direct CDN PDF URL could not be resolved without CORS.';
+        recordRetrievalError({
+          itemId,
+          source: 'PDF Viewer',
+          url: rawPdfHref,
+          message: missingMsg,
+          page: currentPageNum(),
+          scope: 'viewer',
+        });
+        pdfFallbackPane.innerHTML = `
+          <div class="retrieval-error-banner" role="alert">
+            <div class="retrieval-error-head">
+              <span class="retrieval-error-title">⚠ Embedded PDF preview unavailable</span>
+              <div class="retrieval-error-actions">
+                <a class="retrieval-error-btn" href="${escapeHtml(rawPdfHref)}" target="_blank" rel="noopener noreferrer">Open / Download PDF ↗</a>
+                <button type="button" class="retrieval-error-btn" id="doc-pdf-err-copy">Copy error</button>
+                ${isGpuraItem ? '<button type="button" class="retrieval-error-btn is-primary" id="doc-pdf-err-suggest">✎ Suggest correction</button>' : ''}
+              </div>
+            </div>
+            <div class="retrieval-error-item">
+              <div class="retrieval-error-msg">${escapeHtml(missingMsg)}</div>
+              <div class="retrieval-error-url">${escapeHtml(rawPdfHref)}</div>
+            </div>
+          </div>
+        `;
+        const cBtn = pdfFallbackPane.querySelector('#doc-pdf-err-copy');
+        if (cBtn) {
+          cBtn.addEventListener('click', async () => {
+            await copyTextToClipboard(
+              formatRetrievalErrorLine({
+                source: 'PDF Viewer',
+                url: rawPdfHref,
+                message: missingMsg,
+              })
+            );
+            showViewerToast('Error message copied');
+          });
+        }
+        const sBtn = pdfFallbackPane.querySelector('#doc-pdf-err-suggest');
+        if (sBtn) {
+          sBtn.addEventListener('click', () => {
+            const currentItem = getItemById(itemId);
+            if (currentItem) {
+              openSuggestCorrectionDialog(currentItem, {
+                page: currentPageNum(),
+                mode: 'pdf',
+                pdfUrl: rawPdfHref,
+                fromViewer: true,
+              });
+            }
+          });
+        }
+        return;
+      }
+      const canSwitchBack = Boolean(state.hasPdfProxy || pdfDoc);
+      const errSnippet = errorDetail
+        ? `<span class="pdf-err-note">${escapeHtml(errorDetail)} · </span>`
+        : '';
+      const workingPdfLink = rawPdfHref || directUrl;
+      pdfFallbackPane.innerHTML = `
+        <iframe class="doc-pdf-frame" src="${escapeHtml(directUrl)}#page=${currentPageNum()}&toolbar=1&navpanes=0&view=FitH" allowfullscreen title="${escapeHtml(itemTitle)} PDF viewer"></iframe>
+        <div class="doc-pdf-foot">
+          <span>${errSnippet}${escapeHtml(reasonNote || 'Showing browser PDF viewer · if blank or AccessDenied, use Open PDF')}</span>
+          <span class="iiif-zoom-actions">
+            ${errorDetail && isGpuraItem ? '<button type="button" class="doc-link-inline-btn" id="doc-pdf-foot-suggest">✎ Report error</button>' : ''}
+            ${canSwitchBack ? '<button type="button" class="doc-link-inline-btn" id="doc-back-annot-pdf">Annotate PDF</button>' : ''}
+            <a href="${escapeHtml(workingPdfLink)}" target="_blank" rel="noopener noreferrer">Open PDF ↗</a>
+          </span>
+        </div>
+      `;
+      const footSuggest = pdfFallbackPane.querySelector('#doc-pdf-foot-suggest');
+      if (footSuggest) {
+        footSuggest.addEventListener('click', () => {
+          const currentItem = getItemById(itemId);
+          if (currentItem) {
+            openSuggestCorrectionDialog(currentItem, {
+              page: currentPageNum(),
+              mode: 'pdf',
+              pdfUrl: directUrl || (pdfFile && pdfFile.url ? normalizeGpuraOrigin(pdfFile.url) : ''),
+              fromViewer: true,
+            });
+          }
+        });
+      }
+      const backBtn = pdfFallbackPane.querySelector('#doc-back-annot-pdf');
+      if (backBtn) {
+        backBtn.addEventListener('click', () => {
+          pdfUseNative = false;
+          pdfFallbackPane.classList.add('is-hidden');
+          canvasPane.classList.remove('is-hidden');
+          renderPdfCanvasPage(activeIdx);
+        });
+      }
+    };
+
+    const ensurePdfDocument = async () => {
+      if (pdfDoc) return pdfDoc;
+      if (pdfLoadingPromise) return pdfLoadingPromise;
+      pdfLoadingPromise = (async () => {
+        const directUrl =
+          resolvedDirectPdfUrl || (await resolveFramelessPdfUrl(pdfFile, itemSlug, itemId));
+        resolvedDirectPdfUrl = directUrl;
+        if (!directUrl) throw new Error('Could not resolve PDF URL');
+        const pdfjsLib = await loadPdfJsLib();
+        const fetchUrl = state.hasPdfProxy
+          ? `/api/catalog/pdf-proxy?url=${encodeURIComponent(directUrl)}`
+          : directUrl;
+        const loadingTask = pdfjsLib.getDocument({
+          url: fetchUrl,
+          disableAutoFetch: true,
+          disableStream: false,
+          rangeChunkSize: 65536,
+        });
+        const doc = await loadingTask.promise;
+        if (destroyed) {
+          doc.destroy();
+          return null;
+        }
+        pdfDoc = doc;
+        return doc;
+      })();
+      try {
+        return await pdfLoadingPromise;
+      } catch (err) {
+        pdfLoadingPromise = null;
+        throw err;
+      }
+    };
+
+    const getNetworkHints = () => {
+      const conn =
+        typeof navigator !== 'undefined' &&
+        (navigator.connection || navigator.mozConnection || navigator.webkitConnection);
+      return {
+        saveData: Boolean(conn && conn.saveData),
+        effectiveType: (conn && conn.effectiveType) || '',
+      };
+    };
+
+    const putPdfCanvasCache = (renderKey, entry) => {
+      if (pdfCanvasCache.has(renderKey)) pdfCanvasCache.delete(renderKey);
+      pdfCanvasCache.set(renderKey, entry);
+      while (pdfCanvasCache.size > PDF_CACHE_MAX) {
+        let farKey = null;
+        let farDist = -1;
+        pdfCanvasCache.forEach((val, k) => {
+          const d = Math.abs(val.idx - activeIdx);
+          if (d > farDist) {
+            farDist = d;
+            farKey = k;
+          }
+        });
+        if (!farKey) break;
+        const victim = pdfCanvasCache.get(farKey);
+        if (victim && victim.canvas) {
+          victim.canvas.width = 0;
+          victim.canvas.height = 0;
+        }
+        pdfCanvasCache.delete(farKey);
+      }
+    };
+
+    const cancelPdfPrefetch = () => {
+      pdfPrefetchSeq++;
+      clearTimeout(pdfPrefetchTimer);
+      pdfPrefetchTimer = null;
+      if (pdfPrefetchTask) {
+        try {
+          pdfPrefetchTask.cancel();
+        } catch (_) {}
+        pdfPrefetchTask = null;
+      }
+    };
+
+    const schedulePdfPrefetch = (desiredPxW) => {
+      cancelPdfPrefetch();
+      if (destroyed || mode !== 'pdf' || pdfUseNative || !pdfDoc || totalPages <= 1) return;
+      const net = getNetworkHints();
+      const plan = P.computePrefetchPlan({
+        activeIdx,
+        totalPages,
+        direction: browseDir,
+        maxPages: 3,
+        saveData: net.saveData,
+        effectiveType: net.effectiveType,
+      });
+      if (!plan.indices.length) return;
+      const myPrefetchSeq = pdfPrefetchSeq;
+      pdfPrefetchTimer = setTimeout(() => {
+        pdfPrefetchTimer = null;
+        const runSequential = async () => {
+          for (let i = 0; i < plan.indices.length; i++) {
+            if (destroyed || myPrefetchSeq !== pdfPrefetchSeq || mode !== 'pdf' || pdfUseNative || !pdfDoc) return;
+            const targetIdx = plan.indices[i];
+            const cacheKey = `${targetIdx}:${desiredPxW}`;
+            if (pdfCanvasCache.has(cacheKey)) continue;
+            try {
+              const page = await pdfDoc.getPage(targetIdx + 1);
+              if (destroyed || myPrefetchSeq !== pdfPrefetchSeq || mode !== 'pdf' || pdfUseNative) return;
+              const baseVp = page.getViewport({ scale: 1 });
+              const renderScale = Math.max(0.75, desiredPxW / Math.max(1, baseVp.width));
+              const vp = page.getViewport({ scale: renderScale });
+              const offCanvas = document.createElement('canvas');
+              offCanvas.width = Math.round(vp.width);
+              offCanvas.height = Math.round(vp.height);
+              const offCtx = offCanvas.getContext('2d', { alpha: false });
+              pdfPrefetchTask = page.render({ canvasContext: offCtx, viewport: vp });
+              await pdfPrefetchTask.promise;
+              pdfPrefetchTask = null;
+              if (destroyed || myPrefetchSeq !== pdfPrefetchSeq || mode !== 'pdf' || pdfUseNative) {
+                offCanvas.width = 0;
+                offCanvas.height = 0;
+                return;
+              }
+              putPdfCanvasCache(cacheKey, {
+                idx: targetIdx,
+                canvas: offCanvas,
+                baseW: baseVp.width,
+                baseH: baseVp.height,
+              });
+            } catch (err) {
+              pdfPrefetchTask = null;
+              if (err && err.name === 'RenderingCancelledException') return;
+            }
+          }
+        };
+        runSequential();
+      }, 180);
+    };
+
+    const renderPdfCanvasPage = async (idx, resetScrollOnFinish = false) => {
+      if (destroyed || mode !== 'pdf' || pdfUseNative) return;
+      cancelPdfPrefetch();
+      hideViewerError();
+      const mySeq = ++pdfRenderSeq;
+      const hasExistingCanvas = displayedIdx >= 0 && pdfCanvas.width > 0 && !surfaceEl.classList.contains('is-hidden');
+      const finishPdfCommit = (safeIdx, offCanvas, baseW, baseH, renderKey, desiredPxW) => {
+        pdfCanvas.width = offCanvas.width;
+        pdfCanvas.height = offCanvas.height;
+        pdfCanvas.getContext('2d', { alpha: false }).drawImage(offCanvas, 0, 0);
+        lastPdfRenderKey = renderKey;
+        displayedIdx = safeIdx;
+        pdfLoadingNote.classList.add('is-hidden');
+        surfaceEl.classList.remove('is-hidden');
+        hidePageLoader();
+        hideViewerError();
+        clearRetrievalError({ itemId, source: 'PDF Viewer' });
+        setSurfaceAspect(baseW, baseH);
+        renderAnnotations();
+        if (pendingViewport) {
+          consumePendingViewportRestore(maybeApplyPendingDeepOcrState);
+        } else {
+          if (resetScrollOnFinish) {
+            stageEl.scrollTop = 0;
+            stageEl.scrollLeft = 0;
+          }
+          maybeApplyPendingDeepOcrState();
+        }
+        schedulePdfPrefetch(desiredPxW);
+      };
+      if (!pdfDoc && !hasExistingCanvas) {
+        pdfLoadingNote.textContent = 'Loading annotatable PDF viewer…';
+        pdfLoadingNote.classList.remove('is-hidden');
+        surfaceEl.classList.add('is-hidden');
+      } else {
+        showPageLoader(displayedIdx === idx ? 'Sharpening page…' : `Loading page ${idx + 1}…`);
+      }
+      try {
+        const doc = await ensurePdfDocument();
+        if (!doc || destroyed || mySeq !== pdfRenderSeq || mode !== 'pdf') return;
+        totalPages = doc.numPages;
+        if (countNoteEl && !hasIiif) {
+          countNoteEl.textContent = `(${totalPages.toLocaleString()} ${totalPages === 1 ? 'page' : 'pages'} · PDF)`;
+        }
+        const safeIdx = Math.max(0, Math.min(totalPages - 1, idx));
+        activeIdx = safeIdx;
+        pageInput.max = String(totalPages);
+        pageInput.value = String(safeIdx + 1);
+        pageTotalEl.textContent = `/ ${totalPages}`;
+        prevBtn.disabled = safeIdx === 0;
+        nextBtn.disabled = safeIdx === totalPages - 1;
+
+        const page = await doc.getPage(safeIdx + 1);
+        if (destroyed || mySeq !== pdfRenderSeq || mode !== 'pdf') return;
+
+        const baseVp = page.getViewport({ scale: 1 });
+        const stageWidth = Math.max(420, (stageEl.clientWidth || 780) - 24);
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const pageAspect = Math.max(0.25, baseVp.height / Math.max(1, baseVp.width));
+        const maxPxWByArea = Math.floor(Math.sqrt(16000000 / pageAspect));
+        const maxPxWByHeight = Math.floor(4096 / pageAspect);
+        const maxSafePxW = Math.max(1200, Math.min(4096, maxPxWByArea, maxPxWByHeight));
+        const desiredPxW = Math.min(maxSafePxW, Math.round(stageWidth * (zoomPct / 100) * dpr));
+        const renderKey = `${safeIdx}:${desiredPxW}`;
+        if (!resetScrollOnFinish && renderKey === lastPdfRenderKey && displayedIdx === safeIdx) {
+          hidePageLoader();
+          schedulePdfPrefetch(desiredPxW);
+          return;
+        }
+        const cachedPdf = pdfCanvasCache.get(renderKey);
+        if (cachedPdf && cachedPdf.canvas && cachedPdf.canvas.width > 0) {
+          finishPdfCommit(safeIdx, cachedPdf.canvas, cachedPdf.baseW, cachedPdf.baseH, renderKey, desiredPxW);
+          return;
+        }
+        const renderScale = Math.max(0.75, desiredPxW / Math.max(1, baseVp.width));
+        const vp = page.getViewport({ scale: renderScale });
+
+        if (pdfRenderTask) {
+          try {
+            pdfRenderTask.cancel();
+          } catch (_) {}
+          pdfRenderTask = null;
+        }
+        // Render off-screen so the currently displayed page stays undisturbed until ready
+        const offCanvas = document.createElement('canvas');
+        offCanvas.width = Math.round(vp.width);
+        offCanvas.height = Math.round(vp.height);
+        const offCtx = offCanvas.getContext('2d', { alpha: false });
+        pdfRenderTask = page.render({ canvasContext: offCtx, viewport: vp });
+        await pdfRenderTask.promise;
+        pdfRenderTask = null;
+        if (destroyed || mySeq !== pdfRenderSeq || mode !== 'pdf') return;
+
+        putPdfCanvasCache(renderKey, {
+          idx: safeIdx,
+          canvas: offCanvas,
+          baseW: baseVp.width,
+          baseH: baseVp.height,
+        });
+        finishPdfCommit(safeIdx, offCanvas, baseVp.width, baseVp.height, renderKey, desiredPxW);
+      } catch (err) {
+        if (err && err.name === 'RenderingCancelledException') return;
+        if (destroyed || mode !== 'pdf') return;
+        hidePageLoader();
+        pdfLoadingNote.classList.add('is-hidden');
+        surfaceEl.classList.remove('is-hidden');
+        const rawPdfUrl = pdfFile && pdfFile.url ? normalizeGpuraOrigin(pdfFile.url) : '';
+        const pdfErrUrl = resolvedDirectPdfUrl || rawPdfUrl;
+        const rawErrStr = String((err && err.message) || err || '');
+        const isCorsBlocked =
+          !state.hasPdfProxy &&
+          Boolean(resolvedDirectPdfUrl) &&
+          (!err || !err.status) &&
+          /failed to fetch|load failed|network|unknownerrorexception|missingpdf|cors/i.test(
+            `${(err && err.name) || ''} ${rawErrStr}`
+          );
+        const errDetail = isCorsBlocked
+          ? 'Annotatable PDF viewer blocked by missing CORS header (Access-Control-Allow-Origin) on PDF host'
+          : !resolvedDirectPdfUrl
+            ? 'Embedded PDF unavailable: gpura.org blocks cross-origin framing (X-Frame-Options: SAMEORIGIN) and the direct CDN URL could not be resolved'
+            : formatFetchNetworkError(err);
+        recordRetrievalError({
+          itemId,
+          source: 'PDF Viewer',
+          url: pdfErrUrl,
+          message: errDetail,
+          page: idx + 1,
+          scope: 'viewer',
+        });
+        loadNativePdfIframe(
+          hasIiif
+            ? 'Showing browser PDF viewer (use Pages tab to annotate & share page marks)'
+            : 'Showing browser PDF viewer · zoom, rotate, and search inside PDF',
+          errDetail
+        );
+      }
+    };
+
+    const putIiifImgCache = (url, img, idx, res) => {
+      if (!url || !img) return;
+      if (iiifImgCache.has(url)) iiifImgCache.delete(url);
+      iiifImgCache.set(url, { img, idx, res });
+      while (iiifImgCache.size > IIIF_CACHE_MAX) {
+        let farUrl = null;
+        let farDist = -1;
+        iiifImgCache.forEach((entry, k) => {
+          const d = Math.abs(entry.idx - activeIdx);
+          if (d > farDist) {
+            farDist = d;
+            farUrl = k;
+          }
+        });
+        if (!farUrl) break;
+        iiifImgCache.delete(farUrl);
+      }
+    };
+
+    const fetchIiifImage = (idx, targetRes, opts = {}) => {
+      const pageObj = pageBases[idx];
+      if (!pageObj) return Promise.reject(new Error('Invalid page index'));
+      const targetUrl = iiifUrlForPage(pageObj, targetRes);
+      const maxUrl = iiifUrlForPage(pageObj, 'max');
+      const cached = iiifImgCache.get(targetUrl) || (targetUrl !== maxUrl ? iiifImgCache.get(maxUrl) : null);
+      if (cached && cached.img && cached.img.complete && cached.img.naturalWidth > 0) {
+        putIiifImgCache(targetUrl, cached.img, idx, targetRes);
+        return Promise.resolve(cached.img);
+      }
+      if (iiifInflight.has(targetUrl)) {
+        return iiifInflight.get(targetUrl);
+      }
+      const p = new Promise((resolve, reject) => {
+        const pre = new Image();
+        pre.decoding = 'async';
+        if ('fetchPriority' in pre) {
+          try {
+            pre.fetchPriority = opts.lowPriority ? 'low' : 'high';
+          } catch (_) {}
+        }
+        let triedMax = targetUrl === maxUrl;
+        let settled = false;
+        const finishLoad = () => {
+          if (settled) return;
+          settled = true;
+          const settle = () => {
+            iiifInflight.delete(targetUrl);
+            if (!destroyed) {
+              putIiifImgCache(targetUrl, pre, idx, targetRes);
+              if (triedMax && maxUrl !== targetUrl) {
+                putIiifImgCache(maxUrl, pre, idx, 'max');
+              }
+            }
+            resolve(pre);
+          };
+          if (typeof pre.decode === 'function') {
+            pre.decode().then(settle, settle);
+          } else {
+            settle();
+          }
+        };
+        pre.onload = finishLoad;
+        pre.onerror = () => {
+          if (!triedMax) {
+            triedMax = true;
+            pre.src = maxUrl;
+          } else {
+            iiifInflight.delete(targetUrl);
+            reject(new Error(`Failed to load page ${idx + 1} scan image`));
+          }
+        };
+        pre.src = targetUrl;
+        if (pre.complete && pre.naturalWidth > 0) {
+          finishLoad();
+        }
+      });
+      iiifInflight.set(targetUrl, p);
+      return p;
+    };
+
+    const prefetchOcrForIdx = (idx) => {
+      if (destroyed || !ocrPaneOpen || !ocrBook || !activeOcrProvider) return;
+      const pageInfo = ocrBook.pagesByCanvas.get(idx + 1);
+      if (!pageInfo || pageInfo.lines <= 0) return;
+      activeOcrProvider.loadPage(idx + 1, pageInfo.id).catch(() => {});
+    };
+
+    const prefetchSingleIiifPage = (idx, resOverride) => {
+      if (destroyed || mode !== 'iiif' || !hasIiif) return;
+      if (idx < 0 || idx >= iiifTotal || !pageBases[idx]) return;
+      const net = getNetworkHints();
+      if (net.saveData) return;
+      const res = resOverride !== undefined ? resOverride : desiredIiifRes(zoomPct) === Infinity ? 'max' : desiredIiifRes(zoomPct);
+      const url = iiifUrlForPage(pageBases[idx], res);
+      prefetchOcrForIdx(idx);
+      if (iiifImgCache.has(url) || iiifInflight.has(url)) return;
+      fetchIiifImage(idx, res, { lowPriority: true }).catch(() => {});
+    };
+
+    const scheduleIntelligentPrefetch = () => {
+      clearTimeout(iiifPrefetchTimer);
+      iiifPrefetchTimer = null;
+      if (destroyed || mode !== 'iiif' || !hasIiif || iiifTotal <= 1) return;
+      const net = getNetworkHints();
+      if (net.saveData) return;
+      const myPrefetchSeq = ++iiifPrefetchSeq;
+      iiifPrefetchTimer = setTimeout(() => {
+        iiifPrefetchTimer = null;
+        if (destroyed || myPrefetchSeq !== iiifPrefetchSeq || mode !== 'iiif' || iiifLoadingActive) {
+          return;
+        }
+        const resVal = desiredIiifRes(zoomPct);
+        const targetRes = resVal === Infinity ? 'max' : resVal;
+        const searchMatchIndices =
+          ocrSearchFilterActive && ocrSearchResult && ocrSearchResult.matches.length > 0
+            ? ocrSearchResult.matches.map((m) => m.canvas - 1)
+            : [];
+        const ocrNeighborIndices = [];
+        if (ocrPaneOpen && ocrBook && ocrIsPartialBook()) {
+          const nb = ocrNeighbourTextPages(activeIdx + 1);
+          if (nb.next) ocrNeighborIndices.push(nb.next - 1);
+          if (nb.prev) ocrNeighborIndices.push(nb.prev - 1);
+        }
+        const plan = P.computePrefetchPlan({
+          activeIdx,
+          totalPages: iiifTotal,
+          direction: browseDir,
+          searchMatchIndices,
+          ocrNeighborIndices,
+          saveData: net.saveData,
+          effectiveType: net.effectiveType,
+        });
+        if (!plan.indices.length) return;
+
+        // Warm OCR JSON in parallel for the top 3 prioritized pages
+        for (let i = 0; i < Math.min(3, plan.indices.length); i++) {
+          prefetchOcrForIdx(plan.indices[i]);
+        }
+
+        const queue = plan.indices.filter((idx) => {
+          const pObj = pageBases[idx];
+          if (!pObj) return false;
+          const u = iiifUrlForPage(pObj, targetRes);
+          return !iiifImgCache.has(u) && !iiifInflight.has(u);
+        });
+        if (!queue.length) return;
+
+        let cursor = 0;
+        const maxSourceConc = Math.min(
+          plan.maxConcurrency,
+          Sources ? Sources.getPrefetchConcurrency(itemSource) : plan.maxConcurrency
+        );
+        const pump = () => {
+          while (
+            !destroyed &&
+            myPrefetchSeq === iiifPrefetchSeq &&
+            mode === 'iiif' &&
+            !iiifLoadingActive &&
+            iiifPrefetchActiveCount < maxSourceConc &&
+            cursor < queue.length
+          ) {
+            const nextIdx = queue[cursor++];
+            const pObj = pageBases[nextIdx];
+            if (!pObj) continue;
+            const u = iiifUrlForPage(pObj, targetRes);
+            if (iiifImgCache.has(u) || iiifInflight.has(u)) continue;
+            iiifPrefetchActiveCount++;
+            fetchIiifImage(nextIdx, targetRes, { lowPriority: true })
+              .catch(() => {})
+              .finally(() => {
+                iiifPrefetchActiveCount = Math.max(0, iiifPrefetchActiveCount - 1);
+                if (!destroyed && myPrefetchSeq === iiifPrefetchSeq) {
+                  pump();
+                }
+              });
+          }
+        };
+        pump();
+      }, 130);
+    };
+
+    const loadIiifPageImage = (idx, targetRes, resetScrollOnFinish) => {
+      const pageObj = pageBases[idx];
+      if (!pageObj) return;
+      hideViewerError();
+      const mySeq = ++iiifLoadSeq;
+      const targetUrl = iiifUrlForPage(pageObj, targetRes);
+      const maxUrl = iiifUrlForPage(pageObj, 'max');
+      const pageSource = `Page ${idx + 1} IIIF`;
+      const isResUpgrade = displayedIdx === idx;
+
+      const commitLoaded = (imgEl) => {
+        if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
+        iiifLoadingActive = false;
+        const finalSrc = imgEl.currentSrc || imgEl.src;
+        if (zoomImg.src !== finalSrc) zoomImg.src = finalSrc;
+        zoomImg.alt = `${itemTitle} — page ${idx + 1}`;
+        displayedIdx = idx;
+        hidePageLoader();
+        hideViewerError();
+        clearRetrievalError({ itemId, source: pageSource });
+        setSurfaceAspect(imgEl.naturalWidth, imgEl.naturalHeight);
+        renderAnnotations();
+        syncOcrFontSize();
+        if (pendingOcrRestore && pendingOcrRestore.page === idx + 1 && ocrPageCanvas === idx + 1 && ocrPageData) {
+          const restore = pendingOcrRestore;
+          pendingOcrRestore = null;
+          requestAnimationFrame(() => {
+            if (destroyed || ocrPageCanvas !== idx + 1) return;
+            syncOcrFontSize();
+            suppressScrollSyncFor(260);
+            setOcrAlignPads(restore.padTop, restore.padBottom);
+            ocrScrollEl.scrollTop = restore.scrollTop;
+            renderAnnotations();
+          });
+        }
+        if (pendingViewport) {
+          consumePendingViewportRestore(maybeApplyPendingDeepOcrState);
+        } else {
+          if (
+            pendingOcrSearchAlignCanvas === idx + 1 &&
+            ocrPaneOpen &&
+            ocrSelectedLineId &&
+            ocrPageCanvas === idx + 1 &&
+            ocrPageData
+          ) {
+            pendingOcrSearchAlignCanvas = 0;
+            const selLine = ocrLineById(ocrSelectedLineId);
+            const selEl = ocrLineEl(ocrSelectedLineId);
+            placeOcrBox(ocrSelectedBox, selLine);
+            if (selLine) scrollScanToOcrLine(selLine, selEl);
+          } else if (resetScrollOnFinish) {
+            suppressScrollSyncFor(200);
+            stageEl.scrollTop = 0;
+            stageEl.scrollLeft = 0;
+          }
+          maybeApplyPendingDeepOcrState();
+        }
+        flushDeferredStrip();
+        scheduleIntelligentPrefetch();
+      };
+
+      // Fast path 1: already displayed at this exact URL
+      if (zoomImg.src === targetUrl && zoomImg.complete && zoomImg.naturalWidth > 0) {
+        commitLoaded(zoomImg);
+        return;
+      }
+
+      // Fast path 2: instant pre-decoded hit from background prefetch cache (0ms, zero loader!)
+      const cached = iiifImgCache.get(targetUrl) || (targetUrl !== maxUrl ? iiifImgCache.get(maxUrl) : null);
+      if (cached && cached.img && cached.img.complete && cached.img.naturalWidth > 0) {
+        putIiifImgCache(targetUrl, cached.img, idx, targetRes);
+        commitLoaded(cached.img);
+        return;
+      }
+
+      // Pause new background prefetch launches while active page loads
+      iiifLoadingActive = true;
+      clearTimeout(iiifPrefetchTimer);
+      iiifPrefetchTimer = null;
+
+      showPageLoader(isResUpgrade ? 'Sharpening scan…' : `Loading page ${idx + 1}…`);
+
+      // Reuse already-in-flight background prefetch promise if present, else start fresh
+      fetchIiifImage(idx, targetRes, { lowPriority: false }).then(
+        (imgEl) => {
+          if (imgEl && imgEl.src === maxUrl && targetUrl !== maxUrl) {
+            currentImgRes = Infinity;
+          }
+          commitLoaded(imgEl);
+        },
+        () => {
+          if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
+          iiifLoadingActive = false;
+          hidePageLoader();
+          const retryThisPage = () => loadIiifPageImage(idx, targetRes, resetScrollOnFinish);
+          const initialMsg = `Failed to load page ${idx + 1} scan image`;
+          recordRetrievalError({
+            itemId,
+            source: pageSource,
+            url: maxUrl,
+            message: initialMsg,
+            page: idx + 1,
+            scope: 'viewer',
+          });
+          showViewerError(pageSource, maxUrl, `${initialMsg} — checking status…`, retryThisPage);
+          probeUrlErrorDetail(maxUrl).then((detail) => {
+            if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
+            recordRetrievalError({
+              itemId,
+              source: pageSource,
+              url: maxUrl,
+              message: detail,
+              page: idx + 1,
+              scope: 'viewer',
+            });
+            showViewerError(pageSource, maxUrl, detail, retryThisPage);
+          });
+        }
+      );
+    };
+
+    const syncFitBtn = () => {
+      if (!zoomFitBtn) return;
+      const isVertical = fitMode === 'height';
+      zoomFitBtn.dataset.fitMode = fitMode || 'custom';
+      zoomFitBtn.classList.toggle('is-vertical', isVertical);
+      zoomFitBtn.innerHTML = isVertical ? `${ICO_FIT_V}<span>Fit</span>` : `${ICO_FIT_H}<span>Fit</span>`;
+      if (isVertical) {
+        zoomFitBtn.title = 'Fitted to height · click for horizontal fit (0)';
+        zoomFitBtn.setAttribute('aria-label', 'Vertical fit active — click for horizontal fit');
+      } else if (fitMode === 'width') {
+        zoomFitBtn.title = 'Fitted to width · click for vertical fit (0)';
+        zoomFitBtn.setAttribute('aria-label', 'Horizontal fit active — click for vertical fit');
+      } else {
+        zoomFitBtn.title = 'Reset to horizontal fit (0)';
+        zoomFitBtn.setAttribute('aria-label', 'Reset zoom to fit width');
+      }
+    };
+
+    applyFitHeight = () => {
+      if (destroyed || !stageEl || !surfaceEl) return;
+      const availW = Math.max(120, stageEl.clientWidth - 24);
+      const availH = Math.max(140, stageEl.clientHeight - 24);
+      const aspect = Math.max(100, aspectH || 1414);
+      // Size surface width in exact pixels so the full page height fits cleanly inside the stage
+      const rawW = Math.floor((availH * 1000) / aspect);
+      const targetW = Math.max(120, Math.min(availW, rawW));
+      const pct = Math.max(15, Math.min(DOC_ZOOM_MAX, Math.round((targetW / availW) * 100)));
+
+      pendingViewport = null;
+      fitMode = 'height';
+      zoomPct = pct;
+      zoomReadout.textContent = `${zoomPct}%`;
+      zoomOutBtn.disabled = zoomPct <= DOC_ZOOM_MIN;
+      zoomInBtn.disabled = zoomPct >= DOC_ZOOM_MAX;
+      surfaceEl.style.width = `${targetW}px`;
+      stageEl.classList.toggle('is-zoomed', false);
+      syncFitBtn();
+      renderAnnotations();
+      syncOcrFontSize();
+
+      if (mode === 'pdf' && !pdfUseNative && pdfDoc) {
+        clearTimeout(pdfCanvasRenderTimer);
+        pdfCanvasRenderTimer = setTimeout(() => {
+          renderPdfCanvasPage(displayedIdx >= 0 ? displayedIdx : activeIdx, false);
+        }, 120);
+      }
+
+      requestAnimationFrame(() => {
+        if (!destroyed && stageEl) {
+          stageEl.scrollLeft = 0;
+          stageEl.scrollTop = 0;
+        }
+      });
+    };
+
+    const toggleFitMode = () => {
+      if (fitMode === 'width') {
+        applyFitHeight();
+      } else {
+        fitMode = 'width';
+        applyZoom(100, undefined, undefined, false, undefined, undefined, 'width');
+      }
+    };
+
+    const applyZoom = (
+      nextPct,
+      anchorRatioX,
+      anchorRatioY,
+      preservePending,
+      viewOffsetX,
+      viewOffsetY,
+      explicitFitMode
+    ) => {
+      if (!preservePending) pendingViewport = null;
+      const clamped = Math.max(DOC_ZOOM_MIN, Math.min(DOC_ZOOM_MAX, Math.round(nextPct / 5) * 5));
+      const prevScrollW = Math.max(1, stageEl.scrollWidth);
+      const prevScrollH = Math.max(1, stageEl.scrollHeight);
+      const vxOff = viewOffsetX !== undefined ? viewOffsetX : stageEl.clientWidth / 2;
+      const vyOff = viewOffsetY !== undefined ? viewOffsetY : stageEl.clientHeight / 2;
+      const relX =
+        anchorRatioX !== undefined
+          ? anchorRatioX
+          : (stageEl.scrollLeft + vxOff) / prevScrollW;
+      const relY =
+        anchorRatioY !== undefined
+          ? anchorRatioY
+          : (stageEl.scrollTop + vyOff) / prevScrollH;
+
+      fitMode = explicitFitMode !== undefined ? explicitFitMode : clamped === 100 ? 'width' : null;
+      zoomPct = clamped;
+      zoomReadout.textContent = `${zoomPct}%`;
+      zoomOutBtn.disabled = zoomPct <= DOC_ZOOM_MIN;
+      zoomInBtn.disabled = zoomPct >= DOC_ZOOM_MAX;
+      surfaceEl.style.width = `${zoomPct}%`;
+      stageEl.classList.toggle('is-zoomed', activeTool === 'pan' && zoomPct > 100);
+      syncFitBtn();
+      renderAnnotations();
+      syncOcrFontSize();
+
+      if (mode === 'iiif') {
+        const targetRes = desiredIiifRes(zoomPct);
+        if (targetRes > currentImgRes && displayedIdx >= 0) {
+          currentImgRes = targetRes;
+          loadIiifPageImage(displayedIdx, targetRes === Infinity ? 'max' : targetRes, false);
+        }
+      } else if (mode === 'pdf' && !pdfUseNative && pdfDoc) {
+        clearTimeout(pdfCanvasRenderTimer);
+        pdfCanvasRenderTimer = setTimeout(() => {
+          renderPdfCanvasPage(displayedIdx >= 0 ? displayedIdx : activeIdx, false);
+        }, 160);
+      }
+
+      if (!preservePending) {
+        requestAnimationFrame(() => {
+          if (zoomPct > 100) {
+            stageEl.scrollLeft = Math.max(0, relX * stageEl.scrollWidth - vxOff);
+            stageEl.scrollTop = Math.max(0, relY * stageEl.scrollHeight - vyOff);
+          } else {
+            stageEl.scrollLeft = 0;
+            stageEl.scrollTop = 0;
+          }
+        });
+      }
+    };
+
+    const loadPage = (idx, isInitialMount = false) => {
+      closeAnyTextEditor(true);
+      selectedAnnotIdx = -1;
+      if (!isInitialMount) {
+        pendingViewport = null;
+        pendingDeepOcrLineIdx = -1;
+        pendingDeepOcrSel = null;
+        activeOcrCharSel = null;
+      }
+      if (mode === 'pdf') {
+        const maxIdx = totalPages > 0 ? totalPages - 1 : idx;
+        const clampedIdx = Math.max(0, Math.min(maxIdx, idx));
+        const pageChanged = clampedIdx !== displayedIdx;
+        if (!isInitialMount && clampedIdx !== activeIdx) {
+          browseDir = clampedIdx > activeIdx ? 1 : -1;
+        }
+        activeIdx = clampedIdx;
+        if (!pdfUseNative) {
+          renderPdfCanvasPage(clampedIdx, !isInitialMount && pageChanged);
+        }
+        return;
+      }
+      if (!hasIiif || idx < 0 || idx >= iiifTotal) return;
+      const pageChanged = idx !== displayedIdx;
+      if (!isInitialMount && idx !== activeIdx) {
+        browseDir = idx > activeIdx ? 1 : -1;
+      }
+      activeIdx = idx;
+      syncOcrPage();
+      const pageObj = pageBases[idx];
+      currentImgRes = desiredIiifRes(zoomPct);
+      pageInput.value = String(idx + 1);
+      pageInput.max = String(iiifTotal);
+      pageTotalEl.textContent = `/ ${iiifTotal}`;
+      prevBtn.disabled = idx === 0;
+      nextBtn.disabled = idx === iiifTotal - 1;
+      if (!ocrSearchFilterActive && !initialStripDeferred) ensureStripCovers(idx + 12);
+      stripEl.querySelectorAll('.iiif-thumb-btn').forEach((b) => {
+        const isAct = Number(b.dataset.pageIdx) === idx;
+        b.classList.toggle('is-active', isAct);
+        if (isAct) {
+          const bLeft = b.offsetLeft;
+          const bRight = bLeft + b.offsetWidth;
+          if (bLeft < stripEl.scrollLeft) {
+            stripEl.scrollLeft = Math.max(0, bLeft - 8);
+          } else if (bRight > stripEl.scrollLeft + stripEl.clientWidth) {
+            stripEl.scrollLeft = bRight - stripEl.clientWidth + 8;
+          }
+        }
+      });
+      syncOcrSearchMeta();
+      loadIiifPageImage(idx, currentImgRes === Infinity ? 'max' : currentImgRes, !isInitialMount && pageChanged);
+    };
+
+    let renderedThumbs = 0;
+    let stripObserver = null;
+    let stripMoreBtn = null;
+    let ocrSearchFilterActive = false;
+    let ocrSearchQuery = '';
+    let ocrSearchState = 'idle'; // 'idle' | 'loading' | 'ready' | 'error'
+    let ocrSearchResult = { query: '', matches: [], totalHits: 0, pageMap: new Map() };
+    let ocrSearchSeq = 0;
+    let ocrSearchTimer = null;
+    let pendingOcrSearchFocusCanvas = 0;
+    let pendingOcrSearchAlignCanvas = 0;
+    let syncOcrSearchMeta = () => {};
+    let clearOcrSearch = () => {};
+
+    const createStripThumbBtn = (i, annotatedPages, matchInfo) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const thumbHasOcr = ocrThumbHasText(i + 1);
+      btn.className = `iiif-thumb-btn${i === activeIdx ? ' is-active' : ''}${
+        annotatedPages.has(i + 1) ? ' has-annot' : ''
+      }${thumbHasOcr ? ' has-ocr' : ''}${matchInfo ? ' is-search-match' : ''}`;
+      btn.dataset.pageIdx = String(i);
+      if (matchInfo) {
+        const hitLbl = matchInfo.hits === 1 ? '1 match' : `${matchInfo.hits} matches`;
+        btn.title = `Page ${i + 1} · ${hitLbl}${matchInfo.snippet ? ': ' + matchInfo.snippet : ''}`;
+      } else {
+        btn.title = thumbHasOcr ? `View page ${i + 1} (OCR text available)` : `View page ${i + 1}`;
+      }
+
+      const img = document.createElement('img');
+      img.className = 'iiif-thumb-img';
+      img.src = iiifUrlForPage(pageBases[i], 180);
+      img.alt = `Page ${i + 1}`;
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      if ('fetchPriority' in img) {
+        try {
+          img.fetchPriority = 'low';
+        } catch (_) {}
+      }
+      img.addEventListener('error', () => btn.remove());
+
+      const num = document.createElement('span');
+      num.className = 'iiif-thumb-num';
+      num.textContent = `p. ${i + 1}`;
+
+      btn.appendChild(img);
+      if (matchInfo) {
+        const badge = document.createElement('span');
+        badge.className = 'iiif-thumb-hits';
+        badge.textContent = `${matchInfo.hits}×`;
+        badge.setAttribute('aria-label', `${matchInfo.hits} OCR matches`);
+        btn.appendChild(badge);
+      }
+      btn.appendChild(num);
+      return btn;
+    };
+
+    const ensureStripCovers = (targetCount) => {
+      if (!hasIiif || !stripEl || ocrSearchFilterActive) return;
+      const end = Math.min(iiifTotal, Math.max(renderedThumbs, targetCount));
+      if (end > renderedThumbs) {
+        const annotatedPages = new Set(annotations.map((a) => a.page));
+        const frag = document.createDocumentFragment();
+        for (let i = renderedThumbs; i < end; i++) {
+          frag.appendChild(createStripThumbBtn(i, annotatedPages, null));
+        }
+        if (stripMoreBtn && stripMoreBtn.parentNode === stripEl) {
+          stripEl.insertBefore(frag, stripMoreBtn);
+        } else {
+          stripEl.appendChild(frag);
+        }
+        renderedThumbs = end;
+        shownThumbs = end;
+      }
+
+      if (renderedThumbs < iiifTotal) {
+        const rem = iiifTotal - renderedThumbs;
+        const step = Math.min(24, rem);
+        if (!stripMoreBtn) {
+          stripMoreBtn = document.createElement('button');
+          stripMoreBtn.type = 'button';
+          stripMoreBtn.className = 'iiif-more-btn';
+          stripMoreBtn.id = 'iiif-more-btn';
+          stripEl.appendChild(stripMoreBtn);
+        }
+        stripMoreBtn.innerHTML = `+${step} more<br/><span>(${rem.toLocaleString()} left)</span>`;
+        if (stripObserver) {
+          stripObserver.unobserve(stripMoreBtn);
+          stripObserver.observe(stripMoreBtn);
+        }
+      } else if (stripMoreBtn) {
+        if (stripObserver) stripObserver.unobserve(stripMoreBtn);
+        stripMoreBtn.remove();
+        stripMoreBtn = null;
+      }
+    };
+
+    const renderFilteredStrip = (matches, queryStr) => {
+      if (!hasIiif || !stripEl) return;
+      if (stripMoreBtn && stripObserver) stripObserver.unobserve(stripMoreBtn);
+      stripMoreBtn = null;
+      ocrSearchFilterActive = true;
+      stripEl.classList.add('is-filtered');
+      stripEl.innerHTML = '';
+      if (!matches.length) {
+        stripEl.innerHTML = `<div class="iiif-strip-empty"><span>No pages match “${escapeHtml(queryStr)}” in this document's OCR text.</span><button type="button" class="iiif-strip-clear-btn" data-ocr-strip-clear="1">Clear search</button></div>`;
+        return;
+      }
+      const annotatedPages = new Set(annotations.map((a) => a.page));
+      const frag = document.createDocumentFragment();
+      for (let m = 0; m < matches.length; m++) {
+        const rec = matches[m];
+        const idx = rec.canvas - 1;
+        if (idx < 0 || idx >= iiifTotal) continue;
+        frag.appendChild(createStripThumbBtn(idx, annotatedPages, rec));
+      }
+      stripEl.appendChild(frag);
+      const activeBtn = stripEl.querySelector(`.iiif-thumb-btn[data-page-idx="${activeIdx}"]`);
+      if (activeBtn) {
+        stripEl.scrollLeft = Math.max(0, activeBtn.offsetLeft - 8);
+      } else {
+        stripEl.scrollLeft = 0;
+      }
+      scheduleIntelligentPrefetch();
+    };
+
+    const restoreFullStrip = () => {
+      if (!hasIiif || !stripEl || !ocrSearchFilterActive) return;
+      ocrSearchFilterActive = false;
+      stripEl.classList.remove('is-filtered');
+      stripEl.innerHTML = '';
+      renderedThumbs = 0;
+      stripMoreBtn = null;
+      ensureStripCovers(Math.max(shownThumbs, activeIdx + 12));
+      const activeBtn = stripEl.querySelector(`.iiif-thumb-btn[data-page-idx="${activeIdx}"]`);
+      if (activeBtn) {
+        stripEl.scrollLeft = Math.max(0, activeBtn.offsetLeft - 8);
+      }
+    };
+
+    const initInfiniteStrip = () => {
+      if (!hasIiif || !stripEl) return;
+      stripEl.innerHTML = '';
+      renderedThumbs = 0;
+      stripMoreBtn = null;
+
+      stripEl.addEventListener('click', (e) => {
+        if (e.target.closest('[data-ocr-strip-clear]')) {
+          clearOcrSearch({ focusInput: false });
+          return;
+        }
+        const thumbBtn = e.target.closest('.iiif-thumb-btn');
+        if (thumbBtn) {
+          const targetIdx = Number(thumbBtn.dataset.pageIdx);
+          if (ocrSearchQuery && ocrSearchResult.pageMap.has(targetIdx + 1)) {
+            pendingOcrSearchFocusCanvas = targetIdx + 1;
+            if (!ocrPaneOpen) setOcrPaneOpen(true, false);
+          }
+          loadPage(targetIdx);
+          return;
+        }
+        if (e.target.closest('#iiif-more-btn')) {
+          ensureStripCovers(renderedThumbs + 24);
+        }
+      });
+
+      // Intent-based filmstrip prefetch: brief 90ms hover dwell pre-warms that page
+      stripEl.addEventListener('pointerover', (e) => {
+        if (e.pointerType && e.pointerType !== 'mouse') return;
+        const thumbBtn = e.target.closest('.iiif-thumb-btn');
+        if (!thumbBtn) return;
+        const targetIdx = Number(thumbBtn.dataset.pageIdx);
+        if (!Number.isFinite(targetIdx) || targetIdx === activeIdx) return;
+        clearTimeout(thumbHoverTimer);
+        thumbHoverTimer = setTimeout(() => {
+          thumbHoverTimer = null;
+          prefetchSingleIiifPage(targetIdx);
+        }, 90);
+      });
+      stripEl.addEventListener('pointerout', (e) => {
+        if (e.target.closest('.iiif-thumb-btn')) {
+          clearTimeout(thumbHoverTimer);
+          thumbHoverTimer = null;
+        }
+      });
+
+      // Vertical mouse wheel over the filmstrip smoothly scrolls thumbnails horizontally
+      stripEl.addEventListener(
+        'wheel',
+        (e) => {
+          if (stripEl.scrollWidth <= stripEl.clientWidth) return;
+          if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+            e.preventDefault();
+            stripEl.scrollLeft += e.deltaY;
+          }
+        },
+        { passive: false }
+      );
+
+      // Horizontal infinite scroll: auto-append next 24 thumbnails before user hits the end
+      const maybeLoadMoreThumbs = () => {
+        if (destroyed || ocrSearchFilterActive || renderedThumbs >= iiifTotal) return;
+        if (stripEl.scrollLeft + stripEl.clientWidth >= stripEl.scrollWidth - 380) {
+          ensureStripCovers(renderedThumbs + 24);
+        }
+      };
+      stripEl.addEventListener('scroll', maybeLoadMoreThumbs, { passive: true });
+
+      if (typeof IntersectionObserver !== 'undefined') {
+        stripObserver = new IntersectionObserver(
+          (entries) => {
+            if (destroyed || ocrSearchFilterActive || renderedThumbs >= iiifTotal) return;
+            if (entries.some((en) => en.isIntersecting)) {
+              ensureStripCovers(renderedThumbs + 24);
+            }
+          },
+          { root: stripEl, rootMargin: '0px 380px 0px 0px', threshold: 0.01 }
+        );
+      }
+
+      flushDeferredStrip = () => {
+        if (destroyed || !initialStripDeferred) return;
+        initialStripDeferred = false;
+        clearTimeout(stripDeferTimer);
+        stripDeferTimer = null;
+        if (mode !== 'iiif' || ocrSearchFilterActive) return;
+        ensureStripCovers(Math.max(shownThumbs, activeIdx + 12));
+        stripEl.querySelectorAll('.iiif-thumb-btn').forEach((b) => {
+          const isAct = Number(b.dataset.pageIdx) === activeIdx;
+          b.classList.toggle('is-active', isAct);
+          if (isAct) {
+            stripEl.scrollLeft = Math.max(0, b.offsetLeft - 8);
+          }
+        });
+      };
+    };
+
+    const activateMode = (nextMode, isInitialMount = false) => {
+      closeAnyTextEditor(true);
+      iiifLoadSeq++;
+      displayedIdx = -1;
+      lastPdfRenderKey = '';
+      hidePageLoader();
+      mode = nextMode;
+      pdfUseNative = false;
+      if (viewerSection) viewerSection.classList.remove('is-native-pdf');
+      container.querySelectorAll('[data-doc-mode]').forEach((b) => {
+        b.classList.toggle('is-active', b.dataset.docMode === mode);
+      });
+      pdfFallbackPane.classList.add('is-hidden');
+      canvasPane.classList.remove('is-hidden');
+      zoomImg.classList.toggle('is-hidden', mode !== 'iiif');
+      pdfCanvas.classList.toggle('is-hidden', mode !== 'pdf');
+      stripEl.classList.toggle('is-hidden', mode !== 'iiif' || !hasIiif);
+      if (stripToggleBtn) stripToggleBtn.classList.toggle('is-hidden', mode !== 'iiif' || !hasIiif);
+      if (nativePdfSwitchBtn) {
+        nativePdfSwitchBtn.classList.toggle('is-hidden', mode !== 'pdf');
+        nativePdfSwitchBtn.textContent = 'Switch to browser PDF';
+      }
+
+      if (mode === 'iiif') {
+        pdfLoadingNote.classList.add('is-hidden');
+        surfaceEl.classList.remove('is-hidden');
+        totalPages = iiifTotal;
+        loadPage(Math.min(activeIdx, Math.max(0, iiifTotal - 1)), isInitialMount);
+      } else {
+        if (pdfDoc) totalPages = pdfDoc.numPages;
+        loadPage(activeIdx, isInitialMount);
+      }
+      // The OCR text pane belongs to the Pages (scan) view only
+      syncOcrForMode();
+    };
+
+    container.querySelectorAll('[data-doc-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        activateMode(btn.dataset.docMode);
+      });
+    });
+
+    if (nativePdfSwitchBtn) {
+      nativePdfSwitchBtn.addEventListener('click', () => {
+        setMoreMenuOpen(false);
+        if (pdfUseNative) {
+          activateMode('pdf');
+        } else {
+          loadNativePdfIframe('Browser PDF viewer · zoom, rotate, and text search inside PDF');
+        }
+      });
+    }
+
+    prevBtn.addEventListener('click', () => loadPage(activeIdx - 1));
+    nextBtn.addEventListener('click', () => loadPage(activeIdx + 1));
+    const commitPageInputJump = () => {
+      const p = parseInt(pageInput.value, 10);
+      if (!Number.isNaN(p) && totalPages > 0) {
+        const target = Math.max(0, Math.min(totalPages - 1, p - 1));
+        if (mode === 'iiif') ensureStripCovers(target + 12);
+        loadPage(target);
+      } else {
+        pageInput.value = String(activeIdx + 1);
+      }
+      if (document.activeElement === pageInput) pageInput.blur();
+    };
+    pageInput.addEventListener('change', commitPageInputJump);
+    pageInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitPageInputJump();
+      }
+    });
+
+    zoomOutBtn.addEventListener('click', () => applyZoom(stepZoomPct(zoomPct, -1)));
+    zoomInBtn.addEventListener('click', () => applyZoom(stepZoomPct(zoomPct, 1)));
+    zoomFitBtn.addEventListener('click', toggleFitMode);
+
+    // Double-click cycles 100% -> 250% -> 600% -> 100% right where clicked (Pan mode only)
+    stageEl.addEventListener('dblclick', (e) => {
+      if (activeTool !== 'pan') return;
+      if (
+        e.target.closest('.doc-char-win') ||
+        e.target.closest('.annot-mark') ||
+        e.target.closest('.annot-handle')
+      ) {
+        return;
+      }
+      const rect = stageEl.getBoundingClientRect();
+      const rx = (stageEl.scrollLeft + (e.clientX - rect.left)) / Math.max(1, stageEl.scrollWidth);
+      const ry = (stageEl.scrollTop + (e.clientY - rect.top)) / Math.max(1, stageEl.scrollHeight);
+      const target = zoomPct <= 115 ? 250 : zoomPct <= 350 ? 600 : 100;
+      applyZoom(target, rx, ry);
+    });
+
+    // Ctrl/Meta + scroll wheel smoothly zooms anchored right under the pointer
+    stageEl.addEventListener(
+      'wheel',
+      (e) => {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const rect = stageEl.getBoundingClientRect();
+        const ptrX = e.clientX - rect.left;
+        const ptrY = e.clientY - rect.top;
+        const rx = (stageEl.scrollLeft + ptrX) / Math.max(1, stageEl.scrollWidth);
+        const ry = (stageEl.scrollTop + ptrY) / Math.max(1, stageEl.scrollHeight);
+        applyZoom(stepZoomPct(zoomPct, e.deltaY < 0 ? 1 : -1, 1.16), rx, ry, false, ptrX, ptrY);
+      },
+      { passive: false }
+    );
+
+    // Click-and-drag panning when zoomed beyond 100% (Pan mode only)
+    let dragState = null;
+    stageEl.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('.doc-char-win')) return;
+      if (activeTool !== 'pan') return;
+      if (selectedAnnotIdx >= 0 && !e.target.closest('.annot-mark, .doc-char-win')) {
+        selectedAnnotIdx = -1;
+        renderAnnotations();
+      }
+      if (zoomPct <= 100 || (e.button !== 0 && e.pointerType === 'mouse')) return;
+      if (e.target.closest('.annot-mark')) return;
+      dragState = {
+        id: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        scrollLeft: stageEl.scrollLeft,
+        scrollTop: stageEl.scrollTop,
+      };
+      stageEl.classList.add('is-dragging');
+      stageEl.setPointerCapture(e.pointerId);
+    });
+    stageEl.addEventListener('pointermove', (e) => {
+      if (!dragState) return;
+      stageEl.scrollLeft = dragState.scrollLeft - (e.clientX - dragState.startX);
+      stageEl.scrollTop = dragState.scrollTop - (e.clientY - dragState.startY);
+    });
+    const endDrag = () => {
+      if (!dragState) return;
+      dragState = null;
+      stageEl.classList.remove('is-dragging');
+    };
+    stageEl.addEventListener('pointerup', endDrag);
+    stageEl.addEventListener('pointercancel', endDrag);
+
+    // ---- OCR text pane: machine-read page text (Gpura Corpus) beside the scan ----
+    // Text and scan are linked both ways: hover or click a line of text to find
+    // it on the scan, or point at the scan to find its line of text.
+
+    const ocrScrollBehavior =
+      window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        ? 'auto'
+        : 'smooth';
+
+    // The pane opens by default for proofread/curated books (Gpura Corpus, Wikisource);
+    // raw auto-OCR (Internet Archive) defaults collapsed unless the user toggled OCR open.
+    const ocrPaneWanted = () => {
+      const saved = safeReadStorage(STORAGE_KEY_OCR_PANE);
+      if (saved === '0') return false;
+      if (saved === '1') return true;
+      return activeOcrProvider ? activeOcrProvider.defaultExpanded !== false : true;
+    };
+
+    // Books with scattered coverage (e.g. text for 25 of 67 pages) get thumbnail
+    // markers and previous/next "page with text" buttons. Fully covered books do not.
+    const ocrIsPartialBook = () =>
+      Boolean(
+        ocrBook &&
+          ocrBook.textCanvases.length > 0 &&
+          ocrBook.textCanvases.length < iiifTotal * 0.85
+      );
+
+    const ocrThumbHasText = (canvas) => ocrIsPartialBook() && ocrBook.textCanvasSet.has(canvas);
+
+    const syncThumbOcrBadges = () => {
+      if (!stripEl) return;
+      stripEl.querySelectorAll('.iiif-thumb-btn').forEach((b) => {
+        const canvas = Number(b.dataset.pageIdx) + 1;
+        const has = ocrThumbHasText(canvas);
+        b.classList.toggle('has-ocr', has);
+        b.title = has ? `View page ${canvas} (OCR text available)` : `View page ${canvas}`;
+      });
+    };
+
+    // Nearest pages before and after `canvas` that have text (0 when there is none)
+    const ocrNeighbourTextPages = (canvas) => {
+      let prev = 0;
+      let next = 0;
+      const list = ocrBook ? ocrBook.textCanvases : [];
+      for (let i = 0; i < list.length; i++) {
+        if (list[i] > iiifTotal) break;
+        if (list[i] < canvas) {
+          prev = list[i];
+        } else if (list[i] > canvas) {
+          next = list[i];
+          break;
+        }
+      }
+      return { prev, next };
+    };
+
+    // Text-level availability (works even for bbox-less IA & Wikisource OCR).
+    const ocrTextUsable = () =>
+      Boolean(ocrPaneOpen && ocrPageData && mode === 'iiif' && displayedIdx + 1 === ocrPageCanvas);
+
+    // Corpus/hOCR line boxes are in scan pixels. They can be drawn only while the scan
+    // on screen is the page the pane describes and has the same shape.
+    const ocrBoxesUsable = () => {
+      if (!ocrTextUsable()) return false;
+      if (!ocrPageData.width || !ocrPageData.height) return false;
+      const textAspectH = (1000 * ocrPageData.height) / ocrPageData.width;
+      return Math.abs(textAspectH - aspectH) / textAspectH < 0.03;
+    };
+
+    const placeOcrBox = (boxEl, line) => {
+      if (!line || !line.bbox || !ocrBoxesUsable()) {
+        boxEl.classList.remove('is-shown');
+        return;
+      }
+      const [x, y, w, h] = line.bbox;
+      boxEl.style.left = `${((x / ocrPageData.width) * 100).toFixed(3)}%`;
+      boxEl.style.top = `${((y / ocrPageData.height) * 100).toFixed(3)}%`;
+      boxEl.style.width = `${((w / ocrPageData.width) * 100).toFixed(3)}%`;
+      boxEl.style.height = `${((h / ocrPageData.height) * 100).toFixed(3)}%`;
+      boxEl.classList.add('is-shown');
+    };
+
+    const ocrLineById = (id) => {
+      if (!id || !ocrPageData) return null;
+      for (let i = 0; i < ocrPageData.lines.length; i++) {
+        if (ocrPageData.lines[i].id === id) return ocrPageData.lines[i];
+      }
+      return null;
+    };
+
+    const ocrLineEl = (id) => {
+      if (!id) return null;
+      const els = ocrLinesEl.querySelectorAll('.ocr-line');
+      for (let i = 0; i < els.length; i++) {
+        if (els[i].dataset.line === id) return els[i];
+      }
+      return null;
+    };
+
+    const clearOcrLineState = () => {
+      ocrHoverLineId = '';
+      ocrSelectedLineId = '';
+      ocrHoverBox.classList.remove('is-shown');
+      ocrSelectedBox.classList.remove('is-shown');
+      ocrLinesEl.querySelectorAll('.ocr-line.is-hover, .ocr-line.is-selected').forEach((el) => {
+        el.classList.remove('is-hover', 'is-selected');
+      });
+    };
+
+    const setOcrAlignPads = (topPx, bottomPx) => {
+      const t = Math.max(0, Math.round(topPx || 0));
+      const b = Math.max(0, Math.round(bottomPx || 0));
+      if (t !== ocrAlignPadTop) {
+        ocrAlignPadTop = t;
+        ocrBodyEl.style.setProperty('--ocr-pad-top', `${t}px`);
+      }
+      if (b !== ocrAlignPadBottom) {
+        ocrAlignPadBottom = b;
+        ocrBodyEl.style.setProperty('--ocr-pad-bottom', `${b}px`);
+      }
+    };
+
+    const ocrIsSideBySide = () => {
+      if (!ocrPaneOpen) return false;
+      const sRect = stageEl.getBoundingClientRect();
+      const pRect = ocrPaneEl.getBoundingClientRect();
+      return pRect.width > 0 && pRect.left >= sRect.right - 20;
+    };
+
+    // Scale OCR font size and line pitch so printed OCR lines visually match the
+    // rendered scan text across modal widths, divider resizes, and zoom levels.
+    syncOcrFontSize = () => {
+      if (!ocrPaneOpen || !ocrPageData || !ocrBoxesUsable()) {
+        ocrBodyEl.style.removeProperty('--ocr-font-size');
+        ocrBodyEl.style.removeProperty('--ocr-line-height');
+        return;
+      }
+      const pRect = surfaceEl.getBoundingClientRect();
+      if (pRect.width < 40 || pRect.height < 40) return;
+      const stacked = !ocrIsSideBySide();
+      const typo = P.estimateOcrTypography(ocrPageData, pRect.width, pRect.height, {
+        minFontPx: stacked ? 12 : 11,
+        maxFontPx: stacked ? 24 : 34,
+      });
+      ocrBodyEl.style.setProperty('--ocr-font-size', `${typo.fontSize}px`);
+      ocrBodyEl.style.setProperty('--ocr-line-height', String(typo.lineHeight));
+    };
+
+    // Scrolls the scan so a selected line aligns horizontally with the clicked OCR
+    // line (side-by-side desktop), or brings it cleanly into view (mobile / off-screen).
+    const scrollScanToOcrLine = (line, anchorEl) => {
+      if (!line.bbox || !ocrBoxesUsable()) return;
+      const sRect = stageEl.getBoundingClientRect();
+      const pRect = surfaceEl.getBoundingClientRect();
+      if (!pRect.width || !pRect.height) return;
+      const [x, y, w, h] = line.bbox;
+      const lineTop = pRect.top - sRect.top + (y / ocrPageData.height) * pRect.height;
+      const lineBottom = lineTop + (h / ocrPageData.height) * pRect.height;
+      const lineCenterY = (lineTop + lineBottom) / 2;
+      const lineLeft = pRect.left - sRect.left + (x / ocrPageData.width) * pRect.width;
+      const lineRight = lineLeft + (w / ocrPageData.width) * pRect.width;
+      const maxStageScroll = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+      const target = {};
+
+      if (ocrIsSideBySide() && anchorEl) {
+        const aRect = anchorEl.getBoundingClientRect();
+        const anchorOffsetInStage = aRect.top + aRect.height / 2 - sRect.top;
+        if (anchorOffsetInStage >= 14 && anchorOffsetInStage <= stageEl.clientHeight - 14) {
+          const desiredTop = Math.max(
+            0,
+            Math.min(maxStageScroll, Math.round(stageEl.scrollTop + lineCenterY - anchorOffsetInStage))
+          );
+          if (Math.abs(desiredTop - stageEl.scrollTop) > 2) target.top = desiredTop;
+        } else if (lineTop < 10 || lineBottom > stageEl.clientHeight - 10) {
+          target.top = Math.max(0, Math.min(maxStageScroll, stageEl.scrollTop + lineCenterY - stageEl.clientHeight * 0.4));
+        }
+      } else if (lineTop < 10 || lineBottom > stageEl.clientHeight - 10) {
+        target.top = Math.max(0, Math.min(maxStageScroll, stageEl.scrollTop + lineCenterY - stageEl.clientHeight * 0.4));
+      }
+
+      if (lineLeft < 0 || lineRight > stageEl.clientWidth) {
+        // Zoomed in and wider than the view: start from the line's left edge
+        target.left = Math.max(0, stageEl.scrollLeft + lineLeft - 16);
+      }
+      if (target.top === undefined && target.left === undefined) return;
+      if (target.top !== undefined) markProgrammaticScroll('scan', target.top);
+      target.behavior = ocrScrollBehavior;
+      stageEl.scrollTo(target);
+      scheduleBridgeRender();
+    };
+
+    // Aligns the matching OCR line horizontally right next to the clicked line on
+    // the scan (using temporary top/bottom alignment padding when needed near the
+    // top or bottom margin of a page). Falls back to centering on stacked mobile.
+    const alignOcrTextToScanLine = (el, line, instant = false) => {
+      syncOcrFontSize();
+      const cRect = ocrScrollEl.getBoundingClientRect();
+      const eRect = el.getBoundingClientRect();
+      const runOcrScroll = (topVal, useSmooth) => {
+        markProgrammaticScroll('ocr', topVal, useSmooth && ocrScrollBehavior === 'smooth' ? 1200 : 180);
+        if (instant) {
+          suppressPopoverHideOnScroll = true;
+          ocrScrollEl.scrollTop = topVal;
+          requestAnimationFrame(() => {
+            suppressPopoverHideOnScroll = false;
+          });
+        } else if (useSmooth) {
+          ocrScrollEl.scrollTo({ top: topVal, behavior: ocrScrollBehavior });
+        } else {
+          ocrScrollEl.scrollTop = topVal;
+        }
+        scheduleBridgeRender();
+      };
+      if (!ocrIsSideBySide() || !line || !line.bbox || !ocrBoxesUsable()) {
+        setOcrAlignPads(0, 0);
+        if (eRect.top >= cRect.top + 6 && eRect.bottom <= cRect.bottom - 6) return;
+        runOcrScroll(
+          Math.max(
+            0,
+            ocrScrollEl.scrollTop + (eRect.top - cRect.top) - ocrScrollEl.clientHeight * 0.35
+          ),
+          !instant
+        );
+        return;
+      }
+
+      const pRect = surfaceEl.getBoundingClientRect();
+      if (!pRect.width || !pRect.height) return;
+      const scanCenterY = pRect.top + ((line.bbox[1] + line.bbox[3] / 2) / ocrPageData.height) * pRect.height;
+      const halfH = Math.min(eRect.height / 2, cRect.height / 3);
+      const targetClientY = Math.max(
+        cRect.top + halfH + 4,
+        Math.min(cRect.bottom - halfH - 4, scanCenterY)
+      );
+
+      const elCenterY = eRect.top + eRect.height / 2;
+      const naturalCenterY = ocrScrollEl.scrollTop + (elCenterY - cRect.top) - ocrAlignPadTop;
+      const naturalScrollH = Math.max(0, ocrScrollEl.scrollHeight - ocrAlignPadTop - ocrAlignPadBottom);
+      const naturalMaxScroll = Math.max(0, naturalScrollH - ocrScrollEl.clientHeight);
+      const desiredScroll = naturalCenterY - (targetClientY - cRect.top);
+      const maxPad = Math.max(0, Math.round(cRect.height));
+
+      let nextPadTop = 0;
+      let nextPadBottom = 0;
+      let nextScrollTop = 0;
+      if (desiredScroll < 0) {
+        nextPadTop = Math.min(maxPad, Math.round(-desiredScroll));
+        nextScrollTop = 0;
+      } else if (desiredScroll > naturalMaxScroll) {
+        nextPadBottom = Math.min(maxPad, Math.round(desiredScroll - naturalMaxScroll));
+        nextScrollTop = Math.round(desiredScroll);
+      } else {
+        nextScrollTop = Math.round(desiredScroll);
+      }
+
+      const padsChanged = nextPadTop !== ocrAlignPadTop || nextPadBottom !== ocrAlignPadBottom;
+      setOcrAlignPads(nextPadTop, nextPadBottom);
+      runOcrScroll(nextScrollTop, !padsChanged && !instant);
+    };
+
+    const setOcrHover = (id) => {
+      const nextId = id || '';
+      if (nextId === ocrHoverLineId) return;
+      const prevEl = ocrLineEl(ocrHoverLineId);
+      if (prevEl) prevEl.classList.remove('is-hover');
+      ocrHoverLineId = nextId;
+      const el = ocrLineEl(nextId);
+      if (el) el.classList.add('is-hover');
+      placeOcrBox(ocrHoverBox, ocrLineById(nextId));
+    };
+
+    // Selecting a line marks it in both places and aligns its counterpart right
+    // next to it. Selecting the selected line again clears the mark.
+    const selectOcrLine = (id, from) => {
+      const prevEl = ocrLineEl(ocrSelectedLineId);
+      if (prevEl) prevEl.classList.remove('is-selected');
+      ocrSelectedLineId = id && id !== ocrSelectedLineId ? id : '';
+      const line = ocrLineById(ocrSelectedLineId);
+      const el = ocrLineEl(ocrSelectedLineId);
+      if (el) el.classList.add('is-selected');
+      placeOcrBox(ocrSelectedBox, line);
+      if (line) {
+        if (from === 'text') scrollScanToOcrLine(line, el);
+        else if (el) alignOcrTextToScanLine(el, line);
+      }
+      syncBrowserPermalinkIfAnnotated();
+    };
+
+    const ocrLineAtClientPoint = (clientX, clientY) => {
+      if (!ocrBoxesUsable()) return null;
+      const r = surfaceEl.getBoundingClientRect();
+      if (!r.width || !r.height) return null;
+      return P.findOcrLineAt(
+        ocrPageData,
+        ((clientX - r.left) / r.width) * ocrPageData.width,
+        ((clientY - r.top) / r.height) * ocrPageData.height
+      );
+    };
+
+    const syncOcrToggle = () => {
+      const available = Boolean(ocrCorpusItem) && mode === 'iiif';
+      const pageInfo = ocrBook ? ocrBook.pagesByCanvas.get(activeIdx + 1) : null;
+      const pageHasText = !ocrBook || Boolean(pageInfo && pageInfo.lines > 0);
+      // Kept in the layout (invisible) when unavailable, so the toolbar never shifts
+      ocrToggleBtn.classList.toggle('is-unavailable', !available);
+      const ocrGroupEl = container.querySelector('.doc-bar-ocr-group');
+      if (ocrGroupEl) ocrGroupEl.classList.toggle('is-unavailable', !available);
+      const toolsSepEl = container.querySelector('.doc-tools-sep');
+      if (toolsSepEl) toolsSepEl.classList.toggle('is-unavailable', !available);
+      ocrToggleBtn.setAttribute('aria-hidden', String(!available));
+      ocrToggleBtn.tabIndex = available ? 0 : -1;
+      ocrToggleBtn.classList.toggle('is-active', available && ocrPaneOpen);
+      ocrToggleBtn.setAttribute('aria-pressed', String(available && ocrPaneOpen));
+      ocrToggleBtn.classList.toggle('is-dim', available && !ocrPaneOpen && !pageHasText);
+      ocrToggleBtn.title = ocrPaneOpen
+        ? 'Hide the machine-read (OCR) text of this page'
+        : pageHasText
+          ? 'Show the machine-read (OCR) text of this page beside the scan'
+          : 'This page has no OCR text yet. Open the text pane to jump to pages that do.';
+      if (ocrCopyBtn) ocrCopyBtn.classList.toggle('is-hidden', !(available && ocrPaneOpen));
+      if (ocrFindToggleBtn) ocrFindToggleBtn.classList.toggle('is-hidden', !available);
+      if (!available && ocrSearchOpen) setOcrSearchOpen(false);
+      if (ocrSearchWrapEl) ocrSearchWrapEl.classList.toggle('is-hidden', !(available && ocrSearchOpen));
+      const showPartialNav = available && ocrPaneOpen && ocrIsPartialBook();
+      if (ocrPrevBtn) ocrPrevBtn.classList.toggle('is-shown', showPartialNav);
+      if (ocrNextBtn) ocrNextBtn.classList.toggle('is-shown', showPartialNav);
+    };
+
+    const syncOcrNav = (canvas) => {
+      const partial = ocrIsPartialBook();
+      ocrPaneEl.classList.toggle('is-partial', partial);
+      const showNav = Boolean(ocrCorpusItem) && mode === 'iiif' && ocrPaneOpen && partial;
+      const { prev, next } = ocrNeighbourTextPages(canvas);
+      ocrPrevBtn.classList.toggle('is-shown', showNav);
+      ocrNextBtn.classList.toggle('is-shown', showNav);
+      ocrPrevBtn.disabled = !prev;
+      ocrNextBtn.disabled = !next;
+      ocrPrevBtn.dataset.ocrJump = prev ? String(prev) : '';
+      ocrNextBtn.dataset.ocrJump = next ? String(next) : '';
+      ocrPrevBtn.title = prev
+        ? `Previous page with OCR text (p. ${prev})`
+        : 'No earlier page has OCR text';
+      ocrNextBtn.title = next ? `Next page with OCR text (p. ${next})` : 'No later page has OCR text';
+    };
+
+    // ---- Unicode Character & Short-Name Inspector for short OCR text selections ----
+    const OCR_CHAR_POP_MAX = 32;
+    let charPopTimer = null;
+    let lastCharCopyText = '';
+    let lastCharRawText = '';
+    let popDragCancel = null;
+
+    hideCharPopover = () => {
+      clearTimeout(charPopTimer);
+      charPopTimer = null;
+      activeOcrCharSel = null;
+      if (ocrCharPopoverEl) ocrCharPopoverEl.classList.add('is-hidden');
+    };
+
+    const extractOcrSelectionRange = (range) => {
+      if (!range || !ocrPageData) return null;
+      const findLineEl = (node) => {
+        const el = node && node.nodeType === 1 ? node : node && node.parentElement;
+        return el && el.closest ? el.closest('.ocr-line') : null;
+      };
+      const startLineEl = findLineEl(range.startContainer);
+      const endLineEl = findLineEl(range.endContainer);
+      if (!startLineEl || startLineEl !== endLineEl) return null;
+      const lineId = startLineEl.dataset.line || '';
+      let lineIdx = -1;
+      for (let i = 0; i < ocrPageData.lines.length; i++) {
+        if (ocrPageData.lines[i].id === lineId) {
+          lineIdx = i;
+          break;
+        }
+      }
+      if (lineIdx < 0) return null;
+      try {
+        const preStart = document.createRange();
+        preStart.selectNodeContents(startLineEl);
+        preStart.setEnd(range.startContainer, range.startOffset);
+        let startOff = preStart.toString().length;
+
+        const preEnd = document.createRange();
+        preEnd.selectNodeContents(startLineEl);
+        preEnd.setEnd(range.endContainer, range.endOffset);
+        let endOff = preEnd.toString().length;
+
+        const selectedFull = range.toString();
+        const leadWs = (selectedFull.match(/^[ \t\r\n]+/) || [''])[0].length;
+        const trailWs = (selectedFull.match(/[ \t\r\n]+$/) || [''])[0].length;
+        startOff += leadWs;
+        endOff -= trailWs;
+        if (startOff >= 0 && endOff > startOff && startOff <= 255 && endOff - startOff <= 64) {
+          return { lineIdx, start: startOff, end: endOff };
+        }
+      } catch (_) {}
+      return null;
+    };
+
+    const selectTextRangeInLine = (lineEl, startOff, endOff) => {
+      if (!lineEl || !(endOff > startOff) || !window.getSelection) return false;
+      const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT);
+      let pos = 0;
+      let startNode = null;
+      let startNodeOff = 0;
+      let endNode = null;
+      let endNodeOff = 0;
+      let node;
+      while ((node = walker.nextNode())) {
+        const len = (node.nodeValue || '').length;
+        if (!startNode && startOff >= pos && startOff <= pos + len) {
+          if (startOff < pos + len || len === 0) {
+            startNode = node;
+            startNodeOff = startOff - pos;
+          }
+        }
+        if (endOff >= pos && endOff <= pos + len) {
+          endNode = node;
+          endNodeOff = endOff - pos;
+          break;
+        }
+        pos += len;
+      }
+      if (!startNode || !endNode) return false;
+      try {
+        const range = document.createRange();
+        range.setStart(startNode, startNodeOff);
+        range.setEnd(endNode, endNodeOff);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+
+    const positionCharPopover = (range) => {
+      if (!ocrCharPopoverEl || !range || !ocrScrollEl) return;
+      const selRect = range.getBoundingClientRect();
+      if (!selRect || (selRect.width === 0 && selRect.height === 0)) {
+        hideCharPopover();
+        return;
+      }
+      const paneRect = ocrScrollEl.getBoundingClientRect();
+      if (selRect.bottom < paneRect.top - 4 || selRect.top > paneRect.bottom + 4) {
+        ocrCharPopoverEl.classList.add('is-hidden');
+        return;
+      }
+      ocrCharPopoverEl.style.left = '-9999px';
+      ocrCharPopoverEl.style.top = '-9999px';
+      ocrCharPopoverEl.classList.remove('is-hidden');
+      const popRect = ocrCharPopoverEl.getBoundingClientRect();
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+      const minTop = Math.max(12, paneRect.top + 4);
+      let left = selRect.left + selRect.width / 2 - popRect.width / 2;
+      left = Math.max(12, Math.min(vw - popRect.width - 12, left));
+      let top = selRect.top - popRect.height - 8;
+      if (top < minTop && selRect.bottom + 8 + popRect.height <= vh - 12) {
+        top = selRect.bottom + 8;
+      }
+      top = Math.max(12, Math.min(vh - popRect.height - 12, top));
+      ocrCharPopoverEl.style.left = `${Math.round(left)}px`;
+      ocrCharPopoverEl.style.top = `${Math.round(top)}px`;
+    };
+
+    const repositionCharPopoverIfOpen = () => {
+      if (!ocrCharPopoverEl || ocrCharPopoverEl.classList.contains('is-hidden')) return;
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+      if (!ocrLinesEl || !ocrLinesEl.contains(sel.anchorNode)) return;
+      positionCharPopover(sel.getRangeAt(0));
+    };
+
+    const inspectOcrSelection = () => {
+      if (destroyed || !ocrPaneOpen || activeTool !== 'pan' || !ocrCharPopoverEl || !ocrLinesEl) {
+        hideCharPopover();
+        return;
+      }
+      const sel = window.getSelection ? window.getSelection() : null;
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        hideCharPopover();
+        return;
+      }
+      if (!ocrLinesEl.contains(sel.anchorNode) || !ocrLinesEl.contains(sel.focusNode)) {
+        hideCharPopover();
+        return;
+      }
+      const raw = sel.toString().replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+      const cps = Array.from(raw);
+      if (cps.length === 0 || cps.length > OCR_CHAR_POP_MAX) {
+        hideCharPopover();
+        return;
+      }
+      const items = P.describeUnicodeChars(raw);
+      if (!items.length) {
+        hideCharPopover();
+        return;
+      }
+      const range = sel.getRangeAt(0);
+      activeOcrCharSel = extractOcrSelectionRange(range);
+      lastCharRawText = raw;
+      lastCharCopyText = items
+        .map((c) => `${c.display || c.badge} [U+${c.hex}] ${c.name}`)
+        .join('\n');
+
+      const rowsHtml = items
+        .map((c) => {
+          const glyphCell = c.isFormat
+            ? `<span class="ocr-char-badge">${escapeHtml(c.badge)}</span>`
+            : `<span class="ocr-char-glyph${c.isCombining ? ' is-combining' : ''}">${escapeHtml(c.display)}</span>`;
+          return `
+            <div class="ocr-char-row${c.isFormat ? ' is-format' : ''}">
+              ${glyphCell}
+              <span class="ocr-char-hex">U+${c.hex}</span>
+              <span class="ocr-char-name">${escapeHtml(c.name)}</span>
+            </div>
+          `;
+        })
+        .join('');
+
+      ocrCharPopoverEl.innerHTML = `
+        <div class="ocr-char-pop-head" title="Drag to pin as a U+ Chars annotation">
+          <div class="ocr-char-pop-title">
+            <span class="ocr-char-pop-grip" aria-hidden="true">⋮⋮</span>
+            <span class="ocr-char-pop-sample">${formatScriptHtml(raw)}</span>
+            <span class="ocr-char-pop-count">${items.length} ${items.length === 1 ? 'char' : 'chars'}</span>
+          </div>
+          <div class="ocr-char-pop-actions">
+            <button type="button" class="doc-tool-btn ocr-char-pop-btn" data-char-action="pin" title="Pin as persistent U+ Chars annotation">Pin</button>
+            <button type="button" class="doc-tool-btn ocr-char-pop-btn" data-char-action="copy" title="Copy character list">Copy</button>
+            <button type="button" class="doc-tool-btn ocr-char-pop-btn ocr-char-pop-close" data-char-action="close" aria-label="Close character list">×</button>
+          </div>
+        </div>
+        <div class="ocr-char-list">${rowsHtml}</div>
+      `;
+
+      positionCharPopover(range);
+      syncBrowserPermalinkIfAnnotated();
+    };
+
+    const onSelectionChange = () => {
+      if (destroyed || !ocrPaneOpen || activeTool !== 'pan') return;
+      clearTimeout(charPopTimer);
+      charPopTimer = setTimeout(inspectOcrSelection, 70);
+    };
+    // Bidirectional synchronized scrolling between Scan and OCR panes.
+    // When a line is selected, scrolling either side keeps the selected scan and
+    // OCR lines horizontally locked together; otherwise both scroll proportionally.
+    syncPaneScroll = (source) => {
+      if (
+        destroyed ||
+        viewportRestoreInFlight ||
+        pendingViewport ||
+        pendingOcrRestore ||
+        Date.now() < suppressScrollSyncUntil ||
+        !ocrTextUsable() ||
+        !ocrIsSideBySide()
+      ) {
+        return;
+      }
+      const srcEl = source === 'scan' ? stageEl : ocrScrollEl;
+      if (programmaticScroll && programmaticScroll.target === source) {
+        if (Date.now() < programmaticScroll.expiresAt) {
+          if (Math.abs(srcEl.scrollTop - programmaticScroll.destTop) <= 2) {
+            programmaticScroll = null;
+          }
+          return;
+        }
+        programmaticScroll = null;
+      }
+      const ign = ignoreNextScroll[source];
+      if (ign) {
+        ignoreNextScroll[source] = null;
+        if (Date.now() < ign.expiresAt && Math.abs(srcEl.scrollTop - ign.top) <= 2) {
+          return;
+        }
+      }
+
+      const selLine = ocrSelectedLineId ? ocrLineById(ocrSelectedLineId) : null;
+      const selEl = selLine ? ocrLineEl(ocrSelectedLineId) : null;
+
+      if (source === 'scan') {
+        if (selLine && selLine.bbox && selEl) {
+          const pRect = surfaceEl.getBoundingClientRect();
+          const cRect = ocrScrollEl.getBoundingClientRect();
+          const eRect = selEl.getBoundingClientRect();
+          if (!pRect.width || !pRect.height || !cRect.height) return;
+          const scanClientY =
+            pRect.top +
+            ((selLine.bbox[1] + selLine.bbox[3] / 2) / ocrPageData.height) * pRect.height;
+          const ocrClientY = eRect.top + eRect.height / 2;
+          const naturalCenterY = ocrScrollEl.scrollTop + (ocrClientY - cRect.top) - ocrAlignPadTop;
+          const naturalScrollH = Math.max(
+            0,
+            ocrScrollEl.scrollHeight - ocrAlignPadTop - ocrAlignPadBottom
+          );
+          const naturalMaxScroll = Math.max(0, naturalScrollH - ocrScrollEl.clientHeight);
+          const desiredNaturalScroll = naturalCenterY - (scanClientY - cRect.top);
+          const lineVisible = scanClientY >= cRect.top - 24 && scanClientY <= cRect.bottom + 24;
+          const maxPad = Math.max(0, Math.round(cRect.height));
+
+          let nextPadTop = ocrAlignPadTop;
+          let nextPadBottom = ocrAlignPadBottom;
+          let nextScrollTop = Math.round(desiredNaturalScroll + ocrAlignPadTop);
+
+          if (desiredNaturalScroll < -ocrAlignPadTop) {
+            if (lineVisible) {
+              nextPadTop = Math.min(maxPad, Math.round(-desiredNaturalScroll));
+              nextScrollTop = 0;
+            } else {
+              nextScrollTop = 0;
+            }
+          } else if (desiredNaturalScroll > naturalMaxScroll + ocrAlignPadBottom) {
+            if (lineVisible) {
+              nextPadBottom = Math.min(
+                maxPad,
+                Math.round(desiredNaturalScroll - naturalMaxScroll)
+              );
+              nextScrollTop = Math.round(desiredNaturalScroll + nextPadTop);
+            } else {
+              nextScrollTop = Math.max(0, ocrScrollEl.scrollHeight - ocrScrollEl.clientHeight);
+            }
+          }
+
+          const padsChanged = nextPadTop !== ocrAlignPadTop || nextPadBottom !== ocrAlignPadBottom;
+          const curMax = Math.max(
+            0,
+            naturalScrollH + nextPadTop + nextPadBottom - ocrScrollEl.clientHeight
+          );
+          nextScrollTop = Math.max(0, Math.min(curMax, nextScrollTop));
+          if (padsChanged || Math.abs(ocrScrollEl.scrollTop - nextScrollTop) >= 2) {
+            if (programmaticScroll && programmaticScroll.target === 'ocr') programmaticScroll = null;
+            if (padsChanged) setOcrAlignPads(nextPadTop, nextPadBottom);
+            ocrScrollEl.scrollTo({ top: nextScrollTop, behavior: 'auto' });
+            markIgnoredScroll('ocr', ocrScrollEl.scrollTop);
+            scheduleBridgeRender();
+          }
+          return;
+        }
+
+        const srcMax = stageEl.scrollHeight - stageEl.clientHeight;
+        const dstMax = ocrScrollEl.scrollHeight - ocrScrollEl.clientHeight;
+        if (srcMax > 0 && dstMax > 0) {
+          const nextTop = Math.max(
+            0,
+            Math.min(dstMax, Math.round((stageEl.scrollTop / srcMax) * dstMax))
+          );
+          if (Math.abs(ocrScrollEl.scrollTop - nextTop) >= 2) {
+            if (programmaticScroll && programmaticScroll.target === 'ocr') programmaticScroll = null;
+            ocrScrollEl.scrollTo({ top: nextTop, behavior: 'auto' });
+            markIgnoredScroll('ocr', ocrScrollEl.scrollTop);
+            scheduleBridgeRender();
+          }
+        }
+        return;
+      }
+
+      if (selLine && selLine.bbox && selEl) {
+        const pRect = surfaceEl.getBoundingClientRect();
+        const eRect = selEl.getBoundingClientRect();
+        if (!pRect.width || !pRect.height) return;
+        const scanClientY =
+          pRect.top +
+          ((selLine.bbox[1] + selLine.bbox[3] / 2) / ocrPageData.height) * pRect.height;
+        const ocrClientY = eRect.top + eRect.height / 2;
+        const maxStageScroll = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+        const nextStageTop = Math.max(
+          0,
+          Math.min(maxStageScroll, Math.round(stageEl.scrollTop + (scanClientY - ocrClientY)))
+        );
+        if (Math.abs(stageEl.scrollTop - nextStageTop) >= 2) {
+          if (programmaticScroll && programmaticScroll.target === 'scan') programmaticScroll = null;
+          stageEl.scrollTo({ top: nextStageTop, behavior: 'auto' });
+          markIgnoredScroll('scan', stageEl.scrollTop);
+          scheduleBridgeRender();
+        }
+        return;
+      }
+
+      const srcMax = ocrScrollEl.scrollHeight - ocrScrollEl.clientHeight;
+      const dstMax = stageEl.scrollHeight - stageEl.clientHeight;
+      if (srcMax > 0 && dstMax > 0) {
+        const nextTop = Math.max(
+          0,
+          Math.min(dstMax, Math.round((ocrScrollEl.scrollTop / srcMax) * dstMax))
+        );
+        if (Math.abs(stageEl.scrollTop - nextTop) >= 2) {
+          if (programmaticScroll && programmaticScroll.target === 'scan') programmaticScroll = null;
+          stageEl.scrollTo({ top: nextTop, behavior: 'auto' });
+          markIgnoredScroll('scan', stageEl.scrollTop);
+          scheduleBridgeRender();
+        }
+      }
+    };
+
+    const handoffScrollSyncTo = (pane) => {
+      if (programmaticScroll && programmaticScroll.target === pane) {
+        programmaticScroll = null;
+      }
+      ignoreNextScroll[pane] = null;
+    };
+    const clearProgrammaticIfTarget = (pane) => {
+      if (programmaticScroll && programmaticScroll.target === pane) {
+        programmaticScroll = null;
+      }
+    };
+    stageEl.addEventListener('scrollend', () => clearProgrammaticIfTarget('scan'), { passive: true });
+    ocrScrollEl.addEventListener('scrollend', () => clearProgrammaticIfTarget('ocr'), { passive: true });
+    stageEl.addEventListener('wheel', () => handoffScrollSyncTo('scan'), { passive: true });
+    stageEl.addEventListener('pointerdown', () => handoffScrollSyncTo('scan'), { passive: true });
+    stageEl.addEventListener('touchstart', () => handoffScrollSyncTo('scan'), { passive: true });
+    ocrScrollEl.addEventListener('wheel', () => handoffScrollSyncTo('ocr'), { passive: true });
+    ocrScrollEl.addEventListener('pointerdown', () => handoffScrollSyncTo('ocr'), { passive: true });
+    ocrScrollEl.addEventListener('touchstart', () => handoffScrollSyncTo('ocr'), { passive: true });
+
+    const onOcrScroll = () => {
+      syncPaneScroll('ocr');
+      scheduleBridgeRender();
+      if (!suppressPopoverHideOnScroll) hideCharPopover();
+    };
+    const onModalScroll = () => {
+      if (!destroyed) repositionCharPopoverIfOpen();
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    if (modalScrollEl) modalScrollEl.addEventListener('scroll', onModalScroll, { passive: true });
+    ocrScrollEl.addEventListener('mouseup', () => {
+      if (activeTool === 'pan') setTimeout(inspectOcrSelection, 0);
+    });
+    ocrScrollEl.addEventListener('keyup', () => {
+      if (activeTool === 'pan') setTimeout(inspectOcrSelection, 0);
+    });
+    ocrScrollEl.addEventListener('scroll', onOcrScroll, { passive: true });
+
+    // Restores selected OCR/scan line (with horizontal alignment) and short OCR text selection + Unicode popup from a permalink
+    maybeApplyPendingDeepOcrState = () => {
+      if (destroyed || viewportRestoreInFlight || pendingViewport) return;
+      if (pendingDeepOcrLineIdx < 0 && !pendingDeepOcrSel) return;
+      const targetPage = (deepLink && deepLink.page) || 1;
+      if (
+        !ocrPaneOpen ||
+        mode !== 'iiif' ||
+        !ocrPageData ||
+        ocrPageCanvas !== targetPage ||
+        displayedIdx + 1 !== targetPage ||
+        !ocrTextUsable()
+      ) {
+        return;
+      }
+      const lineIdx = pendingDeepOcrLineIdx;
+      const selSpec = pendingDeepOcrSel;
+      pendingDeepOcrLineIdx = -1;
+      pendingDeepOcrSel = null;
+
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (destroyed || !ocrPaneOpen || !ocrPageData || ocrPageCanvas !== targetPage) return;
+          if (!isViewerFullscreen() && viewerSection) {
+            const vRect = viewerSection.getBoundingClientRect();
+            if (vRect.top > 120 || vRect.top < -80) {
+              viewerSection.scrollIntoView({ block: 'start' });
+            }
+          }
+          syncOcrFontSize();
+          const alignIdx =
+            lineIdx >= 0 && ocrPageData.lines[lineIdx]
+              ? lineIdx
+              : selSpec && selSpec.lineIdx >= 0 && ocrPageData.lines[selSpec.lineIdx]
+                ? selSpec.lineIdx
+                : -1;
+          if (lineIdx >= 0 && ocrPageData.lines[lineIdx]) {
+            const line = ocrPageData.lines[lineIdx];
+            const el = ocrLineEl(line.id);
+            ocrSelectedLineId = line.id;
+            if (el) el.classList.add('is-selected');
+            placeOcrBox(ocrSelectedBox, line);
+            if (el) alignOcrTextToScanLine(el, line, true);
+          } else if (alignIdx >= 0) {
+            const line = ocrPageData.lines[alignIdx];
+            const el = ocrLineEl(line.id);
+            if (el) alignOcrTextToScanLine(el, line, true);
+          }
+          renderAnnotations();
+
+          if (selSpec && ocrPageData.lines[selSpec.lineIdx]) {
+            const selLine = ocrPageData.lines[selSpec.lineIdx];
+            const selEl = ocrLineEl(selLine.id);
+            requestAnimationFrame(() => {
+              if (destroyed || !ocrPaneOpen || ocrPageCanvas !== targetPage) return;
+              if (selEl && selectTextRangeInLine(selEl, selSpec.start, selSpec.end)) {
+                inspectOcrSelection();
+              }
+              renderAnnotations();
+            });
+          }
+        });
+      });
+    };
+    if (ocrCharPopoverEl) {
+      ocrCharPopoverEl.addEventListener('mousedown', (e) => {
+        // Keep the user's OCR text selection intact when clicking Copy or starting a drag
+        e.preventDefault();
+      });
+      ocrCharPopoverEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (e.target.closest && e.target.closest('button, [data-char-action]')) return;
+        if (!lastCharRawText) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (popDragCancel) popDragCancel();
+        const popRect = ocrCharPopoverEl.getBoundingClientRect();
+        const drag = {
+          pointerId: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origLeft: popRect.left,
+          origTop: popRect.top,
+          rawText: lastCharRawText,
+          promotedIdx: -1,
+        };
+        const clampToStage = (tx, ty) => {
+          const boundsEl = stageRowEl || surfaceEl;
+          const b = boundsEl ? boundsEl.getBoundingClientRect() : null;
+          if (!b) return { tx, ty };
+          const cardW = Math.min(280, Math.max(180, b.width - 16));
+          const cardH = Math.min(200, Math.max(100, b.height - 16));
+          return {
+            tx: Math.max(b.left + 8, Math.min(b.right - cardW - 8, tx)),
+            ty: Math.max(b.top + 8, Math.min(b.bottom - cardH - 8, ty)),
+          };
+        };
+        const onMove = (me) => {
+          if (me.pointerId !== drag.pointerId) return;
+          const dx = me.clientX - drag.startX;
+          const dy = me.clientY - drag.startY;
+          if (drag.promotedIdx < 0) {
+            if (Math.hypot(dx, dy) < 4) return;
+            const { tx, ty } = clampToStage(drag.origLeft + dx, drag.origTop + dy);
+            const pt = resolvePanePoint(tx, ty, 'ocr');
+            const newMark = {
+              page: currentPageNum(),
+              type: 't',
+              x1: pt.nx,
+              y1: pt.ny,
+              color: activeColor,
+              text: drag.rawText,
+              chars: true,
+            };
+            if (pt.target === 'ocr') newMark.target = 'ocr';
+            annotations.push(newMark);
+            drag.promotedIdx = annotations.length - 1;
+            selectedAnnotIdx = drag.promotedIdx;
+            if (!annotDrawerOpen) setAnnotDrawerOpen(true);
+            hideCharPopover();
+            try {
+              const sel = window.getSelection ? window.getSelection() : null;
+              if (sel && sel.removeAllRanges) sel.removeAllRanges();
+            } catch (_) {}
+            renderAnnotations();
+            return;
+          }
+          const mark = annotations[drag.promotedIdx];
+          if (!mark) return;
+          me.preventDefault();
+          const { tx, ty } = clampToStage(drag.origLeft + dx, drag.origTop + dy);
+          const pt = resolvePanePoint(tx, ty, 'ocr');
+          mark.x1 = pt.nx;
+          mark.y1 = pt.ny;
+          delete mark.target2;
+          if (pt.target === 'ocr') mark.target = 'ocr';
+          else delete mark.target;
+          renderAnnotations();
+        };
+        const finish = (ue) => {
+          if (ue && ue.pointerId !== drag.pointerId) return;
+          if (popDragCancel) popDragCancel();
+          if (drag.promotedIdx >= 0) {
+            syncBrowserPermalinkIfAnnotated();
+            showViewerToast('Pinned as U+ Chars annotation');
+          }
+        };
+        popDragCancel = () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', finish);
+          window.removeEventListener('pointercancel', finish);
+          popDragCancel = null;
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', finish);
+        window.addEventListener('pointercancel', finish);
+      });
+      ocrCharPopoverEl.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-char-action]');
+        if (!btn) return;
+        if (btn.dataset.charAction === 'pin' && lastCharRawText) {
+          const popRect = ocrCharPopoverEl.getBoundingClientRect();
+          const rowRect = stageRowEl ? stageRowEl.getBoundingClientRect() : null;
+          let pt;
+          if (rowRect) {
+            const sel = window.getSelection ? window.getSelection() : null;
+            let anchorLine = null;
+            if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
+              const sr = sel.getRangeAt(0).getBoundingClientRect();
+              if (sr && sr.height > 1) {
+                anchorLine = {
+                  top: Math.max(0, sr.top - rowRect.top),
+                  bottom: Math.min(rowRect.height, sr.bottom - rowRect.top),
+                };
+              }
+            }
+            const placed = computeSafeCardPlacement({
+              desiredLeft: popRect.left - rowRect.left,
+              desiredTop: anchorLine ? anchorLine.bottom + 6 : popRect.top - rowRect.top,
+              cardW: Math.max(240, Math.min(300, Math.round(popRect.width || 268))),
+              cardH: Math.max(110, Math.min(260, Math.round(popRect.height || 180))),
+              minH: 96,
+              anchorLine,
+            });
+            pt = resolvePanePoint(rowRect.left + placed.left, rowRect.top + placed.top, 'ocr');
+          } else {
+            pt = resolvePanePoint(popRect.left, popRect.top, 'ocr');
+          }
+          const newMark = {
+            page: currentPageNum(),
+            type: 't',
+            x1: pt.nx,
+            y1: pt.ny,
+            color: activeColor,
+            text: lastCharRawText,
+            chars: true,
+          };
+          if (pt.target === 'ocr') newMark.target = 'ocr';
+          annotations.push(newMark);
+          selectedAnnotIdx = annotations.length - 1;
+          if (!annotDrawerOpen) setAnnotDrawerOpen(true);
+          hideCharPopover();
+          try {
+            const sel = window.getSelection ? window.getSelection() : null;
+            if (sel && sel.removeAllRanges) sel.removeAllRanges();
+          } catch (_) {}
+          renderAnnotations();
+          syncBrowserPermalinkIfAnnotated();
+          showViewerToast('Pinned as U+ Chars annotation');
+        } else if (btn.dataset.charAction === 'copy' && lastCharCopyText) {
+          await copyTextToClipboard(lastCharCopyText);
+          showViewerToast('Character list copied');
+        } else if (btn.dataset.charAction === 'close') {
+          hideCharPopover();
+        }
+      });
+    }
+
+    // Resizable split between the scan stage and the OCR text pane
+    const OCR_SPLIT_DEFAULT = 46;
+    const readSavedOcrSplit = () => {
+      const raw = Number(safeReadStorage(STORAGE_KEY_OCR_SPLIT));
+      return Number.isFinite(raw) && raw >= 20 && raw <= 75 ? raw : OCR_SPLIT_DEFAULT;
+    };
+    let ocrSplitPct = readSavedOcrSplit();
+
+    const applyOcrSplitPct = (pct, persist) => {
+      const rowW = stageRowEl ? stageRowEl.getBoundingClientRect().width : 0;
+      let minPct = 20;
+      let maxPct = 75;
+      if (rowW > 300) {
+        minPct = Math.max(20, Math.min(45, (210 / rowW) * 100));
+        maxPct = Math.min(75, Math.max(55, ((rowW - 230) / rowW) * 100));
+      }
+      ocrSplitPct = Math.max(minPct, Math.min(maxPct, Number(pct) || OCR_SPLIT_DEFAULT));
+      ocrPaneEl.style.flexBasis = `${ocrSplitPct.toFixed(2)}%`;
+      if (ocrResizerEl) ocrResizerEl.setAttribute('aria-valuenow', String(Math.round(ocrSplitPct)));
+      if (persist) safeWriteStorage(STORAGE_KEY_OCR_SPLIT, ocrSplitPct.toFixed(1));
+    };
+
+    if (ocrResizerEl && stageRowEl) {
+      let splitDragPointerId = null;
+      const stopSplitDrag = (e) => {
+        if (splitDragPointerId === null) return;
+        if (e && e.pointerId !== undefined && e.pointerId !== splitDragPointerId) return;
+        splitDragPointerId = null;
+        stageRowEl.classList.remove('is-resizing');
+        applyOcrSplitPct(ocrSplitPct, true);
+        syncOcrFontSize();
+        renderAnnotations();
+      };
+      ocrResizerEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || !ocrPaneOpen) return;
+        e.preventDefault();
+        hideCharPopover();
+        splitDragPointerId = e.pointerId;
+        if (ocrResizerEl.setPointerCapture) ocrResizerEl.setPointerCapture(e.pointerId);
+        stageRowEl.classList.add('is-resizing');
+      });
+      ocrResizerEl.addEventListener('pointermove', (e) => {
+        if (splitDragPointerId === null || e.pointerId !== splitDragPointerId) return;
+        const rowRect = stageRowEl.getBoundingClientRect();
+        if (!rowRect.width) return;
+        const nextPct = ((rowRect.right - e.clientX) / rowRect.width) * 100;
+        applyOcrSplitPct(nextPct, false);
+        syncOcrFontSize();
+        renderAnnotations();
+      });
+      ocrResizerEl.addEventListener('pointerup', stopSplitDrag);
+      ocrResizerEl.addEventListener('pointercancel', stopSplitDrag);
+      ocrResizerEl.addEventListener('dblclick', () => {
+        applyOcrSplitPct(OCR_SPLIT_DEFAULT, true);
+        syncOcrFontSize();
+        renderAnnotations();
+      });
+      ocrResizerEl.addEventListener('keydown', (e) => {
+        if (!ocrPaneOpen) return;
+        const step = e.shiftKey ? 8 : 3;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          e.stopPropagation();
+          applyOcrSplitPct(ocrSplitPct + step, true);
+          syncOcrFontSize();
+          renderAnnotations();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          applyOcrSplitPct(ocrSplitPct - step, true);
+          syncOcrFontSize();
+          renderAnnotations();
+        } else if (e.key === 'Home' || e.key === 'End' || e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          applyOcrSplitPct(OCR_SPLIT_DEFAULT, true);
+          syncOcrFontSize();
+          renderAnnotations();
+        }
+      });
+    }
+
+    // While new text loads, the previous page's text stays (dimmed) so the pane
+    // does not flicker. A slow load replaces it with a note instead.
+    const showOcrLoading = () => {
+      hideCharPopover();
+      ocrPaneEl.classList.add('is-loading');
+      ocrCopyBtn.disabled = true;
+      clearTimeout(ocrLoadingTimer);
+      ocrLoadingTimer = setTimeout(
+        () => {
+          if (destroyed || !ocrPaneEl.classList.contains('is-loading')) return;
+          ocrPageData = null;
+          clearOcrLineState();
+          setOcrAlignPads(0, 0);
+          syncOcrFontSize();
+          ocrLinesEl.innerHTML = '<div class="doc-ocr-note"><p>Loading OCR text…</p></div>';
+          renderAnnotations();
+        },
+        ocrLinesEl.firstChild ? 450 : 0
+      );
+    };
+
+    const endOcrLoading = () => {
+      clearTimeout(ocrLoadingTimer);
+      ocrPaneEl.classList.remove('is-loading');
+    };
+
+    const formatOcrLineWithSearch = (lineText, ranges) => {
+      if (!ranges || !ranges.length) return formatScriptHtml(lineText);
+      let out = '';
+      let pos = 0;
+      for (let i = 0; i < ranges.length; i++) {
+        const start = ranges[i][0];
+        const end = ranges[i][1];
+        if (start > pos) out += formatScriptHtml(lineText.slice(pos, start));
+        out += `<mark class="ocr-search-hit">${formatScriptHtml(lineText.slice(start, end))}</mark>`;
+        pos = end;
+      }
+      if (pos < lineText.length) out += formatScriptHtml(lineText.slice(pos));
+      return out;
+    };
+
+    const applyOcrSearchHighlightsToPage = (autoFocusFirst = false) => {
+      if (!ocrPageData || !ocrLinesEl) return;
+      const hitInfo = ocrSearchQuery
+        ? P.findOcrLineMatchRanges(ocrPageData.lines, ocrSearchQuery)
+        : { byLineId: new Map(), firstLineId: '', hitCount: 0 };
+      const lineById = new Map();
+      for (let i = 0; i < ocrPageData.lines.length; i++) {
+        lineById.set(ocrPageData.lines[i].id, ocrPageData.lines[i]);
+      }
+      ocrLinesEl.querySelectorAll('.ocr-line').forEach((el) => {
+        const lid = el.dataset.line || '';
+        const ln = lineById.get(lid);
+        if (!ln) return;
+        const ranges = hitInfo.byLineId.get(lid) || null;
+        el.classList.toggle('has-search-hit', Boolean(ranges && ranges.length));
+        el.innerHTML = formatOcrLineWithSearch(ln.text, ranges);
+      });
+      if (
+        autoFocusFirst &&
+        hitInfo.firstLineId &&
+        pendingDeepOcrLineIdx < 0 &&
+        !(pendingDeepOcrSel && pendingDeepOcrSel.lineIdx >= 0)
+      ) {
+        if (ocrSelectedLineId !== hitInfo.firstLineId) {
+          selectOcrLine(hitInfo.firstLineId, 'text');
+        } else {
+          const selEl = ocrLineEl(hitInfo.firstLineId);
+          const selLn = ocrLineById(hitInfo.firstLineId);
+          if (selEl && selLn) scrollScanToOcrLine(selLn, selEl);
+        }
+      }
+    };
+
+    const renderOcrPage = (data, canvas) => {
+      endOcrLoading();
+      hideCharPopover();
+      clearOcrLineState();
+      setOcrAlignPads(0, 0);
+      ocrPageData = data;
+      ocrPageCanvas = canvas;
+      clearRetrievalError({ itemId, source: OCR_ERROR_SOURCE });
+      const searchHits = ocrSearchQuery
+        ? P.findOcrLineMatchRanges(data.lines, ocrSearchQuery)
+        : { byLineId: new Map(), firstLineId: '', hitCount: 0 };
+      let html = '';
+      for (let r = 0; r < data.regions.length; r++) {
+        const reg = data.regions[r];
+        html += `<div class="ocr-region ${OCR_REGION_CLASSES[reg.type] || 'ocr-paragraph'}">`;
+        if (reg.handwritten) html += '<span class="ocr-tag">handwritten</span>';
+        for (let l = 0; l < reg.lines.length; l++) {
+          const line = reg.lines[l];
+          const tip = `${OCR_SOURCE_LABELS[line.src] || line.src || 'Machine-read text'}${
+            line.uncertain ? ' · uncertain reading' : ''
+          }`;
+          const ranges = searchHits.byLineId.get(line.id) || null;
+          html += `<span class="ocr-line${line.uncertain ? ' is-uncertain' : ''}${
+            ranges && ranges.length ? ' has-search-hit' : ''
+          }" data-line="${escapeHtml(line.id)}" title="${escapeHtml(tip)}">${formatOcrLineWithSearch(
+            line.text,
+            ranges
+          )}</span>`;
+        }
+        html += '</div>';
+      }
+      ocrLinesEl.innerHTML =
+        html || `<div class="doc-ocr-note"><p>No text lines on page ${canvas}.</p></div>`;
+      suppressScrollSyncFor(200);
+      ocrScrollEl.scrollTop = 0;
+      ocrCopyBtn.disabled = data.lines.length === 0;
+      syncOcrFontSize();
+      if (pendingOcrRestore && pendingOcrRestore.page === canvas) {
+        const restore = pendingOcrRestore;
+        const scanReady = displayedIdx + 1 === canvas;
+        if (scanReady) pendingOcrRestore = null;
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            if (destroyed || ocrPageCanvas !== canvas) return;
+            syncOcrFontSize();
+            suppressScrollSyncFor(260);
+            setOcrAlignPads(restore.padTop, restore.padBottom);
+            ocrScrollEl.scrollTop = restore.scrollTop;
+            renderAnnotations();
+          });
+        });
+      }
+      const shouldFocusSearchHit =
+        Boolean(ocrSearchQuery) &&
+        Boolean(searchHits.firstLineId) &&
+        pendingOcrSearchFocusCanvas === canvas;
+      if (shouldFocusSearchHit) pendingOcrSearchFocusCanvas = 0;
+      requestAnimationFrame(() => {
+        if (!destroyed) {
+          renderAnnotations();
+          maybeApplyPendingDeepOcrState();
+          if (
+            shouldFocusSearchHit &&
+            ocrPageCanvas === canvas &&
+            pendingDeepOcrLineIdx < 0 &&
+            !(pendingDeepOcrSel && pendingDeepOcrSel.lineIdx >= 0) &&
+            ocrSelectedLineId !== searchHits.firstLineId
+          ) {
+            if (displayedIdx + 1 !== canvas) pendingOcrSearchAlignCanvas = canvas;
+            selectOcrLine(searchHits.firstLineId, 'text');
+          }
+        }
+      });
+    };
+
+    // A page the corpus has no text for: say so, and offer the nearest pages that do
+    const renderOcrEmpty = (canvas, pageInfo) => {
+      endOcrLoading();
+      hideCharPopover();
+      clearOcrLineState();
+      setOcrAlignPads(0, 0);
+      ocrPageData = null;
+      ocrPageCanvas = canvas;
+      ocrCopyBtn.disabled = true;
+      clearRetrievalError({ itemId, source: OCR_ERROR_SOURCE });
+      syncOcrFontSize();
+      const { prev, next } = ocrNeighbourTextPages(canvas);
+      let textPageCount = 0;
+      for (let i = 0; i < ocrBook.textCanvases.length; i++) {
+        if (ocrBook.textCanvases[i] <= iiifTotal) textPageCount++;
+      }
+      const lead = pageInfo
+        ? `Page ${canvas} has no text lines (a blank or pictorial page).`
+        : `No OCR text for page ${canvas} yet.`;
+      const jumpBtns =
+        (prev
+          ? `<button type="button" class="doc-tool-btn" data-ocr-jump="${prev}">‹ Page ${prev}</button>`
+          : '') +
+        (next
+          ? `<button type="button" class="doc-tool-btn" data-ocr-jump="${next}">Page ${next} ›</button>`
+          : '');
+      const providerLabel =
+        (activeOcrProvider && activeOcrProvider.sourceLabel) ||
+        (ocrBook && ocrBook.sourceLabel) ||
+        'This text source';
+      ocrLinesEl.innerHTML = `
+        <div class="doc-ocr-note">
+          <p class="doc-ocr-note-lead">${escapeHtml(lead)}</p>
+          <p>${escapeHtml(providerLabel)} has text for ${textPageCount.toLocaleString()} of the ${iiifTotal.toLocaleString()} pages of this document.</p>
+          ${jumpBtns ? `<p class="doc-ocr-note-actions"><span>Nearest pages with text:</span>${jumpBtns}</p>` : ''}
+        </div>
+      `;
+      ocrScrollEl.scrollTop = 0;
+      renderAnnotations();
+    };
+
+    // The error stays in the page area (no banner at the top of the modal) and is
+    // also picked up by Suggest correction, like other viewer errors.
+    const renderOcrError = (err, canvas, retry) => {
+      endOcrLoading();
+      hideCharPopover();
+      clearOcrLineState();
+      setOcrAlignPads(0, 0);
+      ocrPageData = null;
+      ocrPageCanvas = canvas;
+      ocrCopyBtn.disabled = true;
+      syncOcrFontSize();
+      const message = String((err && err.message) || 'Could not load the OCR text');
+      const url = String((err && err.url) || '');
+      recordRetrievalError({
+        itemId,
+        source: OCR_ERROR_SOURCE,
+        url,
+        message,
+        page: canvas,
+        scope: 'viewer',
+      });
+      ocrErrorRetry = retry;
+      ocrErrorLine = formatRetrievalErrorLine({ source: OCR_ERROR_SOURCE, url, message });
+      ocrLinesEl.innerHTML = `
+        <div class="retrieval-error-banner doc-ocr-error" role="alert">
+          <div class="retrieval-error-head">
+            <span class="retrieval-error-title">⚠ OCR text retrieval error</span>
+            <div class="retrieval-error-actions">
+              <button type="button" class="retrieval-error-btn" data-ocr-action="retry">Retry</button>
+              <button type="button" class="retrieval-error-btn" data-ocr-action="copy-error">Copy error</button>
+            </div>
+          </div>
+          <div class="retrieval-error-item">
+            <div class="retrieval-error-msg">${escapeHtml(message)}</div>
+            ${url ? `<div class="retrieval-error-url">${escapeHtml(url)}</div>` : ''}
+          </div>
+        </div>
+      `;
+      ocrScrollEl.scrollTop = 0;
+      renderAnnotations();
+    };
+
+    const ensureOcrBook = () => {
+      if (ocrBook || ocrBookLoading || !activeOcrProvider) return;
+      ocrBookLoading = true;
+      activeOcrProvider.loadBook().then(
+        (book) => {
+          ocrBookLoading = false;
+          if (destroyed) return;
+          ocrBook = book;
+          ocrBookError = null;
+          syncThumbOcrBadges();
+          syncOcrPage();
+          if (ocrPaneOpen) scheduleIntelligentPrefetch();
+        },
+        (err) => {
+          ocrBookLoading = false;
+          if (destroyed) return;
+          ocrBookError = err;
+          syncOcrPage();
+        }
+      );
+    };
+
+    // Brings the pane in line with the page being viewed (called on every page change)
+    const syncOcrPage = () => {
+      syncOcrToggle();
+      if (!ocrPaneOpen || mode !== 'iiif' || !activeOcrProvider) return;
+      const canvas = activeIdx + 1;
+      const mySeq = ++ocrLoadSeq;
+      syncOcrNav(canvas);
+      if (canvas !== ocrPageCanvas) clearOcrLineState();
+
+      if (!ocrBook) {
+        if (ocrBookError) {
+          renderOcrError(ocrBookError, canvas, () => {
+            ocrBookError = null;
+            syncOcrPage();
+          });
+        } else {
+          showOcrLoading();
+          ensureOcrBook();
+        }
+        return;
+      }
+      const pageInfo = ocrBook.pagesByCanvas.get(canvas) || null;
+      if (!pageInfo || pageInfo.lines <= 0) {
+        renderOcrEmpty(canvas, pageInfo);
+        return;
+      }
+      if (ocrPageData && ocrPageCanvas === canvas) {
+        // Already showing this page (e.g. the pane was hidden and shown again)
+        endOcrLoading();
+        ocrCopyBtn.disabled = ocrPageData.lines.length === 0;
+        syncOcrFontSize();
+        renderAnnotations();
+        return;
+      }
+      showOcrLoading();
+      activeOcrProvider.loadPage(canvas, pageInfo.id).then(
+        (data) => {
+          if (destroyed || mySeq !== ocrLoadSeq) return;
+          if (!data || data.lines.length === 0) {
+            renderOcrEmpty(canvas, pageInfo);
+            return;
+          }
+          renderOcrPage(data, canvas);
+        },
+        (err) => {
+          if (destroyed || mySeq !== ocrLoadSeq) return;
+          renderOcrError(err, canvas, syncOcrPage);
+        }
+      );
+    };
+
+    const setOcrPaneOpen = (open, persist) => {
+      if (persist) {
+        safeWriteStorage(STORAGE_KEY_OCR_PANE, open ? '1' : '0');
+      }
+      const next = Boolean(open) && Boolean(ocrCorpusItem) && mode === 'iiif';
+      if (next !== ocrPaneOpen) {
+        // Keep the same spot of the page centred while the scan area changes width
+        const vp = pendingViewport ? null : getViewportCenterNorm();
+        ocrPaneOpen = next;
+        ocrPaneEl.classList.toggle('is-hidden', !next);
+        if (ocrResizerEl) ocrResizerEl.classList.toggle('is-hidden', !next);
+
+        // Automatically widen modal when side-by-side OCR opens (instant layout, no transition race)
+        let modalSizeChanged = false;
+        if (modalCard) {
+          const wasExpanded = isExpanded();
+          if (wasExpanded !== next) {
+            modalCard.classList.toggle('is-expanded', next);
+            modalSizeChanged = true;
+          }
+        }
+        if (next) {
+          applyOcrSplitPct(ocrSplitPct, false);
+        } else {
+          hideCharPopover();
+          clearOcrLineState();
+          setOcrAlignPads(0, 0);
+        }
+        if (modalSizeChanged) {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              if (destroyed) return;
+              syncOcrFontSize();
+              const finishResync = () => {
+                if (destroyed) return;
+                if (ocrPaneOpen && ocrSelectedLineId) {
+                  const selLine = ocrLineById(ocrSelectedLineId);
+                  const selEl = ocrLineEl(ocrSelectedLineId);
+                  if (selLine && selEl) alignOcrTextToScanLine(selEl, selLine, true);
+                }
+                renderAnnotations();
+                repositionCharPopoverIfOpen();
+              };
+              if (vp) scrollToViewportNorm(vp, finishResync);
+              else finishResync();
+            });
+          });
+        } else if (vp) {
+          scrollToViewportNorm(vp);
+        }
+      }
+      syncOcrToggle();
+      if (ocrPaneOpen) {
+        syncOcrPage();
+        scheduleIntelligentPrefetch();
+        requestAnimationFrame(() => {
+          if (!destroyed) {
+            syncOcrFontSize();
+            renderAnnotations();
+          }
+        });
+      } else {
+        renderAnnotations();
+      }
+    };
+
+    const syncOcrForMode = () => {
+      if (!ocrCorpusItem) return;
+      const shouldOpen =
+        mode === 'iiif' &&
+        (deepLinkHasOcrAnns ||
+          (resumeView && typeof resumeView.ocrOpen === 'boolean'
+            ? resumeView.ocrOpen
+            : ocrPaneWanted()));
+      setOcrPaneOpen(shouldOpen, false);
+    };
+
+    const jumpToOcrPage = (canvas) => {
+      if (!(canvas >= 1) || canvas > iiifTotal) return;
+      ensureStripCovers(canvas + 11);
+      loadPage(canvas - 1);
+    };
+
+    // Finds out whether an OCR provider covers this item (external provider passed
+    // in directly, or Gpura Corpus lookup for gpura.org items).
+    const initOcrTextPane = () => {
+      if (!hasIiif) return;
+      if (activeOcrProvider) {
+        ocrCorpusItem = activeOcrProvider.id;
+        syncOcrToggle();
+        // Auto-load book index in background for Wikisource/BSB; only auto-open
+        // when trust tier or saved preference requests it.
+        if (activeOcrProvider.defaultExpanded || deepLinkHasOcrAnns || ocrPaneWanted()) {
+          ensureOcrBook();
+          syncOcrForMode();
+        }
+        return;
+      }
+      if (!isGpuraItem || !itemSlug) return;
+      const adopt = () => {
+        if (destroyed) return;
+        const corpusId = lookupOcrCorpusItem(itemSlug);
+        if (!corpusId) return;
+        ocrCorpusItem = corpusId;
+        activeOcrProvider = {
+          id: corpusId,
+          sourceLabel: 'Gpura Corpus',
+          trustTier: 'curated',
+          defaultExpanded: true,
+          loadBook: () => loadOcrBook(corpusId),
+          loadPage: (_canvas, pageId) => loadOcrPage(corpusId, pageId),
+          loadFullText: (book) => loadOcrBookFullText(corpusId, book),
+        };
+        ensureOcrBook();
+        syncOcrForMode();
+      };
+      if (ocrIndexReady) {
+        adopt();
+        return;
+      }
+      loadOcrCorpusIndex().then(adopt, () => {});
+    };
+
+    ocrToggleBtn.addEventListener('click', () => setOcrPaneOpen(!ocrPaneOpen, true));
+    ocrPrevBtn.addEventListener('click', () => jumpToOcrPage(Number(ocrPrevBtn.dataset.ocrJump)));
+    ocrNextBtn.addEventListener('click', () => jumpToOcrPage(Number(ocrNextBtn.dataset.ocrJump)));
+    ocrCopyBtn.addEventListener('click', async () => {
+      if (!ocrPageData || ocrPageData.lines.length === 0) return;
+      const paragraphs = [];
+      for (let r = 0; r < ocrPageData.regions.length; r++) {
+        paragraphs.push(ocrPageData.regions[r].lines.map((l) => l.text).join('\n'));
+      }
+      await copyTextToClipboard(paragraphs.join('\n\n'));
+      showViewerToast(`Text of page ${ocrPageCanvas} copied`);
+    });
+
+    // ---- Whole-document OCR search (with Mozhi 2 input + filtered carousel) ----
+    let ocrSearchMozhi = null;
+    const syncOcrSearchPlaceholder = (forcedMozhiOn) => {
+      if (!ocrSearchInputEl) return;
+      const mozhiOn =
+        typeof forcedMozhiOn === 'boolean'
+          ? forcedMozhiOn
+          : Boolean(ocrSearchMozhi && ocrSearchMozhi.isEnabled());
+      ocrSearchInputEl.placeholder = mozhiOn
+        ? 'Search OCR (Mozhi 2: nyuuttan → ന്യൂട്ടൻ)…'
+        : 'Search document OCR…';
+    };
+
+    ocrSearchMozhi = bindMozhiToggle({
+      input: ocrSearchInputEl,
+      btn: ocrSearchMozhiBtn,
+      storageKey: STORAGE_KEY_MOZHI_OCR_SEARCH,
+      eagerIfEnabled: false,
+      onToggle: (on) => syncOcrSearchPlaceholder(on),
+      onError: () => showViewerToast('Could not load Mozhi 2 engine (check internet connection)'),
+    });
+    syncOcrSearchPlaceholder();
+
+    syncOcrSearchMeta = () => {
+      if (!ocrSearchMetaEl || !ocrSearchNavEl) return;
+      if (ocrSearchClearEl) {
+        ocrSearchClearEl.classList.toggle('is-hidden', !(ocrSearchInputEl && ocrSearchInputEl.value));
+      }
+      if (!ocrSearchQuery) {
+        ocrSearchMetaEl.classList.add('is-hidden');
+        ocrSearchMetaEl.classList.remove('is-empty');
+        ocrSearchMetaEl.textContent = '';
+        ocrSearchNavEl.classList.add('is-hidden');
+        if (ocrMatchPrevBtn) ocrMatchPrevBtn.disabled = true;
+        if (ocrMatchNextBtn) ocrMatchNextBtn.disabled = true;
+        return;
+      }
+      if (ocrSearchState === 'loading') {
+        ocrSearchMetaEl.classList.remove('is-hidden', 'is-empty');
+        ocrSearchMetaEl.textContent = 'Searching OCR…';
+        ocrSearchNavEl.classList.add('is-hidden');
+        return;
+      }
+      if (ocrSearchState === 'error') {
+        ocrSearchMetaEl.classList.remove('is-hidden');
+        ocrSearchMetaEl.classList.add('is-empty');
+        ocrSearchMetaEl.textContent = 'OCR search failed';
+        ocrSearchNavEl.classList.add('is-hidden');
+        return;
+      }
+      const matches = ocrSearchResult.matches || [];
+      const curCanvas = activeIdx + 1;
+      const posIdx = matches.findIndex((m) => m.canvas === curCanvas);
+      ocrSearchMetaEl.classList.remove('is-hidden');
+      ocrSearchMetaEl.classList.toggle('is-empty', matches.length === 0);
+      if (!matches.length) {
+        ocrSearchMetaEl.textContent = '0 matches';
+        ocrSearchNavEl.classList.add('is-hidden');
+        if (ocrMatchPrevBtn) ocrMatchPrevBtn.disabled = true;
+        if (ocrMatchNextBtn) ocrMatchNextBtn.disabled = true;
+      } else {
+        const pgLbl = matches.length === 1 ? '1 p' : `${matches.length} pp`;
+        const hitLbl = ocrSearchResult.totalHits === 1 ? '1 hit' : `${ocrSearchResult.totalHits} hits`;
+        ocrSearchMetaEl.textContent =
+          posIdx >= 0 ? `${posIdx + 1}/${matches.length} pp · ${hitLbl}` : `${pgLbl} · ${hitLbl}`;
+        ocrSearchNavEl.classList.toggle('is-hidden', matches.length <= 1);
+        if (ocrMatchPrevBtn) ocrMatchPrevBtn.disabled = matches.length <= 1;
+        if (ocrMatchNextBtn) ocrMatchNextBtn.disabled = matches.length <= 1;
+      }
+    };
+
+    const jumpToOcrMatchCanvas = (canvas) => {
+      if (!(canvas >= 1) || canvas > iiifTotal) return;
+      pendingOcrSearchFocusCanvas = canvas;
+      if (!ocrPaneOpen) setOcrPaneOpen(true, false);
+      if (activeIdx === canvas - 1) {
+        if (ocrPageData && ocrPageCanvas === canvas) {
+          pendingOcrSearchFocusCanvas = 0;
+          applyOcrSearchHighlightsToPage(true);
+        } else {
+          syncOcrPage();
+        }
+      } else {
+        loadPage(canvas - 1);
+      }
+    };
+
+    const stepOcrMatchPage = (delta) => {
+      const matches = ocrSearchResult.matches || [];
+      if (!matches.length) return;
+      const curCanvas = activeIdx + 1;
+      let pos = matches.findIndex((m) => m.canvas === curCanvas);
+      if (pos < 0) {
+        if (delta >= 0) {
+          pos = matches.findIndex((m) => m.canvas > curCanvas);
+          if (pos < 0) pos = 0;
+        } else {
+          for (let i = matches.length - 1; i >= 0; i--) {
+            if (matches[i].canvas < curCanvas) {
+              pos = i;
+              break;
+            }
+          }
+          if (pos < 0) pos = matches.length - 1;
+        }
+      } else {
+        pos = (pos + delta + matches.length) % matches.length;
+      }
+      jumpToOcrMatchCanvas(matches[pos].canvas);
+    };
+
+    clearOcrSearch = ({ focusInput = false } = {}) => {
+      clearTimeout(ocrSearchTimer);
+      ocrSearchSeq++;
+      ocrSearchQuery = '';
+      ocrSearchState = 'idle';
+      ocrSearchResult = { query: '', matches: [], totalHits: 0, pageMap: new Map() };
+      pendingOcrSearchFocusCanvas = 0;
+      pendingOcrSearchAlignCanvas = 0;
+      if (ocrSearchInputEl) ocrSearchInputEl.value = '';
+      if (ocrSearchMozhi) ocrSearchMozhi.reset();
+      restoreFullStrip();
+      applyOcrSearchHighlightsToPage(false);
+      syncOcrSearchMeta();
+      if (focusInput && ocrSearchInputEl) ocrSearchInputEl.focus();
+    };
+
+    const runOcrBookSearch = async (rawVal, { jumpIfOffMatch = true } = {}) => {
+      const cleaned = String(rawVal || '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!cleaned) {
+        clearOcrSearch({ focusInput: false });
+        return;
+      }
+      if (!activeOcrProvider || mode !== 'iiif') return;
+      const mySeq = ++ocrSearchSeq;
+      ocrSearchQuery = cleaned;
+      if (!ocrBookFullTextCache.has(activeOcrProvider.id)) {
+        ocrSearchState = 'loading';
+        syncOcrSearchMeta();
+      }
+      try {
+        const book = ocrBook || (await activeOcrProvider.loadBook());
+        if (destroyed || mySeq !== ocrSearchSeq) return;
+        if (!ocrBook) {
+          ocrBook = book;
+          syncThumbOcrBadges();
+        }
+        let fullPages = ocrBookFullTextCache.get(activeOcrProvider.id);
+        if (!fullPages) {
+          fullPages = await activeOcrProvider.loadFullText(book);
+          ocrBookFullTextCache.set(activeOcrProvider.id, fullPages);
+        }
+        if (destroyed || mySeq !== ocrSearchSeq) return;
+        const rawRes = P.searchOcrBookPages(fullPages, cleaned);
+        // Restrict matches to valid IIIF canvases of this viewer
+        const validMatches = rawRes.matches.filter((m) => m.canvas >= 1 && m.canvas <= iiifTotal);
+        const pageMap = new Map();
+        let totalHits = 0;
+        for (let i = 0; i < validMatches.length; i++) {
+          pageMap.set(validMatches[i].canvas, validMatches[i]);
+          totalHits += validMatches[i].hits;
+        }
+        ocrSearchResult = { query: cleaned, matches: validMatches, totalHits, pageMap };
+        ocrSearchState = 'ready';
+        renderFilteredStrip(validMatches, cleaned);
+        syncOcrSearchMeta();
+
+        const curCanvas = activeIdx + 1;
+        if (validMatches.length > 0) {
+          if (pageMap.has(curCanvas)) {
+            pendingOcrSearchFocusCanvas = curCanvas;
+            if (!ocrPaneOpen) setOcrPaneOpen(true, false);
+            if (ocrPageData && ocrPageCanvas === curCanvas) {
+              pendingOcrSearchFocusCanvas = 0;
+              applyOcrSearchHighlightsToPage(true);
+            }
+          } else if (jumpIfOffMatch) {
+            const nextMatch = validMatches.find((m) => m.canvas >= curCanvas) || validMatches[0];
+            jumpToOcrMatchCanvas(nextMatch.canvas);
+          }
+        } else {
+          applyOcrSearchHighlightsToPage(false);
+        }
+      } catch (_) {
+        if (destroyed || mySeq !== ocrSearchSeq) return;
+        ocrSearchState = 'error';
+        syncOcrSearchMeta();
+      }
+    };
+
+    if (ocrSearchInputEl) {
+      const scheduleOcrSearch = () => {
+        if (ocrSearchClearEl) {
+          ocrSearchClearEl.classList.toggle('is-hidden', !ocrSearchInputEl.value);
+        }
+        clearTimeout(ocrSearchTimer);
+        const rawVal = ocrSearchInputEl.value;
+        if (!String(rawVal || '').trim()) {
+          clearOcrSearch({ focusInput: false });
+          return;
+        }
+        // Pre-warm Mozhi engine if enabled on first focus/typing
+        if (ocrSearchMozhi && ocrSearchMozhi.isEnabled()) ocrSearchMozhi.ensureLoaded();
+        ocrSearchTimer = setTimeout(() => {
+          if (!destroyed) runOcrBookSearch(ocrSearchInputEl.value, { jumpIfOffMatch: true });
+        }, 180);
+      };
+      ocrSearchInputEl.addEventListener('focus', () => {
+        if (ocrSearchMozhi && ocrSearchMozhi.isEnabled()) ocrSearchMozhi.ensureLoaded();
+        // Pre-warm book TEI cache on focus so first search feels instantaneous
+        if (ocrCorpusItem && !ocrBookFullTextCache.has(ocrCorpusItem)) {
+          loadOcrBookFullText(ocrCorpusItem, ocrBook).catch(() => {});
+        }
+      });
+      ocrSearchInputEl.addEventListener('input', scheduleOcrSearch);
+      ocrSearchInputEl.addEventListener('compositionend', scheduleOcrSearch);
+      ocrSearchInputEl.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopPropagation();
+          clearTimeout(ocrSearchTimer);
+          const curVal = String(ocrSearchInputEl.value || '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (!curVal) {
+            clearOcrSearch({ focusInput: false });
+            return;
+          }
+          if (ocrSearchState === 'ready' && ocrSearchQuery === curVal && ocrSearchResult.matches.length) {
+            stepOcrMatchPage(e.shiftKey ? -1 : 1);
+          } else {
+            runOcrBookSearch(curVal, { jumpIfOffMatch: true });
+          }
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (ocrSearchInputEl.value || ocrSearchQuery) {
+            clearOcrSearch({ focusInput: false });
+          } else {
+            setOcrSearchOpen(false);
+          }
+          ocrSearchInputEl.blur();
+        }
+      });
+    }
+    if (ocrSearchClearEl) {
+      ocrSearchClearEl.addEventListener('click', () => clearOcrSearch({ focusInput: true }));
+    }
+    if (ocrMatchPrevBtn) {
+      ocrMatchPrevBtn.addEventListener('click', () => stepOcrMatchPage(-1));
+    }
+    if (ocrMatchNextBtn) {
+      ocrMatchNextBtn.addEventListener('click', () => stepOcrMatchPage(1));
+    }
+
+    ocrBodyEl.addEventListener('pointerdown', (e) => {
+      if (activeTool !== 'pan') return;
+      if (selectedAnnotIdx >= 0 && !(e.target.closest && e.target.closest('.annot-mark, .annot-handle, .doc-char-win'))) {
+        selectedAnnotIdx = -1;
+        renderAnnotations();
+      }
+    });
+    ocrBodyEl.addEventListener('click', async (e) => {
+      if (e.target.closest && e.target.closest('.annot-mark, .annot-handle, .doc-char-win')) return;
+      const jumpBtn = e.target.closest('[data-ocr-jump]');
+      if (jumpBtn) {
+        jumpToOcrPage(Number(jumpBtn.dataset.ocrJump));
+        return;
+      }
+      const actionBtn = e.target.closest('[data-ocr-action]');
+      if (actionBtn) {
+        if (actionBtn.dataset.ocrAction === 'retry' && ocrErrorRetry) {
+          const retry = ocrErrorRetry;
+          ocrErrorRetry = null;
+          retry();
+        } else if (actionBtn.dataset.ocrAction === 'copy-error') {
+          await copyTextToClipboard(ocrErrorLine);
+          showViewerToast('Error message copied');
+        }
+        return;
+      }
+      const lineEl = e.target.closest('.ocr-line');
+      if (!lineEl) return;
+      // Leave the selection alone when the reader is selecting text to copy or inspect
+      if (window.getSelection && String(window.getSelection())) return;
+      selectOcrLine(lineEl.dataset.line, 'text');
+    });
+    ocrBodyEl.addEventListener('mouseover', (e) => {
+      if (activeTool !== 'pan') return;
+      const lineEl = e.target.closest('.ocr-line');
+      setOcrHover(lineEl ? lineEl.dataset.line : '');
+    });
+    ocrBodyEl.addEventListener('mouseleave', () => setOcrHover(''));
+
+    // Scan side: find the line under the pointer from its position, so this works
+    // whether the event lands on the image, the annotation layer, or the stage.
+    const ocrScanPointActive = (e) =>
+      ocrPaneOpen &&
+      activeTool === 'pan' &&
+      !dragState &&
+      !(e.target.closest && e.target.closest('.annot-mark, .annot-handle, .doc-char-win'));
+
+    stageEl.addEventListener('pointermove', (e) => {
+      if (!ocrPaneOpen) return;
+      ocrPointer = ocrScanPointActive(e) ? { x: e.clientX, y: e.clientY } : null;
+      if (ocrHoverRaf) return;
+      ocrHoverRaf = requestAnimationFrame(() => {
+        ocrHoverRaf = 0;
+        if (destroyed) return;
+        const line = ocrPointer ? ocrLineAtClientPoint(ocrPointer.x, ocrPointer.y) : null;
+        setOcrHover(line ? line.id : '');
+      });
+    });
+    stageEl.addEventListener('pointerleave', () => {
+      ocrPointer = null;
+      setOcrHover('');
+    });
+    stageEl.addEventListener('pointerdown', (e) => {
+      ocrDownPt = { x: e.clientX, y: e.clientY };
+    });
+    stageEl.addEventListener('click', (e) => {
+      if (!ocrScanPointActive(e)) return;
+      // A drag (panning the zoomed page) is not a click on a line
+      if (ocrDownPt && Math.hypot(e.clientX - ocrDownPt.x, e.clientY - ocrDownPt.y) > 5) return;
+      const line = ocrLineAtClientPoint(e.clientX, e.clientY);
+      if (line) selectOcrLine(line.id, 'scan');
+    });
+
+    // Save the exact page, viewport, OCR scroll, and modal state whenever the user leaves this book
+    const persistBookView = () => {
+      if (destroyed) return;
+      saveBookViewState(itemId, {
+        mode: mode === 'iiif' ? 'iiif' : 'pdf',
+        page: currentPageNum(),
+        zoom: zoomPct,
+        viewport: getViewportCenterNorm(),
+        ocrOpen: ocrPaneOpen,
+        ocrScrollTop: ocrScrollEl ? Math.round(ocrScrollEl.scrollTop) : 0,
+        ocrAlignPadTop,
+        ocrAlignPadBottom,
+        expanded: isExpanded(),
+        modalScrollTop: modalScrollEl ? Math.round(modalScrollEl.scrollTop) : 0,
+      });
+    };
+    window.addEventListener('pagehide', persistBookView);
+
+    activeViewerControls = {
+      isFullscreen: isViewerFullscreen,
+      exitFullscreen,
+      getSuggestContext: getViewerSuggestContext,
+      toggleAnnotTool: (tool) => {
+        if (pdfUseNative) return false;
+        if (tool === 'c') {
+          setActiveTool(activeTool === 't' && nextTextDefaultsToChars ? 'pan' : 'c');
+          return true;
+        }
+        setActiveTool(tool === activeTool && !nextTextDefaultsToChars ? 'pan' : tool);
+        return true;
+      },
+      stepPage: (delta) => {
+        if (!pdfUseNative) loadPage(activeIdx + delta);
+      },
+      canStepPage: () =>
+        !pdfUseNative && ((mode === 'iiif' && iiifTotal > 1) || (mode === 'pdf' && totalPages > 1)),
+      zoomBy: (delta) => {
+        if (!pdfUseNative) applyZoom(stepZoomPct(zoomPct, delta >= 0 ? 1 : -1));
+      },
+      resetZoom: () => {
+        if (!pdfUseNative) toggleFitMode();
+      },
+      undoAnnotation: undoPageAnnotation,
+      deleteSelectedAnnotation,
+      closeTextEditorIfOpen: () => {
+        if (moreMenu && !moreMenu.classList.contains('is-hidden')) {
+          setMoreMenuOpen(false);
+          return true;
+        }
+        if (charEditState) {
+          closeCharWinEdit(false);
+          return true;
+        }
+        if (ocrCharPopoverEl && !ocrCharPopoverEl.classList.contains('is-hidden')) {
+          hideCharPopover();
+          return true;
+        }
+        if (ocrSearchQuery) {
+          clearOcrSearch({ focusInput: false });
+          return true;
+        }
+        if (ocrSearchOpen) {
+          setOcrSearchOpen(false);
+          return true;
+        }
+        if (activeTool !== 'pan') {
+          setActiveTool('pan');
+          return true;
+        }
+        if (selectedAnnotIdx >= 0) {
+          selectedAnnotIdx = -1;
+          renderAnnotations();
+          return true;
+        }
+        return false;
+      },
+      cleanup: () => {
+        persistBookView();
+        destroyed = true;
+        hideCharPopover();
+        if (popDragCancel) popDragCancel();
+        closeAnyTextEditor(true);
+        if (charCardsLayerEl) charCardsLayerEl.innerHTML = '';
+        if (ocrSearchMozhi) ocrSearchMozhi.detach();
+        clearTimeout(ocrSearchTimer);
+        window.removeEventListener('pagehide', persistBookView);
+        document.removeEventListener('pointerdown', onTextEditorOutsidePointerDown, true);
+        document.removeEventListener('click', onStageClickSuppress, true);
+        document.removeEventListener('click', onDocOutsideClick);
+        document.removeEventListener('selectionchange', onSelectionChange);
+        if (modalScrollEl) modalScrollEl.removeEventListener('scroll', onModalScroll);
+        clearTimeout(fsToastTimer);
+        clearTimeout(copyFlashTimer);
+        clearTimeout(pdfCanvasRenderTimer);
+        clearTimeout(ocrLoadingTimer);
+        clearTimeout(charPopTimer);
+        clearTimeout(pageLoaderTimer);
+        clearTimeout(iiifPrefetchTimer);
+        clearTimeout(thumbHoverTimer);
+        clearTimeout(stripDeferTimer);
+        cancelPdfPrefetch();
+        iiifImgCache.clear();
+        iiifInflight.clear();
+        pdfCanvasCache.forEach((entry) => {
+          if (entry && entry.canvas) {
+            entry.canvas.width = 0;
+            entry.canvas.height = 0;
+          }
+        });
+        pdfCanvasCache.clear();
+        if (ocrHoverRaf) {
+          cancelAnimationFrame(ocrHoverRaf);
+          ocrHoverRaf = 0;
+        }
+        if (bridgeScrollRaf) {
+          cancelAnimationFrame(bridgeScrollRaf);
+          bridgeScrollRaf = 0;
+        }
+        if (annotResizeRaf) {
+          cancelAnimationFrame(annotResizeRaf);
+          annotResizeRaf = 0;
+        }
+        if (surfaceResizeObserver) {
+          surfaceResizeObserver.disconnect();
+          surfaceResizeObserver = null;
+        }
+        if (stripObserver) {
+          stripObserver.disconnect();
+          stripObserver = null;
+        }
+        if (pdfRenderTask) {
+          try {
+            pdfRenderTask.cancel();
+          } catch (_) {}
+          pdfRenderTask = null;
+        }
+        if (pdfDoc) {
+          try {
+            pdfDoc.destroy();
+          } catch (_) {}
+          pdfDoc = null;
+        }
+        document.removeEventListener('fullscreenchange', onFsChange);
+        exitFullscreen();
+      },
+    };
+
+    // Initial mount (honoring deep-link or remembered per-book reading position)
+    const startPage =
+      deepLink && deepLink.page
+        ? deepLink.page
+        : resumeView && resumeView.page
+          ? resumeView.page
+          : annotations.length > 0
+            ? annotations[0].page
+            : 1;
+    const startIdx = Math.max(0, startPage - 1);
+    if (annotations.length > 0) {
+      setAnnotDrawerOpen(true);
+    }
+    if (hasIiif) {
+      if (startIdx >= shownThumbs) {
+        shownThumbs = Math.min(iiifTotal, startIdx + 12);
+      }
+      initInfiniteStrip();
+    }
+    if (deepLink && deepLink.fullscreen) {
+      // Apply fullscreen layout BEFORE measuring/restoring stage scroll position
+      enterFullscreen(false);
+    } else if (
+      deepLink &&
+      (startPage > 1 ||
+        zoomPct !== 100 ||
+        pendingViewport ||
+        annotations.length > 0 ||
+        pendingDeepOcrLineIdx >= 0 ||
+        pendingDeepOcrSel)
+    ) {
+      requestAnimationFrame(() => {
+        if (!destroyed && viewerSection) {
+          viewerSection.scrollIntoView({ block: 'start' });
+        }
+      });
+    } else if (
+      resumeView &&
+      (resumeView.modalScrollTop > 40 || startPage > 1 || zoomPct !== 100 || pendingViewport)
+    ) {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (destroyed) return;
+          if (modalScrollEl && resumeView.modalScrollTop > 40) {
+            modalScrollEl.scrollTop = resumeView.modalScrollTop;
+          } else if (viewerSection) {
+            viewerSection.scrollIntoView({ block: 'start' });
+          }
+        });
+      });
+    }
+    activeIdx = startIdx;
+    applyZoom(zoomPct, undefined, undefined, Boolean(pendingViewport));
+    initOcrTextPane();
+    activateMode(mode, true);
+    renderAnnotations();
+    if (hasIiif && initialStripDeferred) {
+      stripDeferTimer = setTimeout(flushDeferredStrip, 650);
+    }
+
+    if (
+      deepLink &&
+      (annotations.length > 0 ||
+        zoomPct !== 100 ||
+        pendingViewport ||
+        pendingDeepOcrLineIdx >= 0 ||
+        pendingDeepOcrSel)
+    ) {
+      const bits = [`p. ${startPage}`];
+      if (zoomPct !== 100) bits.push(`${zoomPct}%`);
+      if (annotations.length > 0) {
+        bits.push(`${annotations.length} ${annotations.length === 1 ? 'annotation' : 'annotations'}`);
+      }
+      if (pendingDeepOcrSel) {
+        bits.push('OCR highlight');
+      } else if (pendingDeepOcrLineIdx >= 0) {
+        bits.push('line aligned');
+      }
+      showViewerToast(`Shared link · ${bits.join(' · ')}`);
+    }
+  }
+
+  function renderMetaCell(label, valueHtml, spanWide) {
+    return `<div class="meta-cell${spanWide ? ' is-wide' : ''}"><div class="meta-k">${escapeHtml(label)}</div><div class="meta-v">${valueHtml}</div></div>`;
+  }
+
+  function renderAbstractHtml(abstractText) {
+    const clean = String(abstractText || '').trim();
+    if (!clean) return '';
+    return `
+      <div class="modal-abstract">
+        <div class="modal-abstract-label">Abstract</div>
+        <p class="modal-abstract-text">${formatScriptHtml(clean)}</p>
+      </div>
+    `;
+  }
+
+  function renderBetaMetaCellsHtml(d) {
+    const cells = [];
+    const orgs = Array.isArray(d.organizations) ? d.organizations : [];
+    const byRole = (role) => [
+      ...new Set(orgs.filter((o) => o && o.role === role && o.name).map((o) => o.name.trim())),
+    ];
+    const printers = byRole('printer');
+    const publishers = byRole('publisher');
+    const holders = byRole('holder');
+    const digitizers = byRole('digitizer');
+    const orgSources = [...new Set([...byRole('source'), ...byRole('source_institution')])];
+
+    if (printers.length) {
+      cells.push(renderMetaCell('Printer / Press', formatScriptHtml(printers.join(' · '))));
+    }
+    if (publishers.length) {
+      cells.push(renderMetaCell('Publisher', formatScriptHtml(publishers.join(' · '))));
+    }
+
+    const contribs = Array.isArray(d.contributors) ? d.contributors : [];
+    const extraContribByRole = new Map();
+    for (let i = 0; i < contribs.length; i++) {
+      const c = contribs[i];
+      if (!c || !c.name) continue;
+      const role = String(c.role || '').toLowerCase();
+      if (role === 'author') continue;
+      const cleanRole = role
+        ? role.replace(/[_-]+/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
+        : '';
+      const roleLabel = cleanRole
+        ? cleanRole.endsWith('s')
+          ? cleanRole
+          : cleanRole + 's'
+        : 'Contributors';
+      if (!extraContribByRole.has(roleLabel)) extraContribByRole.set(roleLabel, new Set());
+      extraContribByRole.get(roleLabel).add(c.name.trim());
+    }
+    for (const [roleLbl, namesSet] of extraContribByRole.entries()) {
+      const pills = [...namesSet]
+        .map(
+          (nm) =>
+            `<button type="button" class="meta-pill-btn" data-search-term="${escapeHtml(nm)}"><span>${formatScriptHtml(nm)}</span></button>`
+        )
+        .join('');
+      cells.push(renderMetaCell(roleLbl, pills));
+    }
+
+    if (holders.length) {
+      cells.push(renderMetaCell('Holding Library', formatScriptHtml(holders.join(' · '))));
+    }
+    if (digitizers.length) {
+      cells.push(renderMetaCell('Digitization Centre', formatScriptHtml(digitizers.join(' · '))));
+    }
+    if (orgSources.length && orgSources.join('·') !== holders.join('·')) {
+      cells.push(renderMetaCell('Archive Source', formatScriptHtml(orgSources.join(' · '))));
+    }
+    if (d.dimensions_cm && typeof d.dimensions_cm === 'object') {
+      const dm = d.dimensions_cm;
+      const parts = [dm.width, dm.height, dm.depth].filter((v) => v !== null && v !== undefined);
+      if (parts.length >= 2) {
+        cells.push(renderMetaCell('Dimensions', `${escapeHtml(parts.join(' × '))} cm`));
+      }
+    }
+    if (d.digitized) {
+      cells.push(renderMetaCell('Date Digitized', escapeHtml(String(d.digitized).slice(0, 10))));
+    }
+    if (d.license) {
+      cells.push(renderMetaCell('License', escapeHtml(d.license)));
+    }
+    const views = Number(d.views || 0);
+    const downloads = Number(d.downloads || 0);
+    if (views > 0 || downloads > 0) {
+      const stats = [
+        views > 0 ? `${views.toLocaleString()} views` : '',
+        downloads > 0 ? `${downloads.toLocaleString()} downloads` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      cells.push(renderMetaCell('Archive Activity', escapeHtml(stats)));
+    }
+
+    const subjects = Array.isArray(d.subjects)
+      ? [...new Set(d.subjects.map((s) => (s && s.name ? String(s.name).trim() : '')).filter(Boolean))]
+      : [];
+    if (subjects.length) {
+      const subjHtml = subjects
+        .map(
+          (s) =>
+            `<button type="button" class="meta-pill-btn" data-search-term="${escapeHtml(s)}"><span>${formatScriptHtml(s)}</span></button>`
+        )
+        .join('');
+      cells.push(renderMetaCell('Subjects & Tags', subjHtml, subjects.length >= 4));
+    }
+
+    return cells.join('');
+  }
+
+  function renderExtendedMetadataHtml(meta) {
+    const rows = [];
+    if (meta.altTitles.length) {
+      rows.push(`<dt>Alternate Title</dt><dd>${escapeHtml(meta.altTitles.join(' · '))}</dd>`);
+    }
+    if (meta.producers.length) {
+      rows.push(`<dt>Press / Publisher</dt><dd>${escapeHtml(meta.producers.join(' · '))}</dd>`);
+    }
+    if (meta.pages.length) {
+      const p = meta.pages.join(', ');
+      const suffix = /^\d+$/.test(p) ? ' pages' : '';
+      rows.push(`<dt>Extent</dt><dd>${escapeHtml(p + suffix)}</dd>`);
+    }
+    if (meta.sourceLib.length) {
+      rows.push(`<dt>Source Library</dt><dd>${escapeHtml(meta.sourceLib.join(' · '))}</dd>`);
+    }
+    if (meta.digitCenter.length) {
+      rows.push(`<dt>Digitization Centre</dt><dd>${escapeHtml(meta.digitCenter.join(' · '))}</dd>`);
+    }
+    if (meta.digitizedOn.length) {
+      rows.push(`<dt>Date Digitized</dt><dd>${escapeHtml(meta.digitizedOn.join(', '))}</dd>`);
+    }
+    if (meta.rights.length) {
+      rows.push(`<dt>Rights</dt><dd>${escapeHtml(meta.rights.join(' · '))}</dd>`);
+    }
+    if (meta.identifier.length) {
+      rows.push(`<dt>Catalog Slug</dt><dd><code>${escapeHtml(meta.identifier.join(', '))}</code></dd>`);
+    }
+    if (meta.mediaCount > 0) {
+      rows.push(`<dt>Attached Media</dt><dd>${meta.mediaCount} file${meta.mediaCount === 1 ? '' : 's'}</dd>`);
+    }
+    if (meta.modified) {
+      rows.push(`<dt>Last Updated</dt><dd>${escapeHtml(meta.modified)}</dd>`);
+    }
+    for (const ex of meta.extraFields) {
+      rows.push(`<dt>${escapeHtml(ex.label)}</dt><dd>${escapeHtml(ex.value)}</dd>`);
+    }
+
+    let extraHtml = '';
+    if (rows.length) {
+      extraHtml += `<dl class="modal-meta-list" style="margin-top:8px">${rows.join('')}</dl>`;
+    }
+    if (meta.description.length) {
+      extraHtml += `
+        <div class="modal-section">
+          <h3 class="modal-section-title">Description</h3>
+          <p style="margin:0;font-size:13.5px;line-height:1.55">${escapeHtml(meta.description.join('\n'))}</p>
+        </div>
+      `;
+    }
+    if (meta.subjects.length) {
+      extraHtml += `
+        <div class="modal-section">
+          <h3 class="modal-section-title">Subjects &amp; Tags</h3>
+          <div>
+            ${meta.subjects
+              .map(
+                (s) =>
+                  `<button type="button" class="meta-pill-btn" data-search-term="${escapeHtml(s)}"><span>${formatScriptHtml(s)}</span></button>`
+              )
+              .join('')}
+          </div>
+        </div>
+      `;
+    }
+    if (meta.refs.length) {
+      extraHtml += `
+        <div class="modal-section">
+          <h3 class="modal-section-title">References &amp; Writeups</h3>
+          ${meta.refs
+            .map(
+              (r) =>
+                `<div><a href="${escapeHtml(r.uri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.label)} ↗</a></div>`
+            )
+            .join('')}
+        </div>
+      `;
+    }
+    return extraHtml;
+  }
+
+  function bindModalInteractivePills(container) {
+    container.querySelectorAll('[data-search-term]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const term = btn.dataset.searchTerm;
+        closeModal();
+        elQueryInput.value = term;
+        runRealtimeParse(term);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+    container.querySelectorAll('[data-filter-collection]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const cid = btn.dataset.filterCollection;
+        if (!cid) return;
+        closeModal();
+        elQueryInput.value = '';
+        state.query = '';
+        elBtnClear.classList.remove('is-visible');
+        state.filter = normalizeFilterState(P.emptyFilter());
+        state.filter.collections = [cid];
+        state.chartAnchoredFacets.add('collection');
+        state.pinnedFacets[0] = 'collection';
+        executeFilter(true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+    container.querySelectorAll('[data-jump-item]').forEach((btn) => {
+      btn.addEventListener('click', () => openItemModal(btn.dataset.jumpItem));
+    });
+  }
+
+  function updateModalNavControls(itemId) {
+    if (!elModalNav || !elModalPrev || !elModalNext || !elModalPos) return;
+    const list = state.modalNavList;
+    const idx = list.indexOf(String(itemId));
+    if (idx < 0 || list.length <= 1) {
+      elModalNav.classList.add('is-hidden');
+      return;
+    }
+    elModalNav.classList.remove('is-hidden');
+    elModalPos.textContent = `${idx + 1} / ${list.length}`;
+    elModalPrev.disabled = idx === 0;
+    elModalNext.disabled = idx === list.length - 1;
+  }
+
+  function stepModalItem(delta) {
+    if (state.modalItemId === null) return;
+    const list = state.modalNavList;
+    const idx = list.indexOf(state.modalItemId);
+    if (idx < 0) return;
+    const nextIdx = idx + delta;
+    if (nextIdx >= 0 && nextIdx < list.length) {
+      openItemModal(list[nextIdx]);
+    }
+  }
+
+  function openExternalTarget(parsed, deepLink) {
+    if (!parsed) return;
+    if (!parsed.ok && parsed.unsupported === 'google_books') {
+      if (openUrlDialogCtrl) openUrlDialogCtrl.open(parsed.originalUrl, true);
+      return;
+    }
+    if (parsed.source === 'gpura') {
+      if (parsed.sourceId && ITEMS_BY_ID.has(String(parsed.sourceId))) {
+        openItemModal(String(parsed.sourceId), deepLink);
+        return;
+      }
+      if (parsed.slug && ITEMS_BY_SLUG.has(parsed.slug)) {
+        openItemModal(ITEMS_BY_SLUG.get(parsed.slug).id, deepLink);
+        return;
+      }
+      showToast('Record not found in the local catalog.');
+      return;
+    }
+    const item = createOrGetEphemeralItem(parsed);
+    if (item) openItemModal(item.id, deepLink);
+  }
+
+  function openItemModal(itemId, deepLink) {
+    const it = getItemById(itemId);
+    if (!it) return;
+    hideCoverPeek();
+    state.modalItemId = it.id;
+    state.itemRetrievalErrors.delete(it.id);
+    const isGpura = it.source === 'gpura';
+    const archiveLink = Sources.getArchiveLink(it);
+    const sourceAction = Sources.getSourceAction(it);
+    // Ask early which books have OCR text, so the viewer knows by the time it mounts
+    if (isGpura && it.slug) loadOcrCorpusIndex().catch(() => {});
+
+    const typeLabel = P.MEDIA_TYPE_LABELS[it.type] || it.type;
+    const langLabel = P.LANGUAGE_LABELS[it.lang] || it.lang;
+    elModalEyebrow.textContent = `${typeLabel} · ${langLabel}`;
+    if (elModalBarTitle) {
+      elModalBarTitle.innerHTML = formatScriptHtml(it.displayTitle);
+      elModalBarTitle.title = it.displayTitle;
+    }
+    updateModalNavControls(it.id);
+
+    const coverHtml = it.thumbLarge
+      ? `<a class="modal-cover-link" href="${escapeHtml(it.thumbLarge)}" target="_blank" rel="noopener noreferrer" title="Open full-size cover image">
+           <img class="modal-cover" src="${escapeHtml(it.thumbLarge)}" alt="${escapeHtml(it.title)}" />
+         </a>`
+      : `<div class="modal-cover-fallback">${formatScriptHtml(it.displayTitle)}</div>`;
+
+    const yearDisplay =
+      it.year !== null
+        ? it.yearEnd && it.yearEnd !== it.year
+          ? `${it.year} to ${it.yearEnd} CE`
+          : `${it.year} CE${it.yearInferred ? ' (inferred from title)' : ''}`
+        : 'Undated';
+
+    const yearCompact =
+      it.year !== null
+        ? it.yearEnd && it.yearEnd !== it.year
+          ? `${it.year} to ${it.yearEnd}`
+          : String(it.year)
+        : 'Undated';
+
+    const langFactsHtml = it.langs
+      .map(
+        (lc, idx) =>
+          `<span class="modal-hero-dot" aria-hidden="true">·</span><span class="modal-meta-fact">${escapeHtml(P.LANGUAGE_LABELS[lc] || lc)}${
+            idx === 0 && it.langInferred ? ' (detected)' : ''
+          }</span>`
+      )
+      .join('');
+
+    const pagesFactHtml =
+      it.pageCount !== null
+        ? `<span class="modal-hero-dot" aria-hidden="true">·</span><span class="modal-meta-fact modal-meta-pages">${it.pageCount.toLocaleString()} pp</span>`
+        : '';
+
+    const altTitleSubtitle =
+      it.altTitle &&
+      P.normalizeSearchText(it.altTitle) !== P.normalizeSearchText(it.displayTitle)
+        ? `<div class="modal-alt-title">${formatScriptHtml(it.altTitle)}</div>`
+        : '';
+
+    const colPillsHtml = it.colIds
+      .filter((cid) => !UMBRELLA_COLLECTION_IDS.has(cid))
+      .map((cid) => {
+        const cm = getCollectionMeta(cid);
+        const lbl = getCollectionLabel(cid);
+        const titleAttr = cm && cm.title && cm.title !== lbl ? `${lbl} (${cm.title})` : lbl;
+        return `<button type="button" class="meta-pill-btn meta-pill-col" data-filter-collection="${escapeHtml(cid)}" title="Filter archive to ${escapeHtml(titleAttr)}"><span>${formatScriptHtml(lbl)}</span></button>`;
+      })
+      .join('');
+
+    const authorsHtml = it.authors.length
+      ? it.authors
+          .map(
+            (a) =>
+              `<button type="button" class="meta-pill-btn" data-search-term="${escapeHtml(a)}" title="Search all works by ${escapeHtml(a)}"><span>${formatScriptHtml(a)}</span></button>`
+          )
+          .join('')
+      : '<span class="cell-empty">Not listed</span>';
+
+    const heroAuthorsHtml = it.authors.length
+      ? `<span class="modal-hero-authors">${it.authors
+          .slice(0, 2)
+          .map(
+            (a) =>
+              `<button type="button" class="meta-pill-btn" data-search-term="${escapeHtml(a)}" title="Search all works by ${escapeHtml(a)}"><span>${formatScriptHtml(a)}</span></button>`
+          )
+          .join('')}${it.authors.length > 2 ? `<span class="cell-empty">+${it.authors.length - 2}</span>` : ''}</span>`
+      : '';
+
+    const siblings = SERIES_MAP_ALL.get(it.seriesInfo.key) || [];
+    const seriesSection =
+      siblings.length > 1
+        ? `
+          <div class="modal-section">
+            <h3 class="modal-section-title">Series · ${formatScriptHtml(it.seriesInfo.displayTitle)} (${siblings.length} records)</h3>
+            <div class="sibling-list">
+              ${siblings
+                .slice(0, 60)
+                .map((sib) => {
+                  const lbl = `${sib.year ?? '—'} · ${
+                    sib.seriesInfo.issueLabel && sib.seriesInfo.issueLabel !== it.seriesInfo.displayTitle
+                      ? P.stripLeadingYearPrefix(sib.seriesInfo.issueLabel, sib.year)
+                      : sib.displayTitle
+                  }`;
+                  return `<button type="button" class="sibling-btn${sib.id === it.id ? ' is-current' : ''}" data-jump-item="${escapeHtml(sib.id)}">${formatScriptHtml(lbl)}</button>`;
+                })
+                .join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+    if (activeViewerControls) {
+      activeViewerControls.cleanup();
+      activeViewerControls = null;
+    }
+    const savedView = deepLink ? null : loadBookViewState(it.id);
+    const openModalCard = elModalBackdrop ? elModalBackdrop.querySelector('.item-modal') : null;
+    if (openModalCard) {
+      const hasOcrDeepLink = Boolean(
+        deepLink &&
+          ((Array.isArray(deepLink.annotations) &&
+            deepLink.annotations.some((a) => a && (a.target === 'ocr' || a.target2 === 'ocr'))) ||
+            (Number.isInteger(deepLink.ocrLineIdx) && deepLink.ocrLineIdx >= 0) ||
+            Boolean(deepLink.ocrSel))
+      );
+      const willExpandForOcr =
+        hasOcrDeepLink ||
+        (isGpura &&
+          Boolean(it.slug) &&
+          ocrIndexReady &&
+          Boolean(lookupOcrCorpusItem(it.slug)) &&
+          (savedView && typeof savedView.ocrOpen === 'boolean'
+            ? savedView.ocrOpen
+            : safeReadStorage(STORAGE_KEY_OCR_PANE) !== '0'));
+      openModalCard.classList.toggle('is-expanded', Boolean(willExpandForOcr));
+    }
+
+    const mirrorsHtml =
+      Array.isArray(it.mirrors) && it.mirrors.length > 0
+        ? it.mirrors
+            .map((m) => {
+              const mKey = Sources.makeItemKey(m.source, m.sourceId);
+              const mLink = Sources.getArchiveLink({ source: m.source, sourceId: m.sourceId, itemUrl: m.url || '' });
+              return `<button type="button" class="meta-pill-btn" data-open-mirror-key="${escapeHtml(mKey)}" title="Switch viewer to copy on ${escapeHtml(mLink.name)}"><span>${escapeHtml(m.label || mLink.label)}</span></button>`;
+            })
+            .join('')
+        : '';
+
+    const localMetaCells = [
+      renderMetaCell('Publication Year', escapeHtml(yearDisplay)),
+      renderMetaCell('Authors', authorsHtml),
+      renderMetaCell(
+        'Original Archive',
+        `<a class="modal-ext-inline" href="${escapeHtml(archiveLink.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(archiveLink.name)} ↗</a>`
+      ),
+      mirrorsHtml ? renderMetaCell('Alternate Copies', mirrorsHtml) : '',
+      colPillsHtml ? renderMetaCell('Collections', colPillsHtml) : '',
+      it.added ? renderMetaCell('Cataloged', escapeHtml(it.added)) : '',
+      siblings.length > 1
+        ? renderMetaCell('Series', formatScriptHtml(it.seriesInfo.displayTitle))
+        : '',
+    ]
+      .filter(Boolean)
+      .join('');
+
+    const expectViewer = Boolean(!isGpura || it.pageCount > 0 || it.slug);
+    const secondaryActionHtml =
+      sourceAction.kind === 'suggest'
+        ? `<button type="button" class="btn-secondary modal-correction-btn" id="btn-suggest-correction" title="${escapeHtml(sourceAction.title)}">✎ Suggest</button>`
+        : sourceAction.kind === 'external'
+          ? `<a class="btn-secondary modal-correction-btn" href="${escapeHtml(sourceAction.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(sourceAction.title)}">✎ ${escapeHtml(sourceAction.label)} ↗</a>`
+          : '';
+
+    elModalContent.innerHTML = `
+      <div class="modal-hero-strip">
+        <div class="modal-hero-identity">
+          <div class="modal-cover-wrap">
+            ${coverHtml}
+          </div>
+          <div class="modal-header-main">
+            <h2 class="modal-title" id="modal-heading">${formatScriptHtml(it.displayTitle)}</h2>
+            ${altTitleSubtitle}
+            <div class="modal-hero-meta">
+              <span class="modal-meta-facts">
+                <span class="modal-hero-year">${escapeHtml(yearCompact)}</span>
+                <span class="modal-hero-dot" aria-hidden="true">·</span>
+                <span class="modal-meta-fact">${escapeHtml(typeLabel)}</span>
+                ${langFactsHtml}
+                ${pagesFactHtml}
+                ${siblings.length > 1 ? `<span class="modal-hero-dot" aria-hidden="true">·</span><span class="modal-meta-series">${siblings.length} in series</span>` : ''}
+              </span>
+              ${heroAuthorsHtml}
+            </div>
+          </div>
+        </div>
+        <div class="modal-hero-side">
+          <div class="modal-hero-links modal-actions" id="modal-actions">
+            <span id="modal-pdf-slot"></span>
+            <a class="modal-ext-link" href="${escapeHtml(archiveLink.url)}" target="_blank" rel="noopener noreferrer" aria-label="Open original on ${escapeHtml(archiveLink.label)}" title="Open original on ${escapeHtml(archiveLink.label)}">
+              <span class="modal-ext-link-text">${escapeHtml(archiveLink.label)}</span><span class="modal-ext-arrow" aria-hidden="true">↗</span>
+            </a>
+          </div>
+          <div class="modal-hero-buttons">
+            <button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-details" aria-expanded="false" aria-controls="modal-details-panel" title="Show record details and metadata">
+              <span id="modal-details-toggle-label">Details ▾</span>
+            </button>
+            <button type="button" class="btn-secondary" id="btn-copy-cite" title="Copy citation to clipboard">
+              Cite
+            </button>
+            ${secondaryActionHtml}
+          </div>
+        </div>
+      </div>
+
+      <div id="modal-error-slot"></div>
+
+      <div class="modal-details-panel is-hidden" id="modal-details-panel">
+        <div class="modal-meta-grid" id="modal-meta-grid">
+          ${localMetaCells}
+        </div>
+        <div id="modal-meta-loading" class="modal-loading-note">Loading archive metadata…</div>
+        <div class="modal-notes-band" id="modal-notes-band">
+          <div id="modal-abstract-slot"></div>
+          <div id="modal-blog-slot"></div>
+        </div>
+        <div id="modal-ext-links-slot"></div>
+      </div>
+
+      <div id="modal-viewer-slot">${
+        expectViewer
+          ? '<div class="modal-viewer-skeleton"><span class="doc-spinner" aria-hidden="true"></span><span>Loading document viewer…</span></div>'
+          : ''
+      }</div>
+      ${seriesSection}
+    `;
+
+    elModalBackdrop.classList.remove('is-hidden');
+    const modalScrollEl = elModalBackdrop.querySelector('.modal-scroll');
+    const modalBarEl = elModalBackdrop.querySelector('.modal-bar');
+    if (modalScrollEl) modalScrollEl.scrollTop = 0;
+    if (modalBarEl) modalBarEl.classList.remove('is-scrolled');
+    document.body.style.overflow = 'hidden';
+    bindModalInteractivePills(elModalContent);
+    elModalContent.querySelectorAll('[data-open-mirror-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const parsed = Sources.parseExternalUrl(btn.dataset.openMirrorKey || '');
+        if (parsed) openExternalTarget(parsed);
+      });
+    });
+    pushFocusScope('item-modal', openModalCard || elModalBackdrop, elModalClose);
+
+    const detailsToggleBtn = document.getElementById('btn-modal-details');
+    const detailsToggleLbl = document.getElementById('modal-details-toggle-label');
+    const detailsPanelEl = document.getElementById('modal-details-panel');
+    let detailsHasExtraNotes = false;
+    const setDetailsPanelOpen = (open) => {
+      if (!detailsPanelEl || !detailsToggleBtn) return;
+      detailsPanelEl.classList.toggle('is-hidden', !open);
+      detailsToggleBtn.classList.toggle('is-open', open);
+      detailsToggleBtn.setAttribute('aria-expanded', String(open));
+      if (detailsToggleLbl) {
+        detailsToggleLbl.innerHTML = open
+          ? 'Details ▴'
+          : detailsHasExtraNotes
+            ? '<span class="modal-details-dot" aria-hidden="true"></span>Details ▾'
+            : 'Details ▾';
+      }
+    };
+    if (detailsToggleBtn) {
+      detailsToggleBtn.addEventListener('click', () => {
+        const isOpen = detailsPanelEl && !detailsPanelEl.classList.contains('is-hidden');
+        setDetailsPanelOpen(!isOpen);
+      });
+    }
+    if (!expectViewer) {
+      setDetailsPanelOpen(true);
+    }
+
+    const citeBtn = document.getElementById('btn-copy-cite');
+    if (citeBtn) {
+      citeBtn.addEventListener('click', async () => {
+        const cite = Sources.formatCitation(it);
+        await copyTextToClipboard(cite);
+        showToast('Citation copied to clipboard');
+      });
+    }
+
+    const coverImg = elModalContent.querySelector('.modal-cover');
+    if (coverImg && it.thumbLarge) {
+      coverImg.addEventListener('error', () => {
+        if (state.modalItemId !== it.id) return;
+        const wrap = elModalContent.querySelector('.modal-cover-wrap');
+        if (wrap) {
+          wrap.innerHTML = `<div class="modal-cover-fallback">${formatScriptHtml(it.displayTitle)}</div>`;
+        }
+        recordRetrievalError({
+          itemId: it.id,
+          source: 'Cover Image',
+          url: it.thumbLarge,
+          message: 'Failed to load cover image',
+        });
+        probeUrlErrorDetail(it.thumbLarge).then((detail) => {
+          if (state.modalItemId !== it.id) return;
+          recordRetrievalError({
+            itemId: it.id,
+            source: 'Cover Image',
+            url: it.thumbLarge,
+            message: detail,
+          });
+        });
+      });
+    }
+
+    const suggestBtn = document.getElementById('btn-suggest-correction');
+    if (suggestBtn) {
+      suggestBtn.addEventListener('click', () => {
+        const viewerCtx =
+          activeViewerControls && activeViewerControls.getSuggestContext
+            ? activeViewerControls.getSuggestContext()
+            : { fromViewer: false };
+        openSuggestCorrectionDialog(it, viewerCtx);
+      });
+    }
+    updateSuggestButtonsErrorBadge(it.id);
+
+    const handleNoViewerAvailable = (viewerSlot) => {
+      if (viewerSlot) viewerSlot.innerHTML = '';
+      setDetailsPanelOpen(true);
+    };
+
+    // Non-Granthappura archives (IA, Wikisource, BL EAP, Wellcome, BSB, Tübingen, generic IIIF, PDF)
+    if (!isGpura) {
+      DocProviders.resolveExternalDocument(it).then(
+        (ext) => {
+          if (state.modalItemId !== it.id) return;
+          const metaGrid = document.getElementById('modal-meta-grid');
+          const loadingEl = document.getElementById('modal-meta-loading');
+          const abstractSlot = document.getElementById('modal-abstract-slot');
+          const extLinksSlot = document.getElementById('modal-ext-links-slot');
+          const viewerSlot = document.getElementById('modal-viewer-slot');
+          if (loadingEl) loadingEl.remove();
+
+          if (!ext) {
+            handleNoViewerAvailable(viewerSlot);
+            return;
+          }
+
+          // Upgrade ephemeral / sparse metadata transparently once upstream returns
+          if (ext.title && (it.ephemeral || it.displayTitle === it.sourceId)) {
+            it.title = ext.title;
+            it.displayTitle = P.stripLeadingYearPrefix(ext.title, ext.year || it.year);
+            const h2 = document.getElementById('modal-heading');
+            if (h2) h2.innerHTML = formatScriptHtml(it.displayTitle);
+            if (elModalBarTitle) {
+              elModalBarTitle.innerHTML = formatScriptHtml(it.displayTitle);
+              elModalBarTitle.title = it.displayTitle;
+            }
+          }
+          if (ext.year && !it.year) {
+            it.year = ext.year;
+            const yrEl = elModalContent.querySelector('.modal-hero-year');
+            if (yrEl) yrEl.textContent = String(ext.year);
+          }
+          if (ext.authors && ext.authors.length && !it.authors.length) {
+            it.authors = ext.authors;
+          }
+          if (ext.thumbnail && !it.thumbLarge) {
+            it.thumbLarge = ext.thumbnail;
+            it.thumbMedium = ext.thumbnail;
+            const wrap = elModalContent.querySelector('.modal-cover-wrap');
+            if (wrap) {
+              wrap.innerHTML = `<a class="modal-cover-link" href="${escapeHtml(ext.thumbnail)}" target="_blank" rel="noopener noreferrer" title="Open full-size cover image"><img class="modal-cover" src="${escapeHtml(ext.thumbnail)}" alt="${escapeHtml(it.displayTitle)}" /></a>`;
+            }
+          }
+
+          if (Array.isArray(ext.errors)) {
+            ext.errors.forEach((e) =>
+              recordRetrievalError({ itemId: it.id, source: e.source, url: e.url, message: e.message })
+            );
+          }
+
+          if (metaGrid && Array.isArray(ext.metaCells) && ext.metaCells.length) {
+            const extraHtml = ext.metaCells
+              .map((c) => renderMetaCell(c.label, formatScriptHtml(c.value)))
+              .join('');
+            metaGrid.insertAdjacentHTML('beforeend', extraHtml);
+          }
+
+          if (abstractSlot && ext.abstract) {
+            const absHtml = renderAbstractHtml(ext.abstract);
+            abstractSlot.innerHTML = absHtml;
+            if (absHtml) {
+              detailsHasExtraNotes = true;
+              if (detailsPanelEl && detailsPanelEl.classList.contains('is-hidden')) {
+                setDetailsPanelOpen(false);
+              }
+            }
+          }
+
+          const pdfSlot = document.getElementById('modal-pdf-slot');
+          if (pdfSlot && ext.pdfFile && ext.pdfFile.url) {
+            const sizeStr = formatBytes(ext.pdfFile.size);
+            pdfSlot.innerHTML = `<a class="modal-ext-link modal-pdf-link" href="${escapeHtml(ext.pdfFile.url)}" target="_blank" rel="noopener noreferrer" title="Download PDF${sizeStr ? ` (${escapeHtml(sizeStr)})` : ''}"><span class="modal-ext-link-text">PDF${sizeStr ? ` (${escapeHtml(sizeStr)})` : ''}</span><span class="modal-ext-arrow" aria-hidden="true">↓</span></a>`;
+          }
+
+          if (extLinksSlot && Array.isArray(ext.externalLinks) && ext.externalLinks.length) {
+            extLinksSlot.innerHTML = `
+              <div class="modal-ext-refs">
+                <span class="modal-ext-refs-label">Related volumes &amp; links</span>
+                <div class="modal-ext-refs-list">
+                  ${ext.externalLinks
+                    .map((lnk) =>
+                      lnk.openInApp
+                        ? `<button type="button" class="meta-pill-btn" data-open-inapp-url="${escapeHtml(lnk.uri)}"><span>${escapeHtml(lnk.label)}</span></button>`
+                        : `<a class="meta-pill-btn" href="${escapeHtml(lnk.uri)}" target="_blank" rel="noopener noreferrer"><span>${escapeHtml(lnk.label)} ↗</span></a>`
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `;
+            extLinksSlot.querySelectorAll('[data-open-inapp-url]').forEach((btn) => {
+              btn.addEventListener('click', () => {
+                const parsed = Sources.parseExternalUrl(btn.dataset.openInappUrl || '');
+                if (parsed) openExternalTarget(parsed);
+              });
+            });
+          }
+
+          const hasRenderablePdf = Boolean(ext.pdfFile && ext.pdfFile.url && !ext.pdfFile.corsBlocked);
+          if (!ext.pages.length && !hasRenderablePdf) {
+            handleNoViewerAvailable(viewerSlot);
+            return;
+          }
+
+          const ocrProvider = ext.ocrMeta ? OcrProviders.createExternalOcrProvider(ext.ocrMeta) : null;
+          renderDocumentViewer(viewerSlot, {
+            itemId: it.id,
+            itemSource: it.source,
+            pageBases: ext.pages,
+            iiifManifest: ext.iiifManifest || '',
+            pdfFile: hasRenderablePdf ? ext.pdfFile : null,
+            itemTitle: it.displayTitle,
+            itemSlug: '',
+            ocrProvider,
+            deepLink,
+            savedView,
+          });
+        },
+        (err) => {
+          if (state.modalItemId !== it.id) return;
+          const loadingEl = document.getElementById('modal-meta-loading');
+          const viewerSlot = document.getElementById('modal-viewer-slot');
+          if (loadingEl) loadingEl.remove();
+          recordRetrievalError({
+            itemId: it.id,
+            source: archiveLink.name || 'Archive API',
+            url: (err && err.url) || it.manifestUrl || archiveLink.url,
+            message: (err && err.message) || 'Failed to load archive document',
+          });
+          handleNoViewerAvailable(viewerSlot);
+        }
+      );
+      return;
+    }
+
+    // Granthappura (gpura.org) async rich metadata + direct PDF + Curator's Writeup + viewer
+    Promise.all([fetchExtendedItemDetail(it), fetchLegacyReferences(it)]).then(
+      ([wrapped, legacyRefs]) => {
+        if (state.modalItemId !== it.id) return;
+        const metaGrid = document.getElementById('modal-meta-grid');
+        const loadingEl = document.getElementById('modal-meta-loading');
+        const abstractSlot = document.getElementById('modal-abstract-slot');
+        const blogSlot = document.getElementById('modal-blog-slot');
+        const viewerSlot = document.getElementById('modal-viewer-slot');
+        const extLinksSlot = document.getElementById('modal-ext-links-slot');
+        if (loadingEl) loadingEl.remove();
+        if (!metaGrid) return;
+
+        if (!wrapped || !wrapped.data) {
+          renderModalRetrievalErrors(it.id);
+          renderBlogWriteupSection(blogSlot, extLinksSlot, legacyRefs, it.slug, it.id);
+          // Even when Record API is blocked/unreachable, mount Pages + OCR viewer
+          // directly from the local catalog slug and page count when available.
+          if (viewerSlot && it.slug && it.pageCount > 0) {
+            resolveIiifPageBases({ manifest: '' }, it.pageCount, it.slug, it.id).then((bases) => {
+              if (state.modalItemId !== it.id) return;
+              if (!bases.length) {
+                handleNoViewerAvailable(viewerSlot);
+                return;
+              }
+              renderDocumentViewer(viewerSlot, {
+                itemId: it.id,
+                itemSource: 'gpura',
+                pageBases: bases,
+                iiifManifest: '',
+                pdfFile: null,
+                itemTitle: it.displayTitle,
+                itemSlug: it.slug,
+                deepLink,
+                savedView,
+              });
+              updateSuggestButtonsErrorBadge(it.id);
+            });
+          } else {
+            handleNoViewerAvailable(viewerSlot);
+          }
+          return;
+        }
+
+        if (wrapped._source === 'beta') {
+          const d = wrapped.data;
+          const extraCells = renderBetaMetaCellsHtml(d);
+          if (extraCells) {
+            metaGrid.insertAdjacentHTML('beforeend', extraCells);
+            bindModalInteractivePills(metaGrid);
+          }
+
+          if (abstractSlot) {
+            const absHtml = renderAbstractHtml(d.abstract);
+            abstractSlot.innerHTML = absHtml;
+            if (absHtml) {
+              detailsHasExtraNotes = true;
+              if (detailsPanelEl && detailsPanelEl.classList.contains('is-hidden')) {
+                setDetailsPanelOpen(false);
+              }
+            }
+          }
+
+          const pdfSlot = document.getElementById('modal-pdf-slot');
+          const pdfFile = Array.isArray(d.files)
+            ? d.files.find((f) => f && f.url && String(f.format || '').toLowerCase() === 'pdf') ||
+              d.files.find((f) => f && f.url)
+            : null;
+          if (pdfSlot && pdfFile) {
+            const sizeStr = formatBytes(pdfFile.size);
+            const fmt = String(pdfFile.format || 'PDF').toUpperCase();
+            const pdfHref = normalizeGpuraOrigin(pdfFile.url);
+            pdfSlot.innerHTML = `<a class="modal-ext-link modal-pdf-link" href="${escapeHtml(pdfHref)}" target="_blank" rel="noopener noreferrer" title="Download ${escapeHtml(fmt)}${sizeStr ? ` (${escapeHtml(sizeStr)})` : ''}"><span class="modal-ext-link-text">${escapeHtml(fmt)}${sizeStr ? ` (${escapeHtml(sizeStr)})` : ''}</span><span class="modal-ext-arrow" aria-hidden="true">↓</span></a>`;
+          }
+
+          // Combine external sources from gpura.org + legacy dcterms:isReferencedBy blog links
+          const betaSources = Array.isArray(d.sources)
+            ? d.sources
+                .filter((s) => s && s.url)
+                .map((s) => ({ uri: s.url, label: s.label || s.url }))
+            : [];
+          renderBlogWriteupSection(blogSlot, extLinksSlot, [...legacyRefs, ...betaSources], it.slug, it.id);
+
+          // Mount full-width Zoomable & Annotatable Document Viewer (IIIF + PDF.js + Fullscreen + Permalink)
+          const firstIiif = Array.isArray(d.iiif) && d.iiif.length > 0 ? d.iiif[0] : null;
+          if (firstIiif) {
+            resolveIiifPageBases(firstIiif, d.page_count || it.pageCount, it.slug, it.id).then((bases) => {
+              if (state.modalItemId !== it.id) return;
+              if (!bases.length && !pdfFile) {
+                handleNoViewerAvailable(viewerSlot);
+                return;
+              }
+              renderDocumentViewer(viewerSlot, {
+                itemId: it.id,
+                itemSource: 'gpura',
+                pageBases: bases,
+                iiifManifest: firstIiif.manifest || '',
+                pdfFile,
+                itemTitle: it.displayTitle,
+                itemSlug: it.slug,
+                deepLink,
+                savedView,
+              });
+              updateSuggestButtonsErrorBadge(it.id);
+            });
+          } else if (pdfFile) {
+            renderDocumentViewer(viewerSlot, {
+              itemId: it.id,
+              itemSource: 'gpura',
+              pageBases: [],
+              iiifManifest: '',
+              pdfFile,
+              itemTitle: it.displayTitle,
+              itemSlug: it.slug,
+              deepLink,
+              savedView,
+            });
+            updateSuggestButtonsErrorBadge(it.id);
+          } else {
+            handleNoViewerAvailable(viewerSlot);
+          }
+          return;
+        }
+
+        const meta = extractRichMetadata(wrapped.data);
+        const spaceCells = [];
+        if (meta.producers.length) {
+          spaceCells.push(renderMetaCell('Press / Publisher', formatScriptHtml(meta.producers.join(' · '))));
+        }
+        if (meta.sourceLib.length) {
+          spaceCells.push(renderMetaCell('Source Library', formatScriptHtml(meta.sourceLib.join(' · '))));
+        }
+        if (meta.digitCenter.length) {
+          spaceCells.push(renderMetaCell('Digitization Centre', formatScriptHtml(meta.digitCenter.join(' · '))));
+        }
+        if (meta.digitizedOn.length) {
+          spaceCells.push(renderMetaCell('Date Digitized', escapeHtml(meta.digitizedOn.join(', '))));
+        }
+        if (meta.rights.length) {
+          spaceCells.push(renderMetaCell('Rights', escapeHtml(meta.rights.join(' · '))));
+        }
+        if (meta.subjects.length) {
+          spaceCells.push(
+            renderMetaCell(
+              'Subjects & Tags',
+              meta.subjects
+                .map(
+                  (s) =>
+                    `<button type="button" class="meta-pill-btn" data-search-term="${escapeHtml(s)}"><span>${formatScriptHtml(s)}</span></button>`
+                )
+                .join(''),
+              meta.subjects.length >= 4
+            )
+          );
+        }
+        if (spaceCells.length) {
+          metaGrid.insertAdjacentHTML('beforeend', spaceCells.join(''));
+          bindModalInteractivePills(metaGrid);
+        }
+        if (abstractSlot && meta.description.length) {
+          abstractSlot.innerHTML = renderAbstractHtml(meta.description.join('\n'));
+          detailsHasExtraNotes = true;
+        }
+        renderBlogWriteupSection(blogSlot, extLinksSlot, [...legacyRefs, ...meta.refs], it.slug, it.id);
+        handleNoViewerAvailable(viewerSlot);
+      }
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Suggest a Correction Dialog (Hands Off Cleanly to gpura.org)
+  // -------------------------------------------------------------------------
+
+  let activeCorrectionOverlay = null;
+
+  function closeSuggestCorrectionDialog(restoreFocus = true) {
+    if (!activeCorrectionOverlay) return false;
+    activeCorrectionOverlay.remove();
+    activeCorrectionOverlay = null;
+    popFocusScope('suggest', restoreFocus);
+    return true;
+  }
+
+  function openSuggestCorrectionDialog(item, ctx = {}) {
+    if (!item) return;
+    closeSuggestCorrectionDialog(false);
+
+    const targetUrl = item.itemUrl || `https://gpura.org/item/${item.id}`;
+    const directSuggestUrl = `${targetUrl}${targetUrl.includes('?') ? '&' : '?'}suggest=1`;
+    const apiBase = normalizeGpuraOrigin(CATALOG.betaApiBase || API_BASE_DEFAULT);
+    const recordApiUrl = item.slug ? `${apiBase}/items/${encodeURIComponent(item.slug)}/` : targetUrl;
+    const pgNum = ctx.fromViewer && ctx.page ? Number(ctx.page) : 0;
+    const retrievalErrors = getSuggestionRetrievalErrors(item.id);
+    const hasErrors = retrievalErrors.length > 0;
+
+    const errorDraftSummary = hasErrors
+      ? retrievalErrors.length === 1
+        ? `Retrieval error (${retrievalErrors[0].source}): ${retrievalErrors[0].message}`
+        : `Retrieval errors encountered:\n${retrievalErrors
+            .map((e) => `• ${e.source}: ${e.message}`)
+            .join('\n')}`
+      : '';
+    const initialDraft = hasErrors
+      ? pgNum > 0 && !errorDraftSummary.includes(`Page ${pgNum}`)
+        ? `Page ${pgNum}: ${errorDraftSummary}`
+        : errorDraftSummary
+      : pgNum > 0
+        ? `Page ${pgNum}: `
+        : '';
+
+    // Build precise API, asset, and retrieval error reference lines
+    const apiContextLines = [`Record API: ${recordApiUrl}`];
+    if (pgNum > 0) {
+      if (ctx.mode === 'pdf' && ctx.pdfUrl) {
+        apiContextLines.push(`Page ${pgNum} PDF: ${ctx.pdfUrl}`);
+      } else if (ctx.iiifImageUrl) {
+        apiContextLines.push(`Page ${pgNum} IIIF: ${ctx.iiifImageUrl}`);
+        if (ctx.iiifManifest) apiContextLines.push(`IIIF Manifest: ${ctx.iiifManifest}`);
+      }
+    }
+    for (let i = 0; i < retrievalErrors.length; i++) {
+      apiContextLines.push(`Error ${formatRetrievalErrorLine(retrievalErrors[i])}`);
+    }
+    const apiFooterText = apiContextLines.join('\n');
+
+    const chips = [
+      ...(hasErrors
+        ? [
+            {
+              label: 'Retrieval error',
+              prefix: errorDraftSummary,
+            },
+          ]
+        : []),
+      {
+        label: 'Title / spelling',
+        prefix: `title (currently "${item.title}"): `,
+      },
+      {
+        label: 'Publication year',
+        prefix: `year (currently ${item.year !== null ? item.year : 'null'}): `,
+      },
+      {
+        label: 'Author',
+        prefix: `authors (currently ${item.authors.length ? '"' + item.authors.join(', ') + '"' : 'empty'}): `,
+      },
+      {
+        label: 'Language',
+        prefix: `languages (currently ${item.langs.join(', ')}): `,
+      },
+      {
+        label: pgNum > 0 ? `Scan (p. ${pgNum})` : 'Scan / page issue',
+        prefix: pgNum > 0 ? `Page ${pgNum} scan issue: ` : 'Page scan issue: ',
+      },
+    ];
+
+    const errorCalloutHtml = hasErrors
+      ? `
+        <div class="correction-error-callout" role="status">
+          <div class="correction-error-callout-title">
+            <span>⚠ Captured retrieval ${retrievalErrors.length === 1 ? 'error' : `errors (${retrievalErrors.length})`} (included automatically)</span>
+          </div>
+          <ul class="correction-error-callout-list">
+            ${retrievalErrors
+              .map((e) => `<li>${escapeHtml(formatRetrievalErrorLine(e))}</li>`)
+              .join('')}
+          </ul>
+        </div>
+      `
+      : '';
+
+    const overlay = document.createElement('div');
+    overlay.className = 'correction-backdrop';
+    overlay.id = 'correction-backdrop';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'correction-dialog-title');
+    overlay.innerHTML = `
+      <div class="correction-card">
+        <div class="correction-head">
+          <div>
+            <h3 class="correction-title" id="correction-dialog-title">Suggest a correction</h3>
+            <p class="correction-item-name">${formatScriptHtml(item.displayTitle)}${item.year ? ` (${escapeHtml(String(item.year))})` : ''}</p>
+          </div>
+          <button type="button" class="modal-close correction-close-btn" id="correction-close" aria-label="Close">×</button>
+        </div>
+        <p class="correction-note">
+          Describe what should be fixed. We’ll copy your note (with exact gpura.org API references${hasErrors ? ' and the captured retrieval error' : ''}) and open this record on gpura.org so you can paste it into their <strong>Suggest correction</strong> box and complete Cloudflare verification.
+        </p>
+        ${errorCalloutHtml}
+        <div class="correction-chips" role="group" aria-label="Quick issue templates">
+          ${chips
+            .map(
+              (c) =>
+                `<button type="button" class="correction-chip" data-prefix="${escapeHtml(c.prefix)}">${escapeHtml(c.label)}</button>`
+            )
+            .join('')}
+        </div>
+        <label class="correction-field-label" for="correction-textarea">
+          <span>Correction</span>
+          <span class="correction-char-count" id="correction-char-count">0 / 5000</span>
+        </label>
+        <textarea
+          id="correction-textarea"
+          class="correction-textarea"
+          rows="5"
+          maxlength="5000"
+          placeholder="Spotted a mistake in this record? Describe what should be fixed…"
+        >${escapeHtml(initialDraft)}</textarea>
+        <label class="correction-api-toggle">
+          <input type="checkbox" id="correction-include-api" checked />
+          <span>${hasErrors ? 'Attach exact API URL, page reference &amp; retrieval error' : 'Attach exact API URL &amp; page reference'}</span>
+        </label>
+        <details class="correction-api-details"${hasErrors ? ' open' : ''}>
+          <summary>Preview attached API &amp; page references</summary>
+          <pre class="correction-api-preview" id="correction-api-preview">${escapeHtml(apiFooterText)}</pre>
+        </details>
+        <div class="correction-foot">
+          <a class="correction-direct-link" href="${escapeHtml(directSuggestUrl)}" target="_blank" rel="noopener noreferrer">
+            Open gpura.org directly ↗
+          </a>
+          <div class="correction-foot-btns">
+            <button type="button" class="btn-secondary" id="correction-cancel">Cancel</button>
+            <button type="button" class="btn-secondary" id="correction-copy-only" ${initialDraft.trim() ? '' : 'disabled'}>
+              Copy
+            </button>
+            <button type="button" class="btn-primary-link correction-submit-btn" id="correction-submit" ${initialDraft.trim() ? '' : 'disabled'}>
+              Copy note &amp; open gpura.org ↗
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const mountRoot = document.fullscreenElement || document.body;
+    mountRoot.appendChild(overlay);
+    activeCorrectionOverlay = overlay;
+
+    const textarea = overlay.querySelector('#correction-textarea');
+    const includeApiChk = overlay.querySelector('#correction-include-api');
+    const apiPreview = overlay.querySelector('#correction-api-preview');
+    const charCount = overlay.querySelector('#correction-char-count');
+    const copyOnlyBtn = overlay.querySelector('#correction-copy-only');
+    const submitBtn = overlay.querySelector('#correction-submit');
+    const closeBtn = overlay.querySelector('#correction-close');
+    const cancelBtn = overlay.querySelector('#correction-cancel');
+    const directLink = overlay.querySelector('.correction-direct-link');
+
+    const buildFinalNote = () => {
+      const userBody = textarea.value.trim();
+      if (!userBody) return '';
+      if (!includeApiChk.checked) return userBody.slice(0, 5000);
+      const sep = '\n\n';
+      const maxUser = Math.max(0, 5000 - sep.length - apiFooterText.length);
+      return `${userBody.slice(0, maxUser)}${sep}${apiFooterText}`;
+    };
+
+    const syncTextareaState = () => {
+      const fullLen = buildFinalNote().length;
+      const isEmpty = !textarea.value.trim();
+      charCount.textContent = `${fullLen} / 5000`;
+      submitBtn.disabled = isEmpty;
+      if (copyOnlyBtn) copyOnlyBtn.disabled = isEmpty;
+      apiPreview.classList.toggle('is-muted', !includeApiChk.checked);
+    };
+    syncTextareaState();
+
+    if (copyOnlyBtn) {
+      copyOnlyBtn.addEventListener('click', async () => {
+        const text = buildFinalNote();
+        if (!text) return;
+        await copyTextToClipboard(text);
+        showToast(hasErrors ? 'Note & retrieval error copied to clipboard' : 'Correction note copied to clipboard');
+      });
+    }
+
+    const submitAndOpen = () => {
+      const text = buildFinalNote();
+      if (!text) return;
+      // Copy synchronously-initiated inside the click gesture, and open the tab
+      // synchronously with ?suggest=1&body=... so popup blockers never suppress gpura.org
+      // and deep-link prefill works automatically once gpura.org enables it.
+      copyTextToClipboard(text).catch(() => {});
+      let openHref = directSuggestUrl;
+      try {
+        const u = new URL(targetUrl);
+        u.searchParams.set('suggest', '1');
+        u.searchParams.set('body', text.length <= 1500 ? text : text.slice(0, 1500));
+        openHref = u.toString();
+      } catch (_) {}
+      window.open(openHref, '_blank', 'noopener,noreferrer');
+      closeSuggestCorrectionDialog();
+      showToast('Correction copied — click "Suggest correction" on gpura.org and paste');
+    };
+
+    textarea.addEventListener('input', syncTextareaState);
+    includeApiChk.addEventListener('change', syncTextareaState);
+    textarea.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && textarea.value.trim()) {
+        e.preventDefault();
+        submitAndOpen();
+      }
+    });
+
+    overlay.querySelectorAll('.correction-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const prefix = chip.dataset.prefix || '';
+        const cur = textarea.value;
+        if (!cur.trim()) {
+          textarea.value = prefix;
+        } else if (!cur.includes(prefix.trim())) {
+          textarea.value = `${cur.replace(/\s+$/, '')}\n${prefix}`;
+        }
+        syncTextareaState();
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      });
+    });
+
+    closeBtn.addEventListener('click', closeSuggestCorrectionDialog);
+    cancelBtn.addEventListener('click', closeSuggestCorrectionDialog);
+    directLink.addEventListener('click', () => {
+      showToast('Opened gpura.org — click "Suggest correction" on the item page');
+      closeSuggestCorrectionDialog();
+    });
+    submitBtn.addEventListener('click', submitAndOpen);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) closeSuggestCorrectionDialog();
+    });
+
+    pushFocusScope('suggest', overlay.querySelector('.correction-card') || overlay, () => {
+      textarea.focus();
+      textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      return textarea;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Interactive Visual User Guide Modal
+  // -------------------------------------------------------------------------
+
+  const elGuideBackdrop = document.getElementById('guide-modal-backdrop');
+  const elGuideShell = document.getElementById('guide-shell');
+  const elGuideClose = document.getElementById('guide-close');
+  let guideRendered = false;
+
+  function isGuideOpen() {
+    return Boolean(elGuideBackdrop && !elGuideBackdrop.classList.contains('is-hidden'));
+  }
+
+  function closeUserGuide(restoreFocus = true) {
+    if (!isGuideOpen()) return false;
+    elGuideBackdrop.classList.add('is-hidden');
+    if (state.modalItemId === null) {
+      document.body.style.overflow = '';
+    }
+    popFocusScope('guide', restoreFocus);
+    return true;
+  }
+
+  function buildUserGuideHtml() {
+    const queryPill = (q, label) =>
+      `<button type="button" class="guide-try-pill" data-guide-query="${escapeHtml(q)}" title="Try this query live"><span>${formatScriptHtml(label || q)}</span> <span class="guide-pill-go" aria-hidden="true">↗</span></button>`;
+
+    const tabs = [
+      { id: 'search', num: '01', label: 'Search & Charts' },
+      { id: 'reader', num: '02', label: 'Reader & Annotations' },
+      { id: 'shortcuts', num: '03', label: 'Shortcuts & Offline' },
+    ];
+
+    return `
+      <div class="guide-tabs" role="tablist" aria-label="Guide sections">
+        ${tabs
+          .map(
+            (t, i) =>
+              `<button type="button" class="guide-tab-btn${i === 0 ? ' is-active' : ''}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}" aria-controls="guide-panel-${t.id}" data-guide-tab="${t.id}"><span class="guide-tab-num">${t.num}</span><span>${t.label}</span></button>`
+          )
+          .join('')}
+      </div>
+      <div class="guide-body" id="guide-body">
+        <!-- Tab 1: Search & Charts -->
+        <div class="guide-tab-panel" id="guide-panel-search" role="tabpanel" data-guide-panel="search">
+          <header class="guide-hero">
+            <p class="guide-hero-kicker">Interactive Reference · ${ITEMS.length.toLocaleString()} Archive Records</p>
+            <h2 class="guide-hero-title">Granthappura Browser</h2>
+            <p class="guide-hero-lead">
+              Search Kerala’s digital archive in plain English, Malayalam, or phonetic Manglish (with optional Mozhi 2 Malayalam typing), slice the catalog visually with interactive charts, inspect high-resolution scans side by side with OCR text, and share annotated page permalinks. Click any example below to run it live.
+            </p>
+          </header>
+
+          <section class="guide-section" id="guide-search">
+            <div class="guide-sec-head">
+              <span class="guide-sec-num">01</span>
+              <div>
+                <h3 class="guide-sec-title">Natural-Language, Cross-Script &amp; Mozhi 2 Search</h3>
+                <p class="guide-sec-sub">Dates, spans, page bounds, languages, collections, and authors parse into removable filter chips on every keystroke. Toggle <strong>മൊഴി</strong> inside the search box (or inside OCR search and text annotations) to type Malayalam phonetically (e.g. <span class="guide-mono">malayaaLam → മലയാളം</span>, prefix <span class="guide-mono">\\word</span> for English).</p>
+              </div>
+            </div>
+
+            <figure class="guide-diagram-card">
+              <svg class="guide-svg" viewBox="0 0 640 132" role="img" aria-label="Diagram showing a plain-English query parsed into structured chips and phonetic cross-script matches">
+                <rect x="8" y="10" width="252" height="40" rx="6" class="gsvg-surface" stroke="var(--teal)" stroke-width="1.4"/>
+                <text x="22" y="34" class="gsvg-mono" font-size="11.5">books by pathmanabha before 1930</text>
+                <path d="M266 30 H298" stroke="var(--saff)" stroke-width="1.8" stroke-linecap="round"/>
+                <polygon points="304,30 296,25 296,35" fill="var(--saff)"/>
+                <rect x="310" y="14" width="66" height="32" rx="3" class="gsvg-pill-teal"/>
+                <text x="343" y="34" text-anchor="middle" class="gsvg-pill-txt">Books</text>
+                <rect x="384" y="14" width="140" height="32" rx="3" class="gsvg-pill-teal"/>
+                <text x="454" y="34" text-anchor="middle" class="gsvg-pill-txt">Author: pathmanabha</text>
+                <rect x="532" y="14" width="100" height="32" rx="3" class="gsvg-pill-saff"/>
+                <text x="582" y="34" text-anchor="middle" class="gsvg-pill-txt">Year ≤ 1929</text>
+
+                <rect x="8" y="68" width="624" height="54" rx="7" class="gsvg-tint"/>
+                <text x="22" y="88" class="gsvg-kicker" font-size="10.5">Cross-script phonetic bridge</text>
+                <rect x="22" y="95" width="94" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="69" y="109" text-anchor="middle" class="gsvg-mono" font-size="10.2">pathmanabha</text>
+                <rect x="122" y="95" width="90" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="167" y="109" text-anchor="middle" class="gsvg-mono" font-size="10.2">padmanabha</text>
+                <rect x="218" y="95" width="76" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="256" y="109" text-anchor="middle" class="gsvg-body" font-size="10.8">പത്മനാഭ</text>
+                <path d="M302 105 H348" stroke="var(--teal)" stroke-width="1.6" stroke-dasharray="3 3"/>
+                <polygon points="354,105 346,100 346,110" fill="var(--teal)"/>
+                <rect x="360" y="92" width="260" height="25" rx="5" class="gsvg-surface" stroke="var(--saff)" stroke-width="1.3"/>
+                <text x="490" y="108" text-anchor="middle" class="gsvg-body" font-size="10.8" font-weight="600">പത്മനാഭമേനോൻ · Padmanabha Menon</text>
+              </svg>
+            </figure>
+
+            <div class="guide-grid-2">
+              <div class="guide-card">
+                <h4 class="guide-card-title">Years, Decades &amp; Relative Spans</h4>
+                <p class="guide-card-desc">Filter by exact years, centuries, decades, ranges, or durations starting from a year.</p>
+                <div class="guide-pill-list">
+                  ${queryPill('books from 1896 onwards for 10 years oldest first')}
+                  ${queryPill('1890s Malayalam periodicals കാലക്രമത്തിൽ')}
+                </div>
+              </div>
+              <div class="guide-card">
+                <h4 class="guide-card-title">Page Counts &amp; Length Superlatives</h4>
+                <p class="guide-card-desc">Combine page bounds with superlatives like <strong>longest</strong>, <strong>shortest</strong>, <strong>oldest</strong>, or <strong>first N</strong>.</p>
+                <div class="guide-pill-list">
+                  ${queryPill('books over 300 pages before 1900 oldest first')}
+                  ${queryPill('longest 10 Malayalam books before 1920')}
+                </div>
+              </div>
+              <div class="guide-card">
+                <h4 class="guide-card-title">Curated Collections &amp; Official Shelves</h4>
+                <p class="guide-card-desc">Query gpura.org’s curated collections and official <strong>Rare</strong> and <strong>Featured</strong> shelves directly.</p>
+                <div class="guide-pill-list">
+                  ${queryPill('rare documents oldest first')}
+                  ${queryPill('featured documents')}
+                  ${queryPill('textbooks before 1950 oldest first')}
+                  ${queryPill('film songbooks from 1950 to 1970 oldest first')}
+                </div>
+              </div>
+              <div class="guide-card">
+                <h4 class="guide-card-title">Phonetic, Bilingual &amp; Exclusions</h4>
+                <p class="guide-card-desc">Match Manglish spellings to Malayalam titles, find multilingual works, or exclude languages.</p>
+                <div class="guide-pill-list">
+                  ${queryPill('books about angaganitham oldest first', 'books about angaganitham → അങ്കഗണിതം')}
+                  ${queryPill('bilingual books before 1900 oldest first')}
+                  ${queryPill('non-Malayalam books before 1900 oldest first')}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="guide-section" id="guide-charts">
+            <div class="guide-sec-head">
+              <span class="guide-sec-num">02</span>
+              <div>
+                <h3 class="guide-sec-title">Interactive Charts &amp; 3-State Filtering</h3>
+                <p class="guide-sec-sub">Every chart bar, tile, and donut slice filters the archive with saffron hover brushing onto the Publication Timeline. On phones, tap <strong>Show charts</strong> to switch between charts in one compact tab view.</p>
+              </div>
+            </div>
+
+            <div class="guide-tristate-row">
+              <div class="guide-tristate-step is-inc">
+                <span class="guide-tristate-badge">1st click</span>
+                <strong>Include</strong>
+                <span>Keep matching records (teal highlight)</span>
+              </div>
+              <span class="guide-tristate-arrow" aria-hidden="true">→</span>
+              <div class="guide-tristate-step is-exc">
+                <span class="guide-tristate-badge">2nd click</span>
+                <strong>Exclude</strong>
+                <span>Hide matching records (crimson strikethrough)</span>
+              </div>
+              <span class="guide-tristate-arrow" aria-hidden="true">→</span>
+              <div class="guide-tristate-step is-clr">
+                <span class="guide-tristate-badge">3rd click</span>
+                <strong>Reset</strong>
+                <span>Return item to neutral</span>
+              </div>
+            </div>
+
+            <figure class="guide-diagram-card">
+              <svg class="guide-svg" viewBox="0 0 640 138" role="img" aria-label="Schematic of the Publication Timeline drag zoom, Media Types mosaic, and Languages donut chart">
+                <rect x="8" y="8" width="286" height="122" rx="7" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="20" y="26" class="gsvg-kicker" font-size="10.5">Publication Timeline · drag to zoom</text>
+                <rect x="108" y="34" width="92" height="62" rx="3" fill="var(--saff)" fill-opacity="0.16" stroke="var(--saff)" stroke-dasharray="3 2"/>
+                <g fill="var(--teal)">
+                  <rect x="26" y="84" width="10" height="12" rx="1" opacity="0.35"/>
+                  <rect x="42" y="78" width="10" height="18" rx="1" opacity="0.35"/>
+                  <rect x="58" y="72" width="10" height="24" rx="1" opacity="0.35"/>
+                  <rect x="74" y="68" width="10" height="28" rx="1" opacity="0.35"/>
+                  <rect x="90" y="64" width="10" height="32" rx="1" opacity="0.35"/>
+                  <rect x="114" y="54" width="10" height="42" rx="1"/>
+                  <rect x="130" y="44" width="10" height="52" rx="1"/>
+                  <rect x="146" y="40" width="10" height="56" rx="1"/>
+                  <rect x="162" y="48" width="10" height="48" rx="1"/>
+                  <rect x="178" y="52" width="10" height="44" rx="1"/>
+                  <rect x="206" y="62" width="10" height="34" rx="1" opacity="0.35"/>
+                  <rect x="222" y="66" width="10" height="30" rx="1" opacity="0.35"/>
+                  <rect x="238" y="74" width="10" height="22" rx="1" opacity="0.35"/>
+                  <rect x="254" y="80" width="10" height="16" rx="1" opacity="0.35"/>
+                </g>
+                <line x1="20" y1="98" x2="282" y2="98" stroke="var(--line-strong)"/>
+                <polygon points="48,103 52,107 48,111 44,107" fill="var(--saff)"/>
+                <polygon points="118,103 122,107 118,111 114,107" fill="var(--saff)"/>
+                <polygon points="166,103 170,107 166,111 162,107" fill="var(--saff)"/>
+                <polygon points="228,103 232,107 228,111 224,107" fill="var(--saff)"/>
+                <text x="20" y="122" class="gsvg-muted" font-size="9.5">5 clickable print milestones (1772 · 1821 · 1847 · 1889 · 1956)</text>
+
+                <rect x="306" y="8" width="158" height="122" rx="7" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="318" y="26" class="gsvg-kicker" font-size="10.5">Media Types ▾</text>
+                <rect x="318" y="36" width="84" height="14" rx="3" fill="var(--teal)"/>
+                <rect x="404" y="36" width="32" height="14" rx="3" fill="var(--saff)"/>
+                <rect x="438" y="36" width="14" height="14" rx="3" fill="var(--indigo)"/>
+                <rect x="318" y="60" width="64" height="24" rx="4" class="gsvg-tint" stroke="var(--teal)"/>
+                <text x="326" y="76" class="gsvg-body" font-size="10">Books</text>
+                <rect x="388" y="60" width="64" height="24" rx="4" class="gsvg-tint" stroke="var(--line-strong)"/>
+                <text x="394" y="76" class="gsvg-body" font-size="10">Periodicals</text>
+                <rect x="318" y="92" width="64" height="24" rx="4" class="gsvg-tint" stroke="var(--line-strong)"/>
+                <text x="324" y="108" class="gsvg-body" font-size="10">Manuscripts</text>
+                <rect x="388" y="92" width="64" height="24" rx="4" class="gsvg-tint" stroke="var(--line-strong)"/>
+                <text x="394" y="108" class="gsvg-body" font-size="10">More…</text>
+
+                <rect x="476" y="8" width="156" height="122" rx="7" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="488" y="26" class="gsvg-kicker" font-size="10.5">Languages ▾</text>
+                <circle cx="524" cy="78" r="28" fill="none" stroke="var(--teal)" stroke-width="11" stroke-dasharray="122 54"/>
+                <circle cx="524" cy="78" r="28" fill="none" stroke="var(--saff)" stroke-width="11" stroke-dasharray="36 140" stroke-dashoffset="-122"/>
+                <circle cx="524" cy="78" r="28" fill="none" stroke="var(--indigo)" stroke-width="11" stroke-dasharray="18 158" stroke-dashoffset="-158"/>
+                <text x="524" y="81" text-anchor="middle" class="gsvg-mono" font-size="10">76%</text>
+                <circle cx="570" cy="60" r="3.5" fill="var(--teal)"/><text x="579" y="63" class="gsvg-body" font-size="10">Malayalam</text>
+                <circle cx="570" cy="78" r="3.5" fill="var(--saff)"/><text x="579" y="81" class="gsvg-body" font-size="10">English</text>
+                <circle cx="570" cy="96" r="3.5" fill="var(--indigo)"/><text x="579" y="99" class="gsvg-body" font-size="10">Sanskrit</text>
+              </svg>
+            </figure>
+
+            <p class="guide-lens-row">
+              <strong>Switchable lenses:</strong>
+              <span class="guide-tag">Media Types</span>
+              <span class="guide-tag">Languages</span>
+              <span class="guide-tag">Title Scripts</span>
+              <span class="guide-tag">Collections</span>
+              <span class="guide-tag">Page Count</span>
+              <span class="guide-tag">Top Authors</span>
+              <span class="guide-tag">Top Series</span>
+              <span class="guide-tag">Top Decades</span>
+            </p>
+          </section>
+
+          <section class="guide-section" id="guide-results">
+            <div class="guide-sec-head">
+              <span class="guide-sec-num">03</span>
+              <div>
+                <h3 class="guide-sec-title">Series Coalescing, Run Strips &amp; Views</h3>
+                <p class="guide-sec-sub">Multi-issue periodicals and multi-volume sets fold into one expandable row so single books never get buried under 70 periodical issues.</p>
+              </div>
+            </div>
+
+            <div class="guide-mock-series">
+              <div class="guide-mock-series-head">
+                <span><strong>▾ മലങ്കര ഇടവക പത്രിക</strong> · 78 issues (1892 to 1924)</span>
+                <span class="guide-mock-badge">Archive Coverage Strip</span>
+              </div>
+              <div class="guide-mock-strip" aria-hidden="true">
+                <span class="gms-hit">1892</span><span class="gms-hit">93</span><span class="gms-hit">94</span><span class="gms-gap">95</span><span class="gms-hit">96</span><span class="gms-hit">97</span><span class="gms-hit">98</span><span class="gms-hit">99</span><span class="gms-hit">1900</span><span class="gms-hit">01</span><span class="gms-gap">02</span><span class="gms-hit">03</span>
+              </div>
+              <p class="guide-mock-cap">Click any digitized year cell inside an expanded series to filter down to that year’s issues; dotted cells reveal digitization gaps at a glance.</p>
+            </div>
+
+            <div class="guide-grid-2">
+              <div class="guide-card">
+                <h4 class="guide-card-title">Title-Page Peek &amp; 1-Click Authors</h4>
+                <p class="guide-card-desc">Hover over any title text on desktop for a cover preview. Click any author name in a row or record details panel to filter all works by that author.</p>
+              </div>
+              <div class="guide-card">
+                <h4 class="guide-card-title">List, Covers &amp; Show All</h4>
+                <p class="guide-card-desc">Sort by Year, Pages, or Added date in either <strong>List</strong> or <strong>Covers</strong> view, or click <strong>Show all</strong> to stream every row for browser Find (<kbd>Ctrl/⌘+F</kbd>).</p>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Tab 2: Reader & Annotations -->
+        <div class="guide-tab-panel is-hidden" id="guide-panel-reader" role="tabpanel" data-guide-panel="reader">
+          <section class="guide-section" id="guide-viewer">
+            <div class="guide-sec-head">
+              <span class="guide-sec-num">04</span>
+              <div>
+                <h3 class="guide-sec-title">Document Viewer, Side-by-Side OCR &amp; Annotations</h3>
+                <p class="guide-sec-sub">Read scans or PDFs right above the fold inside the item modal or in Fullscreen, search OCR text across the whole book, draw cross-pane curved marks, and share ultra-short permalinks.</p>
+              </div>
+            </div>
+
+            <figure class="guide-diagram-card">
+              <svg class="guide-svg" viewBox="0 0 640 176" role="img" aria-label="Schematic of the unified viewer bar, side-by-side scan and OCR split, curved cross-pane arrow, and U+ Chars card">
+                <!-- Merged primary bar -->
+                <rect x="8" y="6" width="624" height="28" rx="5" class="gsvg-tint" stroke="var(--line-strong)"/>
+                <text x="20" y="24" class="gsvg-mono" font-size="10">‹ 32 / 162 ›</text>
+                <text x="108" y="24" class="gsvg-mono" font-size="10">− 100% + Fit</text>
+                <rect x="278" y="10" width="56" height="20" rx="4" fill="var(--teal)"/>
+                <text x="306" y="24" text-anchor="middle" fill="#fff" font-family="var(--font-body)" font-size="9.5">OCR text</text>
+                <rect x="339" y="10" width="44" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="361" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">Find</text>
+                <rect x="388" y="10" width="62" height="20" rx="4" class="gsvg-surface" stroke="var(--saff)"/>
+                <text x="419" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">✎ Annotate</text>
+                <rect x="455" y="10" width="68" height="20" rx="4" class="gsvg-surface" stroke="var(--teal)"/>
+                <text x="489" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">🔗 Permalink</text>
+                <rect x="528" y="10" width="64" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="560" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">⛶ Fullscreen</text>
+                <rect x="597" y="10" width="26" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="610" y="24" text-anchor="middle" class="gsvg-body" font-size="10">⋯</text>
+
+                <!-- Side-by-side Scan | OCR split -->
+                <rect x="8" y="40" width="308" height="128" rx="5" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <rect x="18" y="49" width="288" height="110" rx="3" fill="var(--saff)" fill-opacity="0.08" stroke="var(--line)"/>
+                <text x="30" y="64" class="gsvg-kicker" font-size="9">High-res scan (50% to 2000%)</text>
+                <text x="30" y="92" class="gsvg-body" font-size="13.5" opacity="0.86">ന്യൂട്ടൻ തൻെറ കോളേജ്</text>
+                <rect x="26" y="75" width="158" height="24" rx="3" fill="rgba(217,119,6,0.12)" stroke="#d97706" stroke-width="1.8"/>
+
+                <line x1="322" y1="44" x2="322" y2="164" stroke="var(--line-strong)" stroke-width="2" stroke-dasharray="4 3"/>
+
+                <rect x="328" y="40" width="304" height="128" rx="5" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="340" y="58" class="gsvg-kicker" font-size="9">Synchronized OCR text + Unicode inspector</text>
+                <text x="340" y="92" class="gsvg-body" font-size="13.5">ന്യൂട്ടൻ തന്റെ കോളേജ്</text>
+
+                <!-- Cross-pane curved arrow with mid diamond -->
+                <path d="M130 75 Q 260 36 392 78" fill="none" stroke="#d63333" stroke-width="2.2"/>
+                <polygon points="397,80 387,73 386,83" fill="#d63333"/>
+                <polygon points="260,51 265,56 260,61 255,56" fill="#d97706" stroke="#fff" stroke-width="1"/>
+
+                <!-- Pinned U+ Chars card -->
+                <rect x="342" y="106" width="248" height="52" rx="5" class="gsvg-surface" stroke="var(--teal)" stroke-width="1.3"/>
+                <text x="352" y="121" class="gsvg-body" font-size="10.5" font-weight="700">ൻെറ · 3 chars</text>
+                <text x="352" y="136" class="gsvg-mono" font-size="9.5">ൻ U+0D7B CHILLU N · ◌െ U+0D46 SIGN E</text>
+                <text x="352" y="150" class="gsvg-mono" font-size="9.5">റ U+0D31 RRA (drag or Pin to keep)</text>
+              </svg>
+            </figure>
+
+            <div class="guide-grid-2">
+              <div class="guide-card">
+                <h4 class="guide-card-title">Deep Zoom &amp; Clean Reading View</h4>
+                <p class="guide-card-desc">Record metadata and abstracts tuck cleanly behind <strong>Details</strong> so pages appear immediately. Zoom from <strong>50% to 2000%</strong> via <kbd>+</kbd>/<kbd>−</kbd>, <kbd>Ctrl/⌘+Scroll</kbd>, or double-click (<span class="guide-mono">100% → 250% → 600% → 100%</span>). Toggle page thumbnails or browser PDF from the <strong>⋯</strong> menu.</p>
+              </div>
+              <div class="guide-card">
+                <h4 class="guide-card-title">Contextual Annotate Drawer &amp; Curves</h4>
+                <p class="guide-card-desc">Click <strong>✎ Annotate</strong> (or press <kbd>B</kbd>/<kbd>U</kbd>/<kbd>A</kbd>/<kbd>T</kbd>) for <strong>Box</strong>, <strong>Underline</strong>, <strong>Arrow</strong>, and <strong>Text</strong> annotations spanning scan, divider, and OCR text. Inside any text box, toggle <strong>U+ Chars</strong> for a vertically resizable Unicode breakdown card and <strong>മൊഴി</strong> for Malayalam typing. New arrows and underlines auto-select so you can drag the amber diamond (<span class="guide-mono">◆</span>) in 2D to curve (double-click to straighten).</p>
+              </div>
+              <div class="guide-card">
+                <h4 class="guide-card-title">Side-by-Side OCR &amp; Whole-Book Find</h4>
+                <p class="guide-card-desc">For Gpura Corpus books, <strong>OCR text</strong> opens beside the scan with synchronized scrolling and a resizable split. Click <strong>Find</strong> to search across the entire book with optional <strong>മൊഴി</strong> Malayalam typing; the thumbnail carousel filters to matching pages with hit badges. Select short OCR text for a Unicode breakdown, then drag its <strong>⋮⋮</strong> grip or click <strong>Pin</strong> to save it as a card.</p>
+              </div>
+              <div class="guide-card">
+                <h4 class="guide-card-title">Ultra-Short Permalinks &amp; Reading Memory</h4>
+                <p class="guide-card-desc">Click <strong>Permalink</strong> in modal or Fullscreen to copy a compact <span class="guide-mono">?p=…</span> link restoring the exact page, zoom, viewport center, OCR line/selection, and all marks. Closing a book remembers your exact reading position when you return.</p>
+              </div>
+            </div>
+
+            <div class="guide-demo-bar">
+              <span>Want to try the viewer &amp; annotations right now?</span>
+              <div class="guide-demo-actions">
+                <button type="button" class="btn-primary-link guide-demo-btn" id="guide-open-sample">Open annotated sample page →</button>
+                <button type="button" class="btn-secondary" data-guide-query="rare documents oldest first">Explore Rare documents</button>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Tab 3: Shortcuts & Offline -->
+        <div class="guide-tab-panel is-hidden" id="guide-panel-shortcuts" role="tabpanel" data-guide-panel="shortcuts">
+          <section class="guide-section" id="guide-shortcuts">
+            <div class="guide-sec-head">
+              <span class="guide-sec-num">05</span>
+              <div>
+                <h3 class="guide-sec-title">Keyboard Shortcuts, Live Sync &amp; Offline Copy</h3>
+                <p class="guide-sec-sub">Navigate records, pages, and annotations rapidly from the keyboard, or save the entire archive app as one portable file.</p>
+              </div>
+            </div>
+
+            <div class="guide-kbd-grid">
+              <div class="guide-kbd-item"><kbd>/</kbd><span>Focus main search box</span></div>
+              <div class="guide-kbd-item"><kbd>?</kbd><span>Open or close this user guide</span></div>
+              <div class="guide-kbd-item"><kbd>B</kbd> <kbd>U</kbd> <kbd>A</kbd> <kbd>T</kbd> <kbd>C</kbd><span>Toggle Box, Underline, Arrow, Text, or U+ Chars mode</span></div>
+              <div class="guide-kbd-item"><kbd>←</kbd> <kbd>→</kbd><span>Turn book pages (<kbd>Shift+←</kbd>/<kbd>→</kbd> for prev/next record)</span></div>
+              <div class="guide-kbd-item"><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd><span>Zoom in, zoom out, or toggle horizontal/vertical Fit</span></div>
+              <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Scroll</kbd><span>Pointer-anchored smooth zoom</span></div>
+              <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Z</kbd><span>Undo last annotation on current page</span></div>
+              <div class="guide-kbd-item"><kbd>Delete</kbd><span>Remove selected annotation</span></div>
+              <div class="guide-kbd-item"><kbd>Esc</kbd><span>Unwind menu → editor → char popup → OCR search → tool → selection → fullscreen → modal</span></div>
+            </div>
+
+            <div class="guide-offline-note">
+              <div>
+                <strong>Open &amp; annotate any archive URL:</strong> Paste an Internet Archive, Wikisource, British Library EAP, Wellcome Collection, Bavarian State Library (BSB), Tübingen OpenDigi, IIIF manifest, or CORS PDF link into the search bar or <strong>Open URL</strong> dialog to annotate and share compact <code>?p=~...</code> permalinks.
+              </div>
+              <div class="guide-offline-actions">
+                <button type="button" class="btn-primary-link guide-download-btn" id="guide-open-url-btn">
+                  <span class="btn-label">Open archive URL</span>
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    `;
+  }
+
+  function openUserGuide() {
+    if (!elGuideBackdrop || !elGuideShell) return;
+    hideCoverPeek();
+    if (!guideRendered) {
+      elGuideShell.innerHTML = buildUserGuideHtml();
+      guideRendered = true;
+
+      const bodyEl = elGuideShell.querySelector('#guide-body');
+      const tabBtns = [...elGuideShell.querySelectorAll('.guide-tab-btn')];
+      const panels = [...elGuideShell.querySelectorAll('.guide-tab-panel')];
+
+      const activateGuideTab = (tabId) => {
+        tabBtns.forEach((b) => {
+          const active = b.dataset.guideTab === tabId;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', String(active));
+        });
+        panels.forEach((p) => {
+          p.classList.toggle('is-hidden', p.dataset.guidePanel !== tabId);
+        });
+        if (bodyEl) bodyEl.scrollTop = 0;
+      };
+
+      tabBtns.forEach((btn, idx) => {
+        btn.addEventListener('click', () => {
+          activateGuideTab(btn.dataset.guideTab || 'search');
+        });
+        btn.addEventListener('keydown', (e) => {
+          let nextIdx = -1;
+          if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabBtns.length;
+          else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabBtns.length) % tabBtns.length;
+          else if (e.key === 'Home') nextIdx = 0;
+          else if (e.key === 'End') nextIdx = tabBtns.length - 1;
+          if (nextIdx >= 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            const nextBtn = tabBtns[nextIdx];
+            activateGuideTab(nextBtn.dataset.guideTab || 'search');
+            nextBtn.focus();
+          }
+        });
+      });
+
+      const guideOpenUrlBtn = elGuideShell.querySelector('#guide-open-url-btn');
+      if (guideOpenUrlBtn) {
+        guideOpenUrlBtn.addEventListener('click', () => {
+          closeUserGuide(false);
+          if (openUrlDialogCtrl) openUrlDialogCtrl.open();
+        });
+      }
+
+      elGuideShell.addEventListener('click', (e) => {
+        const qBtn = e.target.closest('[data-guide-query]');
+        if (qBtn) {
+          const q = qBtn.dataset.guideQuery || '';
+          closeUserGuide(false);
+          closeModal(false);
+          elQueryInput.value = q;
+          runRealtimeParse(q);
+          elQueryInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          elQueryInput.focus();
+          return;
+        }
+        const sampleBtn = e.target.closest('#guide-open-sample');
+        if (sampleBtn) {
+          closeUserGuide(false);
+          const sampleId = ITEMS_BY_ID.has('833') ? '833' : ITEMS[0] ? ITEMS[0].id : null;
+          if (sampleId !== null) {
+            openItemModal(sampleId, {
+              itemId: sampleId,
+              viewMode: 'iiif',
+              page: 3,
+              zoom: 220,
+              viewport: { vx: 495, vy: 360 },
+              fullscreen: false,
+              annotations: [
+                { page: 3, type: 'b', x1: 210, y1: 245, x2: 785, y2: 335, color: 'r' },
+                { page: 3, type: 'u', x1: 215, y1: 420, x2: 640, y2: 420, color: 't' },
+                { page: 3, type: 't', x1: 225, y1: 218, color: 'k', text: 'Try dragging or zooming (50% to 2000%)!' },
+              ],
+            });
+          }
+        }
+      });
+    }
+
+    elGuideBackdrop.classList.remove('is-hidden');
+    const bodyEl = elGuideShell.querySelector('#guide-body');
+    if (bodyEl) bodyEl.scrollTop = 0;
+    document.body.style.overflow = 'hidden';
+    pushFocusScope(
+      'guide',
+      elGuideBackdrop.querySelector('.guide-modal') || elGuideBackdrop,
+      () => elGuideShell.querySelector('.guide-tab-btn.is-active') || elGuideClose
+    );
+  }
+
+  function closeModal(restoreFocus = true) {
+    closeSuggestCorrectionDialog(false);
+    if (activeViewerControls) {
+      activeViewerControls.cleanup();
+      activeViewerControls = null;
+    }
+    state.modalItemId = null;
+    const modalCard = elModalBackdrop ? elModalBackdrop.querySelector('.item-modal') : null;
+    if (modalCard) modalCard.classList.remove('is-expanded');
+    elModalBackdrop.classList.add('is-hidden');
+    document.body.style.overflow = '';
+    updateUrlState();
+    popFocusScope('item-modal', restoreFocus);
+  }
+
+  // -------------------------------------------------------------------------
+  // Floating Title-Page Hover Peek (Desktop Pointer Only, Zero Layout Shift)
+  // -------------------------------------------------------------------------
+
+  let coverPeekTimer = null;
+  let coverPeekItemId = null;
+
+  function hideCoverPeek() {
+    clearTimeout(coverPeekTimer);
+    coverPeekTimer = null;
+    coverPeekItemId = null;
+    if (elCoverPeek) {
+      elCoverPeek.classList.remove('is-shown');
+    }
+  }
+
+  function showCoverPeekForElement(anchorEl, itemId) {
+    if (!elCoverPeek || state.modalItemId !== null) return;
+    const it = getItemById(itemId);
+    if (!it || !it.thumbMedium) {
+      hideCoverPeek();
+      return;
+    }
+
+    const rect = anchorEl.getBoundingClientRect();
+    const peekW = 150;
+    const peekH = 226;
+    const margin = 12;
+
+    let left = rect.right + 14;
+    const tr = anchorEl.closest('tr');
+    const authorTd = tr ? tr.querySelector('.col-author:not(.is-empty)') : null;
+    if (authorTd) {
+      const aRect = authorTd.getBoundingClientRect();
+      if (left < aRect.right && left + peekW > aRect.left) {
+        if (aRect.right + 12 + peekW + margin <= window.innerWidth) {
+          left = aRect.right + 12;
+        } else if (rect.left - peekW - 14 >= margin) {
+          left = rect.left - peekW - 14;
+        }
+      }
+    }
+    if (left + peekW + margin > window.innerWidth) {
+      left = Math.max(margin, rect.left - peekW - 14);
+    }
+    let top = rect.top - 24;
+    if (top + peekH + margin > window.innerHeight) {
+      top = Math.max(margin, window.innerHeight - peekH - margin);
+    }
+    if (top < margin) top = margin;
+
+    const reveal = () => {
+      if (coverPeekItemId !== it.id || state.modalItemId !== null) return;
+      elCoverPeek.style.left = `${Math.round(left)}px`;
+      elCoverPeek.style.top = `${Math.round(top)}px`;
+      elCoverPeek.classList.add('is-shown');
+    };
+
+    if (coverPeekItemId === it.id && elCoverPeek.querySelector('img')?.complete) {
+      reveal();
+      return;
+    }
+
+    coverPeekItemId = it.id;
+    const cap = [
+      it.year !== null ? String(it.year) : 'Undated',
+      P.MEDIA_TYPE_LABELS[it.type] || it.type,
+    ].join(' · ');
+
+    // Preload title-page scan cleanly so the peek card never flashes an empty box
+    // while loading or when opened offline without network access.
+    const probe = new Image();
+    probe.decoding = 'async';
+    probe.onload = () => {
+      if (coverPeekItemId !== it.id || state.modalItemId !== null) return;
+      elCoverPeek.innerHTML = `
+        <div class="cover-peek-img-box">
+          <img class="cover-peek-img" src="${escapeHtml(it.thumbMedium)}" alt="" />
+        </div>
+        <div class="cover-peek-cap">${escapeHtml(cap)}</div>
+      `;
+      reveal();
+    };
+    probe.onerror = () => {
+      if (coverPeekItemId === it.id) hideCoverPeek();
+    };
+    probe.src = it.thumbMedium;
+  }
+
+  function bindCoverPeek() {
+    if (!elCoverPeek) return;
+
+    let activeAnchor = null;
+
+    elTbody.addEventListener('pointerover', (e) => {
+      if (e.pointerType === 'touch') return;
+      const titleEl = e.target.closest('[data-peek-id]');
+      if (!titleEl || titleEl === activeAnchor) return;
+      activeAnchor = titleEl;
+      clearTimeout(coverPeekTimer);
+      const id = titleEl.dataset.peekId;
+      coverPeekTimer = setTimeout(() => {
+        if (activeAnchor === titleEl) {
+          showCoverPeekForElement(titleEl, id);
+        }
+      }, 280);
+    });
+
+    elTbody.addEventListener('pointerout', (e) => {
+      if (!activeAnchor) return;
+      const next = e.relatedTarget ? e.relatedTarget.closest('[data-peek-id]') : null;
+      if (next !== activeAnchor) {
+        activeAnchor = null;
+        hideCoverPeek();
+      }
+    });
+
+    window.addEventListener('scroll', hideCoverPeek, { passive: true });
+  }
+
+  // -------------------------------------------------------------------------
+  // Open Any External Archive URL (Inline Paste Detection + Modal Controller)
+  // -------------------------------------------------------------------------
+
+  let openUrlDialogCtrl = null;
+  let pendingPastedUrl = null;
+
+  function syncUrlPasteBar(rawQuery) {
+    const bar = document.getElementById('url-paste-bar');
+    if (!bar) return;
+    const parsed = Sources ? Sources.parseExternalUrl(rawQuery) : null;
+    pendingPastedUrl = parsed;
+    if (!parsed) {
+      bar.innerHTML = '';
+      bar.classList.add('is-hidden');
+      return;
+    }
+    if (elExamplesRow) elExamplesRow.classList.add('is-hidden');
+    if (elParsedBar) elParsedBar.classList.add('is-hidden');
+    bar.classList.remove('is-hidden');
+    if (!parsed.ok && parsed.unsupported === 'google_books') {
+      bar.innerHTML = `
+        <span class="url-paste-note">Google Books blocks direct scan overlays</span>
+        <button type="button" class="btn-secondary btn-compact url-paste-action" id="btn-url-paste-go">Find public-domain mirror on Archive.org ↗</button>
+      `;
+    } else {
+      bar.innerHTML = `
+        <span class="url-paste-note">Archive link detected (${escapeHtml(parsed.label || parsed.source)})</span>
+        <button type="button" class="btn-secondary btn-compact url-paste-action" id="btn-url-paste-go">Open &amp; annotate ↗</button>
+      `;
+    }
+    const goBtn = bar.querySelector('#btn-url-paste-go');
+    if (goBtn) {
+      goBtn.addEventListener('click', () => openExternalTarget(parsed));
+    }
+  }
+
+  async function loadExternalCatalogShard(prefetchedPromise) {
+    try {
+      const data = prefetchedPromise
+        ? await prefetchedPromise
+        : await fetch('data/external_catalog.json', { cache: 'no-cache' }).then((r) =>
+            r.ok ? r.json() : null
+          );
+      const rows = Array.isArray(data && data.items) ? data.items : [];
+      if (!rows.length) return false;
+      appendExternalRows(rows);
+      updateHeaderStatus('');
+      executeFilter(false, { preserveLimit: true });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Optional Same-Origin Live Proxy Detection
+  // -------------------------------------------------------------------------
+
+  async function detectCapabilities() {
+    if (location.protocol.startsWith('http')) {
+      try {
+        const r = await fetch('/api/health', { method: 'GET' });
+        if (r.ok) {
+          const data = await r.json();
+          if (data && data.liveProxy) state.hasLiveProxy = true;
+          if (data && data.pdfProxy) state.hasPdfProxy = true;
+        }
+      } catch (_) {}
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Event Wiring (Including Timeline Brush Zoom & Touch Interactions)
+  // -------------------------------------------------------------------------
+
+  function activeTimelineCfg() {
+    return (
+      state.timelineView || {
+        min: TIMELINE_MIN,
+        max: TIMELINE_MAX,
+        step: TIMELINE_STEP,
+        bins: TIMELINE_BINS,
+        zoomed: false,
+      }
+    );
+  }
+
+  function svgXToBin(clientX) {
+    const cfg = activeTimelineCfg();
+    const rect = elTimelineSvg.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(0.9999, (clientX - rect.left) / Math.max(1, rect.width)));
+    return Math.floor(frac * cfg.bins);
+  }
+
+  function bindTimelineInteractions() {
+    elBtnTimelineReset.addEventListener('click', () => {
+      state.filter.yearMin = null;
+      state.filter.yearMax = null;
+      state.filter.yearSpanAltMax = null;
+      state.timelineZoom = null;
+      executeFilter(true);
+    });
+
+    if (elTimelineMilestones) {
+      elTimelineMilestones.addEventListener('pointerover', (e) => {
+        const ms = e.target.closest('.tl-milestone');
+        if (!ms) return;
+        const guide = document.getElementById('timeline-milestone-guide');
+        if (guide && ms.dataset.milestoneX) {
+          guide.setAttribute('x1', ms.dataset.milestoneX);
+          guide.setAttribute('x2', ms.dataset.milestoneX);
+          guide.setAttribute('visibility', 'visible');
+        }
+        elTimelineReadout.classList.add('is-brushing');
+        elTimelineReadout.textContent = ms.dataset.milestoneLabel || '';
+      });
+      elTimelineMilestones.addEventListener('pointerout', (e) => {
+        const ms = e.target.closest('.tl-milestone');
+        if (!ms) return;
+        const guide = document.getElementById('timeline-milestone-guide');
+        if (guide) guide.setAttribute('visibility', 'hidden');
+        if (!timelineBrush) {
+          elTimelineReadout.classList.remove('is-brushing');
+          elTimelineReadout.textContent = formatTimelineReadout();
+        }
+      });
+      elTimelineMilestones.addEventListener('click', (e) => {
+        const ms = e.target.closest('.tl-milestone');
+        if (!ms || !ms.dataset.milestoneYear) return;
+        const yr = parseInt(ms.dataset.milestoneYear, 10);
+        if (!isNaN(yr)) {
+          state.filter.yearMin = yr - 4;
+          state.filter.yearMax = yr + 5;
+          state.filter.yearSpanAltMax = null;
+          state.timelineZoom = null;
+          executeFilter(true);
+        }
+      });
+    }
+
+    elTimelineSvg.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const startBin = svgXToBin(e.clientX);
+      timelineBrush = { startBin, curBin: startBin, startX: e.clientX, moved: false };
+      elTimelineSvg.setPointerCapture(e.pointerId);
+    });
+
+    if (typeof ResizeObserver !== 'undefined' && elTimelineSvg) {
+      let tlResizeRaf = 0;
+      const tlRo = new ResizeObserver(() => {
+        if (tlResizeRaf) return;
+        tlResizeRaf = requestAnimationFrame(() => {
+          tlResizeRaf = 0;
+          const w = Math.round(elTimelineSvg.clientWidth);
+          const h = Math.round(elTimelineSvg.clientHeight);
+          const meta = state.timelineRenderMeta;
+          if (w >= 120 && h >= 48 && (!meta || Math.abs(meta.svgW - w) > 1 || Math.abs(meta.svgH - h) > 1)) {
+            renderTimelineChart();
+          }
+        });
+      });
+      tlRo.observe(elTimelineSvg);
+    }
+
+    elTimelineSvg.addEventListener('pointermove', (e) => {
+      const cfg = activeTimelineCfg();
+      const bin = svgXToBin(e.clientX);
+      const binStart = cfg.min + bin * cfg.step;
+      const binEnd = binStart + cfg.step - 1;
+      const meta = state.timelineRenderMeta;
+
+      if (timelineBrush) {
+        if (Math.abs(e.clientX - timelineBrush.startX) > 6) {
+          timelineBrush.moved = true;
+        }
+        timelineBrush.curBin = bin;
+        const b0 = Math.min(timelineBrush.startBin, bin);
+        const b1 = Math.max(timelineBrush.startBin, bin);
+        const slotW = (meta && meta.slotW) || TIMELINE_DEFAULT_W / cfg.bins;
+        const brushEl = document.getElementById('timeline-brush-rect');
+        if (brushEl && timelineBrush.moved) {
+          brushEl.setAttribute('x', (b0 * slotW).toFixed(1));
+          brushEl.setAttribute('width', ((b1 - b0 + 1) * slotW).toFixed(1));
+          brushEl.setAttribute('visibility', 'visible');
+        }
+        const y0 = cfg.min + b0 * cfg.step;
+        const y1 = cfg.min + (b1 + 1) * cfg.step - 1;
+        elTimelineReadout.classList.remove('is-brushing');
+        elTimelineReadout.textContent =
+          y0 === y1 ? `Select ${y0}` : `Select ${y0} to ${y1}`;
+        return;
+      }
+
+      const ms = e.target.closest ? e.target.closest('.tl-milestone') : null;
+      if (ms && ms.dataset.milestoneLabel) {
+        elTimelineReadout.classList.add('is-brushing');
+        elTimelineReadout.textContent = ms.dataset.milestoneLabel;
+        return;
+      }
+
+      if (meta && meta.allCounts && meta.matchCounts && bin >= 0 && bin < meta.allCounts.length) {
+        const m = meta.matchCounts[bin] || 0;
+        const a = meta.allCounts[bin] || 0;
+        const lbl = binStart === binEnd ? String(binStart) : `${binStart} to ${binEnd}`;
+        elTimelineReadout.classList.remove('is-brushing');
+        elTimelineReadout.textContent = `${lbl} · ${m} shown / ${a} in scope`;
+      }
+    });
+
+    const finishBrush = () => {
+      if (!timelineBrush) return;
+      const cfg = activeTimelineCfg();
+      const b0 = Math.min(timelineBrush.startBin, timelineBrush.curBin);
+      const b1 = Math.max(timelineBrush.startBin, timelineBrush.curBin);
+      const y0 = cfg.min + b0 * cfg.step;
+      const y1 = cfg.min + (b1 + 1) * cfg.step - 1;
+      timelineBrush = null;
+
+      state.filter.yearMin = y0;
+      state.filter.yearMax = y1;
+      state.filter.yearSpanAltMax = null;
+      executeFilter(true);
+    };
+
+    elTimelineSvg.addEventListener('pointerup', finishBrush);
+    elTimelineSvg.addEventListener('pointercancel', () => {
+      timelineBrush = null;
+      const brushEl = document.getElementById('timeline-brush-rect');
+      if (brushEl) brushEl.setAttribute('visibility', 'hidden');
+    });
+    elTimelineSvg.addEventListener('pointerleave', () => {
+      if (!timelineBrush) {
+        elTimelineReadout.classList.remove('is-brushing');
+        elTimelineReadout.textContent = formatTimelineReadout();
+      }
+    });
+  }
+
+  function bindEvents() {
+    // Instant realtime parse on every keystroke — plus resilient sync for
+    // Malayalam IMEs, browser transliteration extensions (e.g. Google Input
+    // Tools, Keyman, PramukhIME) that mutate input.value without firing
+    // `input`, paste/drop replacements, Enter, blur, and bfcache restore.
+    let querySyncPoll = null;
+    const syncQueryFromInput = (force) => {
+      const val = elQueryInput.value;
+      if (!force && val === state.query) return;
+      runRealtimeParse(val);
+    };
+    const scheduleQuerySync = () => {
+      syncQueryFromInput(false);
+      requestAnimationFrame(() => syncQueryFromInput(false));
+      setTimeout(() => syncQueryFromInput(false), 50);
+    };
+    const startQuerySyncPoll = () => {
+      if (querySyncPoll === null && !document.hidden) {
+        querySyncPoll = setInterval(() => syncQueryFromInput(false), 250);
+      }
+    };
+    const stopQuerySyncPoll = () => {
+      if (querySyncPoll !== null) {
+        clearInterval(querySyncPoll);
+        querySyncPoll = null;
+      }
+    };
+
+    elQueryInput.addEventListener('input', () => syncQueryFromInput(false));
+    elQueryInput.addEventListener('compositionend', scheduleQuerySync);
+    elQueryInput.addEventListener('change', () => syncQueryFromInput(false));
+    elQueryInput.addEventListener('search', () => syncQueryFromInput(false));
+    elQueryInput.addEventListener('paste', () => {
+      setTimeout(() => syncQueryFromInput(false), 0);
+      setTimeout(() => syncQueryFromInput(false), 60);
+    });
+    elQueryInput.addEventListener('drop', () => {
+      setTimeout(() => syncQueryFromInput(false), 0);
+      setTimeout(() => syncQueryFromInput(false), 60);
+    });
+    elQueryInput.addEventListener('keyup', () => syncQueryFromInput(false));
+    elQueryInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        if (pendingPastedUrl) {
+          e.preventDefault();
+          openExternalTarget(pendingPastedUrl);
+          return;
+        }
+        syncQueryFromInput(true);
+        setTimeout(() => syncQueryFromInput(false), 40);
+      }
+    });
+    const defaultSearchPlaceholder = elQueryInput.placeholder;
+    const syncSearchPlaceholder = (mozhiOn) => {
+      if (isMobileViewport()) {
+        elQueryInput.placeholder = mozhiOn
+          ? 'Mozhi 2 ON (malayaaLam → മലയാളം)…'
+          : 'Search titles, authors, years…';
+      } else {
+        elQueryInput.placeholder = mozhiOn
+          ? 'Mozhi 2 Malayalam typing ON (e.g. malayaaLam → മലയാളം, \\word for English)…'
+          : defaultSearchPlaceholder;
+      }
+    };
+    const searchMozhi = bindMozhiToggle({
+      input: elQueryInput,
+      btn: elBtnSearchMozhi,
+      storageKey: STORAGE_KEY_MOZHI_SEARCH,
+      eagerIfEnabled: false,
+      onToggle: (on) => {
+        syncSearchPlaceholder(on);
+      },
+      onError: (err) => {
+        showToast((err && err.message) || 'Could not load Mozhi 2 typing');
+      },
+    });
+    resetSearchMozhi = () => searchMozhi.reset();
+    syncSearchPlaceholder(searchMozhi.isEnabled());
+    elQueryInput.addEventListener('focus', () => {
+      if (searchMozhi.isEnabled()) searchMozhi.ensureLoaded();
+      syncQueryFromInput(false);
+    });
+    elQueryInput.addEventListener('blur', scheduleQuerySync);
+    window.addEventListener('pageshow', () => {
+      syncQueryFromInput(false);
+      startQuerySyncPoll();
+    });
+    window.addEventListener('load', () => syncQueryFromInput(false));
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        stopQuerySyncPoll();
+      } else {
+        syncQueryFromInput(false);
+        startQuerySyncPoll();
+      }
+    });
+    startQuerySyncPoll();
+
+    elBtnClear.addEventListener('click', () => {
+      searchMozhi.reset();
+      elQueryInput.value = '';
+      runRealtimeParse('');
+      elQueryInput.focus();
+    });
+
+    if (elExamplesRow) {
+      elExamplesRow.addEventListener('click', (e) => {
+        const btn = e.target.closest('.example-pill');
+        if (!btn) return;
+        const q = btn.dataset.query || '';
+        elQueryInput.value = q;
+        runRealtimeParse(q);
+      });
+    }
+
+    elSelSort.addEventListener('change', () => {
+      const [col, ord] = elSelSort.value.split(':');
+      state.filter.sortBy = col;
+      state.filter.sortOrder = ord;
+      executeFilter(true);
+    });
+
+    // Viewport-scoped charts collapse/expand toggle
+    elBtnToggleCharts.addEventListener('click', () => {
+      const next = !state.chartsOpen;
+      state.chartsOpen = next;
+      if (isMobileViewport()) {
+        state.chartsOpenMobile = next;
+      } else {
+        state.chartsOpenDesktop = next;
+      }
+      syncManualControls();
+      renderInsightsAndCharts();
+      saveSessionState();
+    });
+
+    // Mobile single-card chart tab switcher (click + WAI-ARIA arrow keys)
+    if (elChartsMobileTabs) {
+      const activateMobChartTab = (idx) => {
+        state.mobileChartTab = idx;
+        elChartsGrid.setAttribute('data-mobile-tab', String(idx));
+        elChartsMobileTabs.querySelectorAll('[data-mobile-chart-tab]').forEach((btn) => {
+          const active = parseInt(btn.dataset.mobileChartTab, 10) === idx;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-selected', String(active));
+        });
+      };
+      elChartsMobileTabs.addEventListener('click', (e) => {
+        const tab = e.target.closest('[data-mobile-chart-tab]');
+        if (!tab) return;
+        const idx = parseInt(tab.dataset.mobileChartTab, 10);
+        if (!isNaN(idx)) activateMobChartTab(idx);
+      });
+      elChartsMobileTabs.addEventListener('keydown', (e) => {
+        const visibleTabs = [...elChartsMobileTabs.querySelectorAll('[data-mobile-chart-tab]:not(.is-hidden)')];
+        const cur = visibleTabs.indexOf(e.target.closest('[data-mobile-chart-tab]'));
+        if (cur < 0 || visibleTabs.length < 2) return;
+        let next = -1;
+        if (e.key === 'ArrowRight') next = (cur + 1) % visibleTabs.length;
+        else if (e.key === 'ArrowLeft') next = (cur - 1 + visibleTabs.length) % visibleTabs.length;
+        else if (e.key === 'Home') next = 0;
+        else if (e.key === 'End') next = visibleTabs.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          const btn = visibleTabs[next];
+          const idx = parseInt(btn.dataset.mobileChartTab, 10);
+          if (!isNaN(idx)) activateMobChartTab(idx);
+          btn.focus();
+        }
+      });
+    }
+
+    let lastMobileViewport = isMobileViewport();
+    window.addEventListener(
+      'resize',
+      () => {
+        const nowMobile = isMobileViewport();
+        if (nowMobile !== lastMobileViewport) {
+          lastMobileViewport = nowMobile;
+          const nextOpen = nowMobile ? state.chartsOpenMobile : state.chartsOpenDesktop;
+          if (state.chartsOpen !== nextOpen) {
+            state.chartsOpen = nextOpen;
+            syncManualControls();
+            if (state.chartsOpen) renderInsightsAndCharts();
+          }
+          syncSearchPlaceholder(searchMozhi.isEnabled());
+        }
+      },
+      { passive: true }
+    );
+
+    bindTimelineInteractions();
+    bindCoverPeek();
+    bindInfiniteScroll();
+
+    // Quiet chart lens switchers (lets user switch either card between Donut, Mosaic, Authors, Series, Scripts, Decades)
+    elFacetSlots.forEach((slot, idx) => {
+      slot.lens.addEventListener('change', () => {
+        const chosen = slot.lens.value;
+        const otherIdx = idx === 0 ? 1 : 0;
+        if (state.pinnedFacets[otherIdx] === chosen) {
+          state.pinnedFacets[otherIdx] = state.pinnedFacets[idx];
+        }
+        state.pinnedFacets[idx] = chosen;
+        renderInsightsAndCharts();
+      });
+    });
+
+    // Table header sort (click + keyboard Enter/Space, delegated for dynamic columns)
+    const triggerHeaderSort = (th, restoreFocus = false) => {
+      if (!th) return;
+      const colKey = th.dataset.sort;
+      const colMeta = state.activeColumns.find((c) => c.key === colKey);
+      if (state.filter.sortBy === colKey) {
+        state.filter.sortOrder = state.filter.sortOrder === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.filter.sortBy = colKey;
+        state.filter.sortOrder = (colMeta && colMeta.defaultOrder) || 'asc';
+      }
+      executeFilter(true);
+      if (restoreFocus && elThead) {
+        const nextTh = elThead.querySelector(`th.sortable[data-sort="${colKey}"]`);
+        if (nextTh) nextTh.focus({ preventScroll: true });
+      }
+    };
+    elThead.addEventListener('click', (e) => {
+      triggerHeaderSort(e.target.closest('th.sortable'), false);
+    });
+    elThead.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const th = e.target.closest('th.sortable');
+      if (!th) return;
+      e.preventDefault();
+      triggerHeaderSort(th, true);
+    });
+
+    // Series grouping toggle (recomputes dynamic columns e.g. Items column)
+    elBtnGroupToggle.addEventListener('click', () => {
+      state.grouped = !state.grouped;
+      state.visibleLimit = PAGE_SIZE;
+      applySortAndColumns();
+      syncManualControls();
+      renderResults();
+      saveSessionState();
+      updateUrlState();
+    });
+
+    // Untyped toggle
+    elBtnUntyped.addEventListener('click', () => {
+      state.filter.includeUntyped = !state.filter.includeUntyped;
+      executeFilter(true);
+    });
+
+    // View switcher (sort dropdown stays visible in both Table and Covers views)
+    elViewTable.addEventListener('click', () => {
+      state.view = 'table';
+      elViewTable.classList.add('is-active');
+      elViewGrid.classList.remove('is-active');
+      renderResults();
+      saveSessionState();
+      updateUrlState();
+    });
+    elViewGrid.addEventListener('click', () => {
+      state.view = 'grid';
+      elViewGrid.classList.add('is-active');
+      elViewTable.classList.remove('is-active');
+      renderResults();
+      saveSessionState();
+      updateUrlState();
+    });
+
+    elBtnLoadMore.addEventListener('click', () => {
+      appendNextBatch(PAGE_SIZE);
+    });
+    if (elBtnShowAllTop) {
+      elBtnShowAllTop.addEventListener('click', showAllResults);
+    }
+
+    // Row, inline author, run-strip & series accordion click delegation
+    elTbody.addEventListener('click', (e) => {
+      const authorBtn = e.target.closest('[data-filter-author]');
+      if (authorBtn) {
+        e.stopPropagation();
+        hideCoverPeek();
+        const name = authorBtn.dataset.filterAuthor;
+        if (name) {
+          state.filter.authorQuery = name;
+          state.filter.excludeAuthors = state.filter.excludeAuthors.filter(
+            (x) => (P.phoneticKey(x) || x.toLowerCase()) !== (P.phoneticKey(name) || name.toLowerCase())
+          );
+          executeFilter(true);
+        }
+        return;
+      }
+      const runCell = e.target.closest('[data-series-year-key]');
+      if (runCell) {
+        e.stopPropagation();
+        const sk = runCell.dataset.seriesYearKey;
+        const yrRaw = runCell.dataset.seriesYear;
+        let focusOpts = { type: 'run-clear' };
+        if (yrRaw === 'all') {
+          state.seriesYearFilter.delete(sk);
+        } else {
+          const yr = parseInt(yrRaw, 10);
+          if (state.seriesYearFilter.get(sk) === yr) {
+            state.seriesYearFilter.delete(sk);
+          } else {
+            state.seriesYearFilter.set(sk, yr);
+          }
+          focusOpts = { type: 'run-year', year: yr };
+        }
+        patchSeriesGroupInPlace(sk, focusOpts);
+        return;
+      }
+      const moreBtn = e.target.closest('[data-series-more]');
+      if (moreBtn) {
+        const sk = moreBtn.dataset.seriesMore;
+        state.expandedSeriesFull.add(sk);
+        patchSeriesGroupInPlace(sk, { type: 'toggle' });
+        return;
+      }
+      const seriesTr = e.target.closest('tr[data-series-key]');
+      if (seriesTr) {
+        hideCoverPeek();
+        const sk = seriesTr.dataset.seriesKey;
+        if (state.expandedSeries.has(sk)) {
+          state.expandedSeries.delete(sk);
+        } else {
+          state.expandedSeries.add(sk);
+        }
+        patchSeriesGroupInPlace(sk, { type: 'toggle' });
+        return;
+      }
+      const itemTr = e.target.closest('tr[data-item-id]');
+      if (itemTr) {
+        openItemModal(itemTr.dataset.itemId);
+      }
+    });
+
+    elTbody.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const itemTr = e.target.closest('tr[data-item-id]');
+      // Only activate when focus is on the row itself, never intercepting inner author buttons or ↗ links
+      if (!itemTr || e.target !== itemTr) return;
+      e.preventDefault();
+      openItemModal(itemTr.dataset.itemId);
+    });
+
+    elGridWrap.addEventListener('click', (e) => {
+      const card = e.target.closest('[data-item-id]');
+      if (card) openItemModal(card.dataset.itemId);
+    });
+
+    elGridWrap.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const card = e.target.closest('article.book-card[data-item-id]');
+      if (!card || e.target !== card) return;
+      e.preventDefault();
+      openItemModal(card.dataset.itemId);
+    });
+
+    // Modal navigation, close & global keyboard shortcuts
+    elModalClose.addEventListener('click', closeModal);
+    if (elModalPrev) elModalPrev.addEventListener('click', () => stepModalItem(-1));
+    if (elModalNext) elModalNext.addEventListener('click', () => stepModalItem(1));
+    elModalBackdrop.addEventListener('click', (e) => {
+      if (e.target === elModalBackdrop) closeModal();
+    });
+    const elModalScrollPane = elModalBackdrop.querySelector('.modal-scroll');
+    const elModalBarHeader = elModalBackdrop.querySelector('.modal-bar');
+    if (elModalScrollPane && elModalBarHeader) {
+      elModalScrollPane.addEventListener(
+        'scroll',
+        () => {
+          elModalBarHeader.classList.toggle('is-scrolled', elModalScrollPane.scrollTop > 56);
+        },
+        { passive: true }
+      );
+    }
+    if (elGuideClose) elGuideClose.addEventListener('click', closeUserGuide);
+    if (elGuideBackdrop) {
+      elGuideBackdrop.addEventListener('click', (e) => {
+        if (e.target === elGuideBackdrop) closeUserGuide();
+      });
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Tab') {
+        handleFocusTrapKeydown(e);
+        return;
+      }
+      if (e.key === 'Escape' && activeCorrectionOverlay) {
+        e.preventDefault();
+        closeSuggestCorrectionDialog();
+        return;
+      }
+      if (e.key === 'Escape' && isGuideOpen()) {
+        e.preventDefault();
+        closeUserGuide();
+        return;
+      }
+      if (
+        e.key === '?' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')
+      ) {
+        e.preventDefault();
+        if (isGuideOpen()) closeUserGuide();
+        else openUserGuide();
+        return;
+      }
+      if (openUrlDialogCtrl && openUrlDialogCtrl.isOpen()) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          openUrlDialogCtrl.close(true);
+        }
+        return;
+      }
+      if (state.modalItemId !== null) {
+        if (
+          e.key === 'Escape' &&
+          activeViewerControls &&
+          activeViewerControls.closeTextEditorIfOpen &&
+          activeViewerControls.closeTextEditorIfOpen()
+        ) {
+          e.preventDefault();
+          return;
+        }
+        const inInput =
+          /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '') ||
+          Boolean(document.activeElement && document.activeElement.isContentEditable);
+        const noMod = !e.ctrlKey && !e.metaKey && !e.altKey;
+        if (!inInput && activeViewerControls) {
+          if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+            if (activeViewerControls.undoAnnotation && activeViewerControls.undoAnnotation()) {
+              e.preventDefault();
+              return;
+            }
+          }
+          if (e.key === 'Delete' || e.key === 'Backspace') {
+            if (
+              activeViewerControls.deleteSelectedAnnotation &&
+              activeViewerControls.deleteSelectedAnnotation()
+            ) {
+              e.preventDefault();
+              return;
+            }
+          }
+          if (noMod) {
+            const k = e.key.toLowerCase();
+            if (
+              (k === 'b' || k === 'u' || k === 'a' || k === 't' || k === 'c') &&
+              activeViewerControls.toggleAnnotTool &&
+              activeViewerControls.toggleAnnotTool(k)
+            ) {
+              e.preventDefault();
+              return;
+            }
+          }
+        }
+        const canStepBookPage = Boolean(
+          activeViewerControls &&
+            activeViewerControls.stepPage &&
+            (!activeViewerControls.canStepPage || activeViewerControls.canStepPage())
+        );
+        if (activeViewerControls && activeViewerControls.isFullscreen()) {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            activeViewerControls.exitFullscreen();
+          } else if (!inInput && noMod && (e.key === 'ArrowLeft' || e.key === 'PageUp') && canStepBookPage) {
+            e.preventDefault();
+            activeViewerControls.stepPage(-1);
+          } else if (!inInput && noMod && (e.key === 'ArrowRight' || e.key === 'PageDown') && canStepBookPage) {
+            e.preventDefault();
+            activeViewerControls.stepPage(1);
+          } else if (!inInput && noMod && (e.key === '+' || e.key === '=') && activeViewerControls.zoomBy) {
+            e.preventDefault();
+            activeViewerControls.zoomBy(35);
+          } else if (!inInput && noMod && e.key === '-' && activeViewerControls.zoomBy) {
+            e.preventDefault();
+            activeViewerControls.zoomBy(-35);
+          } else if (!inInput && noMod && e.key === '0' && activeViewerControls.resetZoom) {
+            e.preventDefault();
+            activeViewerControls.resetZoom();
+          }
+          return;
+        }
+        if (e.key === 'Escape') {
+          closeModal();
+        } else if (!inInput && noMod && e.shiftKey && e.key === 'ArrowLeft') {
+          e.preventDefault();
+          stepModalItem(-1);
+        } else if (!inInput && noMod && e.shiftKey && e.key === 'ArrowRight') {
+          e.preventDefault();
+          stepModalItem(1);
+        } else if (!inInput && noMod && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'PageUp')) {
+          if (canStepBookPage) {
+            e.preventDefault();
+            activeViewerControls.stepPage(-1);
+          } else if (e.key === 'ArrowLeft') {
+            e.preventDefault();
+            stepModalItem(-1);
+          }
+        } else if (!inInput && noMod && !e.shiftKey && (e.key === 'ArrowRight' || e.key === 'PageDown')) {
+          if (canStepBookPage) {
+            e.preventDefault();
+            activeViewerControls.stepPage(1);
+          } else if (e.key === 'ArrowRight') {
+            e.preventDefault();
+            stepModalItem(1);
+          }
+        } else if (!inInput && noMod && (e.key === '+' || e.key === '=') && activeViewerControls && activeViewerControls.zoomBy) {
+          e.preventDefault();
+          activeViewerControls.zoomBy(35);
+        } else if (!inInput && noMod && e.key === '-' && activeViewerControls && activeViewerControls.zoomBy) {
+          e.preventDefault();
+          activeViewerControls.zoomBy(-35);
+        } else if (!inInput && noMod && e.key === '0' && activeViewerControls && activeViewerControls.resetZoom) {
+          e.preventDefault();
+          activeViewerControls.resetZoom();
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        hideCoverPeek();
+        return;
+      }
+      if (
+        e.key === '/' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')
+      ) {
+        e.preventDefault();
+        elQueryInput.focus();
+        elQueryInput.select();
+      }
+    });
+
+    // Topbar actions (Open URL, Guide, Share)
+    const elOpenUrlBackdrop = document.getElementById('open-url-backdrop');
+    if (UrlDialog && elOpenUrlBackdrop) {
+      openUrlDialogCtrl = UrlDialog.createOpenUrlDialog({
+        backdropEl: elOpenUrlBackdrop,
+        onOpenTarget: (parsed) => openExternalTarget(parsed),
+        pushFocusScope,
+        popFocusScope,
+      });
+    }
+    const elBtnOpenUrl = document.getElementById('btn-open-url');
+    if (elBtnOpenUrl && openUrlDialogCtrl) {
+      elBtnOpenUrl.addEventListener('click', () => openUrlDialogCtrl.open());
+    }
+
+    const elBtnGuide = document.getElementById('btn-guide');
+    if (elBtnGuide) elBtnGuide.addEventListener('click', openUserGuide);
+
+    document.getElementById('btn-share').addEventListener('click', async () => {
+      updateUrlState();
+      await copyTextToClipboard(buildShareableUrl());
+      showToast('Shareable link copied');
+    });
+
+    // Light / Dark Theme toggle (syncs icon, label, aria-pressed, and mobile theme-color)
+    const elBtnTheme = document.getElementById('btn-theme');
+    const elThemeIcon = document.getElementById('theme-icon');
+    const elThemeLabel = document.getElementById('theme-label');
+    const applyTheme = (mode, instant) => {
+      const isDark = mode === 'dark';
+      if (instant) {
+        document.documentElement.classList.add('is-theme-switching');
+      }
+      document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+      if (elBtnTheme) elBtnTheme.setAttribute('aria-pressed', String(isDark));
+      if (elThemeIcon) elThemeIcon.textContent = isDark ? '☀' : '☾';
+      if (elThemeLabel) elThemeLabel.textContent = isDark ? 'Light' : 'Dark';
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) metaTheme.setAttribute('content', isDark ? '#0e1522' : '#faf7f2');
+      if (instant) {
+        // Force synchronous style flush before restoring hover transitions
+        void document.documentElement.offsetHeight;
+        document.documentElement.classList.remove('is-theme-switching');
+      }
+    };
+    const savedTheme = safeReadStorage(STORAGE_KEY_THEME);
+    applyTheme(savedTheme === 'dark' ? 'dark' : 'light', false);
+    elBtnTheme.addEventListener('click', () => {
+      const next =
+        document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      applyTheme(next, true);
+      safeWriteStorage(STORAGE_KEY_THEME, next);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // Initialization (Instant Cold Start -> Restore Last Search -> Async Refresh)
+  // -------------------------------------------------------------------------
+
+  async function init() {
+    // Start fetching external archive shard immediately in parallel with
+    // synchronous Granthappura hydration so the merged 10,000+ catalog lands fast.
+    const extShardPromise = fetch('data/external_catalog.json', { cache: 'no-cache' })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    loadCatalogPayload(CATALOG);
+    updateHeaderStatus('');
+    initTryExamples();
+    bindEvents();
+
+    // Restore state: URL params (query or any filter/sort field) take priority over localStorage.
+    const searchParams = new URLSearchParams(location.search);
+    const hashParams = new URLSearchParams(
+      location.hash && location.hash.startsWith('#') ? location.hash.slice(1) : ''
+    );
+    const hasSearchState = URL_STATE_KEYS.some((k) => searchParams.has(k));
+    const hasHashState = URL_STATE_KEYS.some((k) => hashParams.has(k));
+    const hasUrlState = hasSearchState || hasHashState;
+    const pendingDeepLink =
+      parseDocDeepLink(searchParams) || parseDocDeepLink(hashParams);
+
+    let restored = false;
+    if (hasUrlState) {
+      applyUrlParamsToState(hasSearchState ? searchParams : hashParams);
+      restored = true;
+    } else if (!pendingDeepLink) {
+      try {
+        const savedRaw = safeReadStorage(STORAGE_KEY_STATE);
+        if (savedRaw) {
+          const saved = JSON.parse(savedRaw);
+          if (saved && typeof saved === 'object') {
+            state.query = typeof saved.query === 'string' ? saved.query : '';
+            state.view = saved.view === 'grid' ? 'grid' : 'table';
+            state.grouped = saved.grouped !== false;
+            if (typeof saved.chartsOpenDesktop === 'boolean') {
+              state.chartsOpenDesktop = saved.chartsOpenDesktop;
+            } else if (typeof saved.chartsOpen === 'boolean') {
+              // Legacy boolean applies only to desktop; mobile always defaults closed.
+              state.chartsOpenDesktop = saved.chartsOpen;
+            }
+            if (typeof saved.chartsOpenMobile === 'boolean') {
+              state.chartsOpenMobile = saved.chartsOpenMobile;
+            } else {
+              state.chartsOpenMobile = false;
+            }
+            state.chartsOpen = isMobileViewport()
+              ? state.chartsOpenMobile
+              : state.chartsOpenDesktop;
+            if (saved.filter && typeof saved.filter === 'object') {
+              state.filter = normalizeFilterState(Object.assign(P.emptyFilter(), saved.filter));
+            } else {
+              state.filter = normalizeFilterState(P.parseWithGrammar(state.query));
+            }
+            restored = true;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!restored) {
+      state.query = DEFAULT_QUERY;
+      state.filter = DEFAULT_QUERY
+        ? normalizeFilterState(P.parseWithGrammar(DEFAULT_QUERY))
+        : normalizeFilterState(P.emptyFilter());
+      state.chartsOpen = isMobileViewport()
+        ? state.chartsOpenMobile
+        : state.chartsOpenDesktop;
+    }
+
+    if (state.view === 'grid') {
+      elViewGrid.classList.add('is-active');
+      elViewTable.classList.remove('is-active');
+    }
+    elQueryInput.value = state.query;
+    elBtnClear.classList.toggle('is-visible', Boolean(state.query.trim()));
+    executeFilter(false);
+
+    // Kick off capability check and async external catalog load BEFORE opening
+    // any deep-linked viewer so both gpura and external/ad-hoc v5 links open cleanly.
+    await Promise.all([detectCapabilities(), loadExternalCatalogShard(extShardPromise)]);
+    if (pendingDeepLink) {
+      if (ITEMS_BY_ID.has(String(pendingDeepLink.itemId))) {
+        openItemModal(String(pendingDeepLink.itemId), pendingDeepLink);
+      } else if (pendingDeepLink.source && pendingDeepLink.source !== 'gpura' && pendingDeepLink.sourceId) {
+        const ephem = createOrGetEphemeralItem({
+          source: pendingDeepLink.source,
+          sourceId: pendingDeepLink.sourceId,
+          manifestUrl: Sources.getDefaultManifestUrl(pendingDeepLink.source, pendingDeepLink.sourceId),
+          pdfUrl: pendingDeepLink.source === 'pdf' ? pendingDeepLink.sourceId : '',
+        });
+        if (ephem) openItemModal(ephem.id, pendingDeepLink);
+      }
+    }
+    setTimeout(() => {
+      refreshCatalogInBackground(false);
+    }, 350);
+  }
+
+  init();
+})();

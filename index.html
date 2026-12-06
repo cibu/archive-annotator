@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#faf7f2" />
+  <title>Archive Annotator</title>
+  <link
+    rel="icon"
+    type="image/svg+xml"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2316213A'/%3E%3Crect x='10' y='9' width='44' height='4.5' rx='2' fill='%23E09F3E'/%3E%3Ctext x='32' y='47' text-anchor='middle' font-family='Georgia,serif' font-size='32' font-weight='700' fill='%23FAF7F2'%3EA%3C/text%3E%3C/svg%3E"
+  />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Inconsolata:wght@400..700&family=Noto+Serif+Devanagari:wght@400..700&family=Noto+Serif+Kannada:wght@400..700&family=Noto+Serif+Malayalam:wght@400..700&family=Noto+Serif+Tamil:wght@400..700&display=swap"
+    media="print"
+    onload="this.media='all'"
+  />
+  <noscript>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600&family=Inconsolata:wght@400..700&family=Noto+Serif+Devanagari:wght@400..700&family=Noto+Serif+Kannada:wght@400..700&family=Noto+Serif+Malayalam:wght@400..700&family=Noto+Serif+Tamil:wght@400..700&display=swap"
+    />
+  </noscript>
+  <link rel="stylesheet" href="style.css" />
+  <script>
+    try {
+      if (localStorage.getItem('gpura_theme') === 'dark') {
+        document.documentElement.setAttribute('data-theme', 'dark');
+        var m = document.querySelector('meta[name="theme-color"]');
+        if (m) m.setAttribute('content', '#0e1522');
+      }
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <div class="page-shell">
+    <!-- 1. Editorial Masthead (single compact row) -->
+    <header class="site-header">
+      <div class="header-top-row">
+        <div class="header-brand">
+          <h1 class="site-title">Archive Annotator</h1>
+          <span id="catalog-meta-line" class="catalog-meta-inline">Loading archive…</span>
+        </div>
+
+        <div class="header-actions">
+          <button
+            type="button"
+            id="btn-open-url"
+            class="btn-secondary btn-compact"
+            aria-label="Open and annotate any archive or IIIF URL"
+            title="Open &amp; annotate any Internet Archive, Wikisource, IIIF, or PDF URL"
+          >
+            <svg class="ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.2-2.2a3.5 3.5 0 0 0-5-5L9.4 5.6M11.5 8.5a3.5 3.5 0 0 0-5 0L4.3 10.7a3.5 3.5 0 1 0 5 5l1.3-1.3" stroke="currentColor" stroke-width="1.55" stroke-linecap="round"/>
+            </svg>
+            <span class="btn-label">Open URL</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-guide"
+            class="btn-secondary btn-compact"
+            aria-label="Open interactive user guide"
+            title="Open interactive user guide (?)"
+          >
+            <svg class="ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M3.5 4.5h4.8a2.2 2.2 0 0 1 1.7.8 2.2 2.2 0 0 1 1.7-.8h4.8v11h-4.8a1.8 1.8 0 0 0-1.7.9 1.8 1.8 0 0 0-1.7-.9H3.5v-11Zm6.5.8v11.1" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            </svg>
+            <span class="btn-label">Guide</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-share"
+            class="btn-secondary btn-compact"
+            aria-label="Copy shareable link to this search"
+            title="Copy shareable link to this search"
+          >
+            <svg class="ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M13.5 6.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM6.5 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM13.5 18.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM8.7 11.2l2.6 3.5m0-9.4-2.6 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            <span class="btn-label">Share</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-theme"
+            class="btn-secondary btn-theme-toggle"
+            aria-label="Toggle light and dark theme"
+            aria-pressed="false"
+            title="Switch between light and dark theme"
+          >
+            <span class="theme-icon" id="theme-icon" aria-hidden="true">☾</span>
+            <span class="theme-label" id="theme-label">Dark</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main>
+      <!-- 2. Focal Realtime Search Panel -->
+      <section class="panel search-panel" aria-label="Archive Search">
+        <div class="panel-stripe stripe-saff" aria-hidden="true"></div>
+        <div class="search-panel-body">
+          <div class="search-input-row">
+            <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.8"/>
+              <path d="m13.6 13.6 3.6 3.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            </svg>
+            <input
+              id="query-input"
+              type="search"
+              class="query-input"
+              autocomplete="off"
+              autocorrect="off"
+              spellcheck="false"
+              enterkeyhint="search"
+              aria-label="Search archives in English, Malayalam, Manglish, or paste an archive URL"
+              placeholder="Search English, Malayalam, Manglish, or paste an archive / IIIF URL…"
+            />
+            <button
+              type="button"
+              id="btn-clear-query"
+              class="btn-clear"
+              aria-label="Clear search"
+              title="Clear search"
+            >
+              ×
+            </button>
+            <button
+              type="button"
+              id="btn-search-mozhi"
+              class="btn-mozhi-toggle"
+              aria-pressed="false"
+              aria-label="Toggle Mozhi 2 Malayalam typing in search box"
+              title="Mozhi 2 Malayalam typing (type Manglish as മലയാളം, \word for English)"
+            >
+              മൊഴി
+            </button>
+          </div>
+
+          <!-- Unified Zero-Shift Slot: Sample Queries (when unfiltered) OR Active Filter Chips + Reset, plus Charts toggle above charts -->
+          <div class="search-sub-slot" id="search-sub-slot">
+            <div class="search-sub-main">
+              <div class="examples-row" id="examples-row" aria-label="Sample searches">
+                <span class="examples-label">Try:</span>
+              </div>
+              <div class="parsed-bar is-hidden" id="parsed-bar" aria-live="polite">
+                <div id="chips-wrap" class="chips-wrap"></div>
+              </div>
+              <div class="url-paste-bar is-hidden" id="url-paste-bar" aria-live="polite"></div>
+            </div>
+            <button type="button" id="btn-toggle-charts" class="toolbar-toggle charts-slot-toggle" aria-expanded="true">
+              <span id="charts-toggle-label">Hide charts</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Global API Retrieval Error Banner (hidden unless a live API call fails) -->
+      <section
+        class="retrieval-error-banner retrieval-error-global is-hidden"
+        id="global-error-banner"
+        role="alert"
+        aria-live="polite"
+      ></section>
+
+      <!-- 3. Interactive Charts (directly on canvas; tabbed single card on mobile) -->
+      <section class="charts-grid" id="charts-grid" data-mobile-tab="0" aria-label="Archive Charts">
+        <div class="charts-mobile-tabs" id="charts-mobile-tabs" role="tablist" aria-label="Switch archive chart">
+          <button type="button" class="charts-mob-tab is-active" role="tab" aria-selected="true" data-mobile-chart-tab="0">Timeline</button>
+          <button type="button" class="charts-mob-tab" role="tab" aria-selected="false" data-mobile-chart-tab="1" id="mob-chart-tab-1">Media Types</button>
+          <button type="button" class="charts-mob-tab" role="tab" aria-selected="false" data-mobile-chart-tab="2" id="mob-chart-tab-2">Languages</button>
+        </div>
+        <div class="chart-card chart-card-wide" data-mobile-panel="0" title="Drag across bars to zoom years, click a bar or historical diamond milestone to focus">
+          <div class="chart-head">
+            <span class="chart-title">Publication Timeline</span>
+            <div class="timeline-head-right">
+              <span class="chart-readout" id="timeline-readout">1770 to 2025</span>
+              <button type="button" id="btn-timeline-reset" class="btn-timeline-reset" title="Zoom back out to all years">
+                All years ↺
+              </button>
+            </div>
+          </div>
+          <div class="timeline-stage">
+            <svg id="timeline-svg" class="timeline-svg" viewBox="0 0 520 76" role="img" aria-label="Items by publication year"></svg>
+            <div class="timeline-milestones" id="timeline-milestones" aria-label="Historical print milestones"></div>
+            <div class="timeline-axis" id="timeline-axis" aria-hidden="true">
+              <span>1770</span><span>1820</span><span>1870</span><span>1920</span><span>1970</span><span>2025</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="chart-card" id="facet-card-0" data-mobile-panel="1" title="Click once to filter, twice to exclude, third time to reset">
+          <div class="chart-head">
+            <div class="chart-lens-wrap">
+              <span class="chart-lens-text" id="facet-title-0">Media Types</span>
+              <span class="chart-lens-caret" aria-hidden="true">▾</span>
+              <select id="facet-lens-0" class="chart-lens-select" aria-label="Choose chart dimension"></select>
+            </div>
+            <span class="chart-count" id="facet-hint-0"></span>
+          </div>
+          <div id="facet-body-0" class="facet-body"></div>
+        </div>
+
+        <div class="chart-card" id="facet-card-1" data-mobile-panel="2" title="Click once to filter, twice to exclude, third time to reset">
+          <div class="chart-head">
+            <div class="chart-lens-wrap">
+              <span class="chart-lens-text" id="facet-title-1">Languages</span>
+              <span class="chart-lens-caret" aria-hidden="true">▾</span>
+              <select id="facet-lens-1" class="chart-lens-select" aria-label="Choose chart dimension"></select>
+            </div>
+            <span class="chart-count" id="facet-hint-1"></span>
+          </div>
+          <div id="facet-body-1" class="facet-body"></div>
+        </div>
+      </section>
+
+      <!-- 4. Results Toolbar -->
+      <section class="results-header">
+        <div class="results-summary">
+          <span class="results-line"><strong id="results-count">0</strong> <span id="results-desc">matching items</span></span>
+          <button
+            type="button"
+            id="btn-show-all-top"
+            class="show-all-inline is-hidden"
+            title="Load all matching rows into the page so browser Find (Ctrl/⌘+F) searches every row"
+          ></button>
+          <button
+            type="button"
+            id="btn-untyped-toggle"
+            class="untyped-pill is-hidden"
+            title="Some archive entries were uploaded without a category tag; click to include or hide them"
+          ></button>
+        </div>
+
+        <div class="results-controls">
+          <label class="results-sort-wrap is-shown" id="results-sort-wrap" aria-label="Sort results">
+            <select id="sel-sort" class="ctrl-select ctrl-sort-compact">
+              <option value="year:asc">Year: Oldest first</option>
+              <option value="year:desc">Year: Newest first</option>
+              <option value="title:asc">Title: A to Z</option>
+              <option value="title:desc">Title: Z to A</option>
+            </select>
+          </label>
+
+          <button
+            type="button"
+            id="btn-group-toggle"
+            class="toolbar-toggle is-active"
+            aria-pressed="true"
+            title="Collapse multi-issue periodicals and multi-volume works into expandable rows"
+          >
+            <span class="toggle-check" aria-hidden="true">✓</span>
+            <span>Group series</span>
+          </button>
+
+          <div class="view-switcher" role="group" aria-label="Result layout">
+            <button type="button" id="view-table" class="view-btn is-active">
+              ☰ List
+            </button>
+            <button type="button" id="view-grid" class="view-btn">
+              ⊞ Covers
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Results Region -->
+      <section id="results-region" class="results-region">
+        <div id="table-wrap" class="table-wrap">
+          <table class="results-table" id="results-table">
+            <thead id="results-thead">
+              <tr>
+                <th class="col-year sortable" data-sort="year">Year <span class="sort-ind">↑</span></th>
+                <th class="col-title sortable" data-sort="title">Title &amp; Authors <span class="sort-ind">↕</span></th>
+                <th class="col-type sortable" data-sort="type">Type <span class="sort-ind">↕</span></th>
+                <th class="col-lang sortable" data-sort="lang">Language <span class="sort-ind">↕</span></th>
+              </tr>
+            </thead>
+            <tbody id="results-tbody"></tbody>
+          </table>
+        </div>
+
+        <div id="grid-wrap" class="grid-wrap is-hidden"></div>
+
+        <div class="load-more-row" id="load-more-row">
+          <button type="button" id="btn-load-more" class="btn-secondary">
+            Show more results
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>
+        Archive Annotator · Open scans from <a href="https://gpura.org" target="_blank" rel="noopener noreferrer">Granthappura</a>, <a href="https://archive.org" target="_blank" rel="noopener noreferrer">Internet Archive</a>, <a href="https://ml.wikisource.org" target="_blank" rel="noopener noreferrer">Wikisource</a>, <a href="https://eap.bl.uk" target="_blank" rel="noopener noreferrer">British Library EAP</a>, <a href="https://wellcomecollection.org" target="_blank" rel="noopener noreferrer">Wellcome</a> &amp; <a href="https://www.digitale-sammlungen.de" target="_blank" rel="noopener noreferrer">BSB</a>
+      </span>
+      <span class="footer-right">
+        <span id="footer-sync-note">Kerala &amp; Historical Archives</span>
+      </span>
+    </footer>
+  </div>
+
+  <!-- Rich Item Metadata Drawer / Modal -->
+  <div id="item-modal-backdrop" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="modal-heading">
+    <div class="item-modal">
+      <div class="panel-stripe stripe-teal" aria-hidden="true"></div>
+      <div class="modal-bar">
+        <div class="modal-bar-left">
+          <span class="modal-eyebrow" id="modal-eyebrow">Archive Record</span>
+          <span class="modal-bar-sep" aria-hidden="true">·</span>
+          <span class="modal-bar-title" id="modal-bar-title"></span>
+        </div>
+        <div class="modal-bar-right">
+          <div class="modal-nav" id="modal-nav">
+            <button type="button" id="modal-prev" class="modal-nav-btn" title="Previous record (Shift+←)" aria-label="Previous record">‹</button>
+            <span class="modal-pos" id="modal-pos"></span>
+            <button type="button" id="modal-next" class="modal-nav-btn" title="Next record (Shift+→)" aria-label="Next record">›</button>
+          </div>
+          <button type="button" id="modal-close" class="modal-close" aria-label="Close details">×</button>
+        </div>
+      </div>
+      <div class="modal-scroll">
+        <div class="modal-layout" id="modal-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Open & Annotate Any External Archive / IIIF URL Modal -->
+  <div id="open-url-backdrop" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="open-url-heading">
+    <div class="item-modal open-url-modal">
+      <div class="panel-stripe stripe-teal" aria-hidden="true"></div>
+      <div class="modal-bar">
+        <span class="modal-eyebrow" id="open-url-heading">Open &amp; Annotate Any Archive URL</span>
+        <div class="modal-bar-right">
+          <button type="button" id="open-url-close" class="modal-close" aria-label="Close Open URL dialog">×</button>
+        </div>
+      </div>
+      <div class="open-url-body">
+        <p class="open-url-intro">
+          Paste a link from Internet Archive, Wikisource or Wikimedia Commons, British Library EAP, Wellcome Collection, Bavarian State Library (BSB), Tübingen OpenDigi, Gallica, Bodleian, Cambridge CUDL, any IIIF v2/v3 manifest, or a direct PDF.
+        </p>
+        <div class="open-url-input-row">
+          <input
+            type="url"
+            id="open-url-input"
+            class="open-url-input"
+            placeholder="https://archive.org/details/in.ernet.dli.2015.367520 or IIIF manifest URL…"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="button" id="open-url-submit" class="btn-primary-link">Open</button>
+        </div>
+        <div id="open-url-feedback" class="open-url-feedback is-hidden" aria-live="polite"></div>
+        <div class="open-url-samples-block">
+          <span class="open-url-samples-label">Try an external scan:</span>
+          <div id="open-url-samples" class="open-url-samples"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Interactive Editorial User Guide Modal -->
+  <div id="guide-modal-backdrop" class="modal-backdrop is-hidden" role="dialog" aria-modal="true" aria-labelledby="guide-modal-heading">
+    <div class="item-modal guide-modal">
+      <div class="panel-stripe stripe-saff" aria-hidden="true"></div>
+      <div class="modal-bar guide-modal-bar">
+        <span class="modal-eyebrow" id="guide-modal-heading">User Guide · Archive Annotator</span>
+        <div class="modal-bar-right">
+          <span class="guide-kbd-hint">Press <kbd>?</kbd> anytime</span>
+          <button type="button" id="guide-close" class="modal-close" aria-label="Close user guide">×</button>
+        </div>
+      </div>
+      <div class="guide-shell" id="guide-shell"></div>
+    </div>
+  </div>
+
+  <!-- Floating Title-Page Hover Peek (desktop pointer only, zero layout shift) -->
+  <div id="cover-peek" class="cover-peek" aria-hidden="true"></div>
+
+  <!-- Toast Notification (locked position, opacity-toggled) -->
+  <div id="toast" class="toast" aria-live="polite"></div>
+
+  <script id="gpura-catalog-script" src="catalog_data.js"></script>
+  <script src="query_parser.js"></script>
+  <script src="src/sources/registry.js"></script>
+  <script src="src/sources/iiif_parser.js"></script>
+  <script src="src/sources/document_providers.js"></script>
+  <script src="src/sources/ocr_providers.js"></script>
+  <script src="src/permalink_v5.js"></script>
+  <script src="src/ui/open_url_dialog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

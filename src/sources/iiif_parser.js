@@ -1,0 +1,349 @@
+/**
+ * Universal IIIF Presentation API (v2 & v3) manifest parser, Image API (v2 & v3)
+ * URL builder, and Wikimedia Commons width-bucket page URL generator.
+ *
+ * Designed to avoid brittle host/path regexes by reading `service.id` /
+ * `service['@id']` directly from manifest canvases and choosing `/full/max/`
+ * (Image API v3) vs `/full/full/` (Image API v2) per canvas.
+ */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+  root.ArchiveIiif = api;
+})(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+  'use strict';
+
+  const MOBILE_MAX_FETCH_WIDTH = 2400;
+  // Standard MediaWiki thumbnail buckets cached on Wikimedia's edge CDN.
+  const COMMONS_WIDTH_BUCKETS = [330, 500, 960, 1280, 2560];
+
+  /**
+   * Flattens IIIF v2/v3 localized string values (`"Title"`, `["Title"]`,
+   * `{ en: ["Title"] }`, `{ "@value": "Title" }`) into a single readable string.
+   */
+  function extractLocalizedText(val) {
+    if (!val) return '';
+    if (typeof val === 'string') return val.trim();
+    if (Array.isArray(val)) {
+      const parts = val.map(extractLocalizedText).filter(Boolean);
+      return parts[0] || '';
+    }
+    if (typeof val === 'object') {
+      if (typeof val['@value'] === 'string') return val['@value'].trim();
+      const preferred = ['ml', 'en', 'none', 'de', 'fr', 'la'];
+      for (let i = 0; i < preferred.length; i++) {
+        if (val[preferred[i]]) {
+          const hit = extractLocalizedText(val[preferred[i]]);
+          if (hit) return hit;
+        }
+      }
+      const keys = Object.keys(val);
+      for (let i = 0; i < keys.length; i++) {
+        const hit = extractLocalizedText(val[keys[i]]);
+        if (hit) return hit;
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Determines whether an IIIF Image service speaks v3 (`/full/max/`) or v2
+   * (`/full/full/`).
+   */
+  function detectImageMaxToken(serviceObj, baseUrl) {
+    const sType = String((serviceObj && (serviceObj.type || serviceObj['@type'])) || '');
+    const profile = String((serviceObj && serviceObj.profile) || '');
+    const base = String(baseUrl || '');
+    if (/ImageService3/i.test(sType)) return 'max';
+    if (/^level[012]$/i.test(profile) || /iiif\.io\/api\/image\/3/i.test(profile)) return 'max';
+    if (/\/iiif\/3\//i.test(base)) return 'max';
+    return 'full';
+  }
+
+  /**
+   * Extracts an IIIF Image API service base URL from a canvas body/resource.
+   * Prefers explicit `service.id` / `service['@id']`, falling back to stripping
+   * the standard `/region/size/rotation/quality.format` suffix from a full URL.
+   *
+   * Examples:
+   *   { service: [{ id: 'https://iiif.archive.org/image/iiif/3/foo%2F0000.jp2', type: 'ImageService3' }] }
+   *     -> { base: 'https://iiif.archive.org/image/iiif/3/foo%2F0000.jp2', maxToken: 'max' }
+   *   { '@id': 'https://images.eap.bl.uk/EAP1320/1.jp2/full/full/0/default.jpg',
+   *     service: { '@id': 'https://images.eap.bl.uk/EAP1320/1.jp2' } }
+   *     -> { base: 'https://images.eap.bl.uk/EAP1320/1.jp2', maxToken: 'full' }
+   */
+  function extractImageService(body) {
+    if (!body || typeof body !== 'object') return { base: '', maxToken: 'max', staticUrl: '' };
+    const rawSvc = Array.isArray(body.service) ? body.service[0] : body.service;
+    const svcId = rawSvc && typeof rawSvc === 'object' ? String(rawSvc.id || rawSvc['@id'] || '').trim() : '';
+    if (svcId) {
+      const cleanBase = svcId.replace(/\/+$/, '');
+      return {
+        base: cleanBase,
+        maxToken: detectImageMaxToken(rawSvc, cleanBase),
+        staticUrl: String(body.id || body['@id'] || '').trim(),
+      };
+    }
+
+    const bodyId = String(body.id || body['@id'] || '').trim();
+    if (!bodyId) return { base: '', maxToken: 'max', staticUrl: '' };
+    const stripped = bodyId.replace(/\/full\/[^/]+\/[^/]+\/[^/]+\.[a-z]+$/i, '');
+    if (stripped !== bodyId) {
+      return {
+        base: stripped.replace(/\/+$/, ''),
+        maxToken: /\/full\/max\//i.test(bodyId) || /\/iiif\/3\//i.test(stripped) ? 'max' : 'full',
+        staticUrl: bodyId,
+      };
+    }
+    return { base: '', maxToken: 'max', staticUrl: bodyId };
+  }
+
+  /**
+   * Extracts an optional hOCR or ALTO `seeAlso` URL attached to a canvas
+   * (e.g., BSB MDZ `https://api.digitale-sammlungen.de/ocr/bsb10218757/1`).
+   */
+  function extractCanvasOcrUrl(canvas) {
+    if (!canvas || !canvas.seeAlso) return null;
+    const list = Array.isArray(canvas.seeAlso) ? canvas.seeAlso : [canvas.seeAlso];
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i];
+      if (!entry || typeof entry !== 'object') continue;
+      const url = String(entry.id || entry['@id'] || '').trim();
+      const fmt = String(entry.format || '').toLowerCase();
+      const profile = String(entry.profile || '').toLowerCase();
+      if (!url) continue;
+      if (fmt.includes('hocr') || profile.includes('hocr') || /\/ocr\//i.test(url)) {
+        return { url, format: 'hocr' };
+      }
+      if (fmt.includes('alto') || profile.includes('alto')) {
+        return { url, format: 'alto' };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Parses an IIIF Presentation v2 or v3 manifest (or Collection) into a
+   * normalized descriptor consumed by DocumentProvider and Viewer.
+   */
+  function parseIiifManifest(manifest) {
+    if (!manifest || typeof manifest !== 'object') {
+      return { isCollection: false, manifests: [], pages: [], metadata: {}, renderings: [], title: '', thumbnail: '' };
+    }
+
+    const title = extractLocalizedText(manifest.label);
+    const summary = extractLocalizedText(manifest.summary || manifest.description);
+    const attribution = extractLocalizedText(manifest.requiredStatement && manifest.requiredStatement.value) || extractLocalizedText(manifest.attribution);
+
+    // Handle IIIF v2/v3 Collections (e.g., multi-volume Wellcome State Manuals)
+    const rawType = String(manifest.type || manifest['@type'] || '');
+    if (/Collection$/i.test(rawType)) {
+      const childList = Array.isArray(manifest.manifests)
+        ? manifest.manifests
+        : Array.isArray(manifest.items)
+          ? manifest.items.filter((x) => x && /Manifest$/i.test(String(x.type || x['@type'] || '')))
+          : [];
+      const manifests = childList
+        .map((m) => ({
+          url: String((m && (m.id || m['@id'])) || '').trim(),
+          label: extractLocalizedText(m && m.label),
+        }))
+        .filter((m) => m.url);
+      return {
+        isCollection: true,
+        manifests,
+        pages: [],
+        title,
+        summary,
+        attribution,
+        metadata: extractManifestMetadata(manifest),
+        renderings: [],
+        thumbnail: extractThumbnailUrl(manifest),
+      };
+    }
+
+    const pages = [];
+    // Presentation API v3: `manifest.items`
+    if (Array.isArray(manifest.items) && manifest.items.length > 0) {
+      for (let i = 0; i < manifest.items.length; i++) {
+        const c = manifest.items[i];
+        const pageItems = c && c.items;
+        const annos = pageItems && pageItems[0] && pageItems[0].items;
+        const body = annos && annos[0] && annos[0].body;
+        const svc = extractImageService(body);
+        if (!svc.base && !svc.staticUrl) continue;
+        const width = Number((body && body.width) || (c && c.width)) || 0;
+        const height = Number((body && body.height) || (c && c.height)) || 0;
+        const ocrRef = extractCanvasOcrUrl(c);
+        pages.push({
+          base: svc.base,
+          staticUrl: svc.staticUrl,
+          maxToken: svc.maxToken,
+          width,
+          height,
+          label: extractLocalizedText(c && c.label),
+          ocrUrl: ocrRef ? ocrRef.url : '',
+          ocrFormat: ocrRef ? ocrRef.format : '',
+        });
+      }
+    } else if (Array.isArray(manifest.sequences) && manifest.sequences[0]) {
+      // Presentation API v2: `manifest.sequences[0].canvases`
+      const canvases = Array.isArray(manifest.sequences[0].canvases)
+        ? manifest.sequences[0].canvases
+        : [];
+      for (let i = 0; i < canvases.length; i++) {
+        const c = canvases[i];
+        const img = Array.isArray(c && c.images) ? c.images[0] : null;
+        const res = img && img.resource;
+        const svc = extractImageService(res);
+        if (!svc.base && !svc.staticUrl) continue;
+        const width = Number((res && res.width) || (c && c.width)) || 0;
+        const height = Number((res && res.height) || (c && c.height)) || 0;
+        const ocrRef = extractCanvasOcrUrl(c);
+        pages.push({
+          base: svc.base,
+          staticUrl: svc.staticUrl,
+          maxToken: svc.maxToken,
+          width,
+          height,
+          label: extractLocalizedText(c && c.label),
+          ocrUrl: ocrRef ? ocrRef.url : '',
+          ocrFormat: ocrRef ? ocrRef.format : '',
+        });
+      }
+    }
+
+    const renderings = extractRenderings(manifest);
+    return {
+      isCollection: false,
+      manifests: [],
+      pages,
+      title,
+      summary,
+      attribution,
+      metadata: extractManifestMetadata(manifest),
+      renderings,
+      thumbnail: extractThumbnailUrl(manifest) || (pages[0] ? buildPageImageUrl(pages[0], 320) : ''),
+    };
+  }
+
+  function extractManifestMetadata(manifest) {
+    const out = [];
+    const pairs = Array.isArray(manifest && manifest.metadata) ? manifest.metadata : [];
+    for (let i = 0; i < pairs.length; i++) {
+      const pair = pairs[i];
+      if (!pair || typeof pair !== 'object') continue;
+      const label = extractLocalizedText(pair.label);
+      const value = extractLocalizedText(pair.value);
+      if (label && value) out.push({ label, value });
+    }
+    return out;
+  }
+
+  function extractThumbnailUrl(manifest) {
+    const t = manifest && manifest.thumbnail;
+    if (!t) return '';
+    if (typeof t === 'string') return t;
+    if (Array.isArray(t) && t[0]) return String(t[0].id || t[0]['@id'] || '');
+    if (typeof t === 'object') return String(t.id || t['@id'] || '');
+    return '';
+  }
+
+  function extractRenderings(manifest) {
+    const raw = manifest && manifest.rendering;
+    const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    return list
+      .map((r) => ({
+        url: String((r && (r.id || r['@id'])) || '').trim(),
+        label: extractLocalizedText(r && r.label) || 'Download',
+        format: String((r && r.format) || '').toLowerCase(),
+      }))
+      .filter((r) => r.url);
+  }
+
+  /**
+   * Snaps any requested width to Wikimedia Commons' cached thumbnail buckets
+   * (`330, 500, 960, 1280, 2560`) to prevent upstream 429 thumbnail throttles.
+   */
+  function snapCommonsWidth(targetW, isMobile) {
+    if (targetW === 'max' || targetW === Infinity) {
+      return isMobile ? 1280 : 2560;
+    }
+    const desired = Math.max(200, Number(targetW) || 960);
+    const cap = isMobile ? 1280 : 2560;
+    const clamped = Math.min(desired, cap);
+    for (let i = 0; i < COMMONS_WIDTH_BUCKETS.length; i++) {
+      if (COMMONS_WIDTH_BUCKETS[i] >= clamped) return COMMONS_WIDTH_BUCKETS[i];
+    }
+    return cap;
+  }
+
+  /**
+   * Builds a Wikimedia Commons multi-page PDF/DjVu JPEG thumbnail URL from a
+   * sample `thumburl` returned by `action=query&prop=imageinfo`.
+   *
+   * Example:
+   *   sampleThumb = 'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page1-500px-11E607.pdf.jpg'
+   *   buildCommonsPageUrl(sampleThumb, 10, 1280)
+   *     -> 'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page10-1280px-11E607.pdf.jpg'
+   */
+  function buildCommonsPageUrl(sampleThumbUrl, pageNum, targetW, isMobile) {
+    if (!sampleThumbUrl) return '';
+    const clean = String(sampleThumbUrl).split('?')[0];
+    const bucket = snapCommonsWidth(targetW, isMobile);
+    const pg = Math.max(1, Math.round(Number(pageNum) || 1));
+    if (/\/page\d+-\d+px-/i.test(clean)) {
+      return clean.replace(/\/page\d+-\d+px-/i, `/page${pg}-${bucket}px-`);
+    }
+    if (/\/\d+px-/i.test(clean)) {
+      return clean.replace(/\/\d+px-/i, `/page${pg}-${bucket}px-`);
+    }
+    return clean;
+  }
+
+  /**
+   * Resolves the image URL for a normalized page object at `targetW` (`number`
+   * or `'max'`). Enforces the mobile 2400px ceiling so 4000px+ IA/EAP canvases
+   * cannot OOM phones, and respects IIIF Image v2 (`full`) vs v3 (`max`).
+   */
+  function buildPageImageUrl(pageObj, targetW, opts) {
+    if (!pageObj) return '';
+    const isMobile = Boolean(opts && opts.isMobile);
+    if (typeof pageObj === 'object' && typeof pageObj.urlForWidth === 'function') {
+      return pageObj.urlForWidth(targetW, { isMobile });
+    }
+    const base = typeof pageObj === 'string' ? pageObj : pageObj.base || '';
+    const staticUrl = typeof pageObj === 'object' ? pageObj.staticUrl || '' : '';
+    if (!base) return staticUrl;
+
+    const nativeW = typeof pageObj === 'object' ? Number(pageObj.width || 0) : 0;
+    const maxToken = (typeof pageObj === 'object' && pageObj.maxToken) || 'max';
+
+    if (targetW === 'max') {
+      if (isMobile && (!nativeW || nativeW > MOBILE_MAX_FETCH_WIDTH)) {
+        return `${base}/full/${MOBILE_MAX_FETCH_WIDTH},/0/default.jpg`;
+      }
+      return `${base}/full/${maxToken}/0/default.jpg`;
+    }
+
+    const reqW = isMobile ? Math.min(Number(targetW) || 1100, MOBILE_MAX_FETCH_WIDTH) : Number(targetW) || 1100;
+    if (nativeW > 0 && nativeW <= reqW) {
+      return `${base}/full/${maxToken}/0/default.jpg`;
+    }
+    return `${base}/full/${reqW},/0/default.jpg`;
+  }
+
+  return {
+    MOBILE_MAX_FETCH_WIDTH,
+    COMMONS_WIDTH_BUCKETS,
+    extractLocalizedText,
+    detectImageMaxToken,
+    extractImageService,
+    parseIiifManifest,
+    snapCommonsWidth,
+    buildCommonsPageUrl,
+    buildPageImageUrl,
+  };
+});

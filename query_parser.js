@@ -1,0 +1,3086 @@
+/**
+ * Plain-English, Malayalam, and Phonetic search parser + series coalescer
+ * for Granthappura.
+ *
+ * Capabilities:
+ *   1. Deterministic `<1 ms` natural-language filter parsing (dates, spans,
+ *      Kollavarsham ME/KE calendar conversion, types, languages, authors, sort).
+ *   2. Cross-script phonetic matching across Malayalam, Devanagari, Tamil, and
+ *      Romanized spelling variants (e.g., "pathmanabha" or "padmanabha" matches
+ *      "പത്മനാഭമേനോൻ" and "പദ്മനാഭ മേനോൻ"; "panicker" matches "പണിക്കർ").
+ *   3. Series & periodical coalescing so multi-issue runs (e.g., 78 issues of
+ *      "മലങ്കര ഇടവക പത്രിക") collapse cleanly into expandable groups.
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  } else {
+    root.GpuraParser = factory();
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const CURRENT_YEAR = new Date().getFullYear();
+
+  const MEDIA_TYPE_LABELS = {
+    book: 'Books',
+    periodical: 'Periodicals',
+    manuscript: 'Manuscripts',
+    newspaper: 'Newspapers',
+    map: 'Maps',
+    audio: 'Audio',
+    image: 'Images',
+    video: 'Video',
+    untyped: 'Uncategorized',
+  };
+
+  const LANGUAGE_LABELS = {
+    ml: 'Malayalam',
+    en: 'English',
+    sa: 'Sanskrit',
+    hi: 'Hindi',
+    la: 'Latin',
+    ta: 'Tamil',
+    kn: 'Kannada',
+    ar: 'Arabic',
+    de: 'German',
+    ur: 'Urdu',
+    he: 'Hebrew',
+    pt: 'Portuguese',
+    fr: 'French',
+    syr: 'Syriac',
+    kok: 'Konkani',
+    si: 'Sinhala',
+    bn: 'Bengali',
+    und: 'Unspecified',
+  };
+
+  const NUMBER_WORDS = {
+    one: 1, two: 2, three: 3, four: 4, five: 5,
+    six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+    eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15,
+    sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19, twenty: 20,
+    twentyfive: 25, thirty: 30, forty: 40, fifty: 50,
+    sixty: 60, seventy: 70, eighty: 80, ninety: 90, hundred: 100,
+  };
+
+  /**
+   * Normalizes historical and modern Malayalam orthography so 19th-century
+   * catalog titles match modern Malayalam queries and vice versa.
+   *
+   * Examples:
+   *   "സഭാപ്രാൎത്ഥനാ" (dot-reph U+0D4E) -> "സഭാപ്രാർത്ഥനാ" (chillu rr U+0D7C)
+   *   "യേശുക്രിസ്തുവിൻ്റെ" (chillu n + virama + rra) -> "യേശുക്രിസ്തുവിന്റെ"
+   */
+  function normalizeSearchText(str) {
+    if (!str) return '';
+    let s = String(str).normalize('NFC').toLowerCase();
+    s = s.replace(/[\u0D66-\u0D6F]/g, (ch) => String(ch.charCodeAt(0) - 0x0D66));
+    s = s
+      .replace(/\u0D23\u0D4D\u200D/g, '\u0D7A') // ൺ
+      .replace(/\u0D28\u0D4D\u200D/g, '\u0D7B') // ൻ
+      .replace(/\u0D30\u0D4D\u200D/g, '\u0D7C') // ർ
+      .replace(/\u0D32\u0D4D\u200D/g, '\u0D7D') // ൽ
+      .replace(/\u0D33\u0D4D\u200D/g, '\u0D7E') // ൾ
+      .replace(/\u0D15\u0D4D\u200D/g, '\u0D7F'); // ൿ
+    s = s.replace(/\u0D7B\u0D4D\u0D31/g, '\u0D28\u0D4D\u0D31'); // ൻ്റ -> ന്റ
+    s = s.replace(/\u0D4E/g, '\u0D7C'); // ൎ -> ർ
+    s = s.replace(/([\u0D15-\u0D39])\u0D57/g, '$1\u0D46\u0D57');
+    s = s.replace(/[\u200C\u200D]/g, '');
+    return s.replace(/\s+/g, ' ').trim();
+  }
+
+  // -------------------------------------------------------------------------
+  // Phonetic Transliteration & Canonical Key Engine
+  // -------------------------------------------------------------------------
+
+  const ML_INDEP = {
+    '\u0D05': 'a', '\u0D06': 'a', '\u0D07': 'i', '\u0D08': 'i',
+    '\u0D09': 'u', '\u0D0A': 'u', '\u0D0B': 'ri', '\u0D60': 'ri',
+    '\u0D0E': 'e', '\u0D0F': 'e', '\u0D10': 'e',
+    '\u0D12': 'o', '\u0D13': 'o', '\u0D14': 'o',
+  };
+  const ML_MATRA = {
+    '\u0D3E': 'a', '\u0D3F': 'i', '\u0D40': 'i', '\u0D41': 'u', '\u0D42': 'u',
+    '\u0D43': 'ri', '\u0D44': 'ri', '\u0D46': 'e', '\u0D47': 'e', '\u0D48': 'e',
+    '\u0D4A': 'o', '\u0D4B': 'o', '\u0D4C': 'o', '\u0D57': 'o',
+  };
+  // Note: 'ച'/'ഛ' emit 'ch' so romanToPhonetic maps them to distinct palatal 'c'
+  // rather than velar 'k'.
+  const ML_CONS = {
+    '\u0D15': 'k', '\u0D16': 'k', '\u0D17': 'k', '\u0D18': 'k', '\u0D19': 'ng',
+    '\u0D1A': 'ch', '\u0D1B': 'ch', '\u0D1C': 'j', '\u0D1D': 'j', '\u0D1E': 'nj',
+    '\u0D1F': 't', '\u0D20': 't', '\u0D21': 't', '\u0D22': 't', '\u0D23': 'n',
+    '\u0D24': 't', '\u0D25': 't', '\u0D26': 't', '\u0D27': 't', '\u0D28': 'n', '\u0D29': 'n',
+    '\u0D2A': 'p', '\u0D2B': 'p', '\u0D2C': 'b', '\u0D2D': 'b', '\u0D2E': 'm',
+    '\u0D2F': 'y', '\u0D30': 'r', '\u0D31': 'r', '\u0D32': 'l', '\u0D33': 'l',
+    '\u0D34': 'l', '\u0D35': 'v', '\u0D36': 's', '\u0D37': 's', '\u0D38': 's', '\u0D39': 'h',
+  };
+  const ML_CHILLU = {
+    '\u0D7A': 'n', '\u0D7B': 'n', '\u0D7C': 'r', '\u0D7D': 'l', '\u0D7E': 'l', '\u0D7F': 'k',
+  };
+
+  // Compact Devanagari & Tamil transliteration tables for Sanskrit/Hindi/Tamil records.
+  const DEVA_INDEP = {
+    '\u0905': 'a', '\u0906': 'a', '\u0907': 'i', '\u0908': 'i', '\u0909': 'u', '\u090A': 'u',
+    '\u090B': 'ri', '\u090F': 'e', '\u0910': 'e', '\u0913': 'o', '\u0914': 'o',
+  };
+  const DEVA_MATRA = {
+    '\u093E': 'a', '\u093F': 'i', '\u0940': 'i', '\u0941': 'u', '\u0942': 'u',
+    '\u0943': 'ri', '\u0947': 'e', '\u0948': 'e', '\u094B': 'o', '\u094C': 'o',
+  };
+  const DEVA_CONS = {
+    '\u0915': 'k', '\u0916': 'k', '\u0917': 'k', '\u0918': 'k', '\u0919': 'ng',
+    '\u091A': 'ch', '\u091B': 'ch', '\u091C': 'j', '\u091D': 'j', '\u091E': 'nj',
+    '\u091F': 't', '\u0920': 't', '\u0921': 't', '\u0922': 't', '\u0923': 'n',
+    '\u0924': 't', '\u0925': 't', '\u0926': 't', '\u0927': 't', '\u0928': 'n',
+    '\u092A': 'p', '\u092B': 'p', '\u092C': 'b', '\u092D': 'b', '\u092E': 'm',
+    '\u092F': 'y', '\u0930': 'r', '\u0932': 'l', '\u0933': 'l', '\u0935': 'v',
+    '\u0936': 's', '\u0937': 's', '\u0938': 's', '\u0939': 'h',
+  };
+
+  const TA_INDEP = {
+    '\u0B85': 'a', '\u0B86': 'a', '\u0B87': 'i', '\u0B88': 'i', '\u0B89': 'u', '\u0B8A': 'u',
+    '\u0B8E': 'e', '\u0B8F': 'e', '\u0B90': 'e', '\u0B92': 'o', '\u0B93': 'o', '\u0B94': 'o',
+  };
+  const TA_MATRA = {
+    '\u0BBE': 'a', '\u0BBF': 'i', '\u0BC0': 'i', '\u0BC1': 'u', '\u0BC2': 'u',
+    '\u0BC6': 'e', '\u0BC7': 'e', '\u0BC8': 'e', '\u0BCA': 'o', '\u0BCB': 'o', '\u0BCC': 'o',
+  };
+  const TA_CONS = {
+    '\u0B95': 'k', '\u0B99': 'ng', '\u0B9A': 'ch', '\u0B9C': 'j', '\u0B9E': 'nj',
+    '\u0B9F': 't', '\u0BA3': 'n', '\u0BA4': 't', '\u0BA8': 'n', '\u0BA9': 'n',
+    '\u0BAA': 'p', '\u0BAE': 'm', '\u0BAF': 'y', '\u0BB0': 'r', '\u0BB1': 'r',
+    '\u0BB2': 'l', '\u0BB3': 'l', '\u0BB4': 'l', '\u0BB5': 'v', '\u0BB6': 's',
+    '\u0BB7': 's', '\u0BB8': 's', '\u0BB9': 'h',
+  };
+
+  const INDIC_SCRIPT_RE = /[\u0900-\u097F\u0B80-\u0BFF\u0D00-\u0D7F]/;
+
+  /**
+   * Transliterates Malayalam, Devanagari, and Tamil characters into a loose
+   * phonetic Latin string, handling Malayalam chillus, dot-reph, and conjuncts.
+   */
+  function transliterateIndic(str) {
+    let out = '';
+    const n = str.length;
+    for (let i = 0; i < n; i++) {
+      const ch = str[i];
+      const code = ch.charCodeAt(0);
+
+      // Malayalam block (U+0D00..U+0D7F)
+      if (code >= 0x0D00 && code <= 0x0D7F) {
+        if (code >= 0x0D66 && code <= 0x0D6F) {
+          out += String(code - 0x0D66);
+          continue;
+        }
+        if (ch === '\u0D4E') { out += 'r'; continue; }
+        if (ch === '\u0D02') { out += 'm'; continue; }
+        if (ch === '\u0D03') { out += 'h'; continue; }
+        if (ML_INDEP[ch]) { out += ML_INDEP[ch]; continue; }
+        if (ML_CHILLU[ch]) {
+          // Handle ൻ്റ (chillu n + virama + rra) -> nt
+          if (ch === '\u0D7B' && str[i + 1] === '\u0D4D' && str[i + 2] === '\u0D31') {
+            out += 'nt';
+            i += 2;
+            const after = str[i + 1];
+            if (after && ML_MATRA[after]) { out += ML_MATRA[after]; i++; }
+            else if (after === '\u0D4D') { i++; }
+            else { out += 'a'; }
+            continue;
+          }
+          out += ML_CHILLU[ch];
+          continue;
+        }
+        const c = ML_CONS[ch];
+        if (c) {
+          const next = str[i + 1];
+          if (next === '\u0D4D') {
+            const next2 = str[i + 2];
+            if (next2 === '\u200D') {
+              out += c;
+              i += 2;
+              continue;
+            }
+            let conj = null;
+            if (ch === '\u0D28' && next2 === '\u0D31') conj = 'nt';      // ന്റ
+            else if (ch === '\u0D31' && next2 === '\u0D31') conj = 't';  // റ്റ
+            else if (ch === '\u0D19' && next2 === '\u0D19') conj = 'ng'; // ങ്ങ
+            else if (ch === '\u0D19' && next2 === '\u0D15') conj = 'nk'; // ങ്ക
+            else if (ch === '\u0D1E' && next2 === '\u0D1E') conj = 'nj'; // ഞ്ഞ
+            else if (ch === '\u0D1E' && next2 === '\u0D1A') conj = 'nj'; // ഞ്ച
+            else if (ch === '\u0D23' && next2 === '\u0D1F') conj = 'nt'; // ണ്ട
+            else if (ch === '\u0D28' && next2 === '\u0D24') conj = 'nt'; // ന്ത
+            else if (ch === '\u0D2E' && next2 === '\u0D2A') conj = 'mb'; // മ്പ
+            else if (ch === '\u0D15' && next2 === '\u0D37') conj = 'ks'; // ക്ഷ
+            else if (ch === '\u0D1C' && next2 === '\u0D1E') conj = 'kn'; // ജ്ഞ
+            if (conj) {
+              out += conj;
+              i += 2;
+              const after = str[i + 1];
+              if (after && ML_MATRA[after]) { out += ML_MATRA[after]; i++; }
+              else if (after === '\u0D4D') { i++; }
+              else { out += 'a'; }
+              continue;
+            }
+            out += c;
+            i++;
+            continue;
+          }
+          out += c;
+          if (next && ML_MATRA[next]) { out += ML_MATRA[next]; i++; }
+          else { out += 'a'; }
+          continue;
+        }
+        if (ML_MATRA[ch]) { out += ML_MATRA[ch]; continue; }
+        continue;
+      }
+
+      // Devanagari block (U+0900..U+097F)
+      if (code >= 0x0900 && code <= 0x097F) {
+        if (code >= 0x0966 && code <= 0x096F) { out += String(code - 0x0966); continue; }
+        if (ch === '\u0902' || ch === '\u0901') { out += 'm'; continue; }
+        if (ch === '\u0903') { out += 'h'; continue; }
+        if (DEVA_INDEP[ch]) { out += DEVA_INDEP[ch]; continue; }
+        const c = DEVA_CONS[ch];
+        if (c) {
+          const next = str[i + 1];
+          out += c;
+          if (next && DEVA_MATRA[next]) { out += DEVA_MATRA[next]; i++; }
+          else if (next === '\u094D') { i++; }
+          else { out += 'a'; }
+          continue;
+        }
+        if (DEVA_MATRA[ch]) { out += DEVA_MATRA[ch]; continue; }
+        continue;
+      }
+
+      // Tamil block (U+0B80..U+0BFF)
+      if (code >= 0x0B80 && code <= 0x0BFF) {
+        if (TA_INDEP[ch]) { out += TA_INDEP[ch]; continue; }
+        const c = TA_CONS[ch];
+        if (c) {
+          const next = str[i + 1];
+          out += c;
+          if (next && TA_MATRA[next]) { out += TA_MATRA[next]; i++; }
+          else if (next === '\u0BCD') { i++; }
+          else { out += 'a'; }
+          continue;
+        }
+        if (TA_MATRA[ch]) { out += TA_MATRA[ch]; continue; }
+        continue;
+      }
+
+      if (code !== 0x200C && code !== 0x200D) {
+        out += ch;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Maps Romanized or transliterated text into a canonical phonetic key where
+   * spelling variations (e.g. "pathmanabha" / "padmanabha" / "പത്മനാഭമേനോൻ",
+   * "sreekandeswaram" / "sreekanteswaram", "mooloor" / "muloor") converge.
+   */
+  function romanToPhonetic(rawStr) {
+    let s = String(rawStr || '').toLowerCase();
+    if (/[^\x00-\x7F]/.test(s)) {
+      s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+    s = s.replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!s) return '';
+
+    // Protect palatal 'ch'/'chh' with uppercase placeholder 'C' before plain 'c' -> 'k'/'s'.
+    s = s
+      .replace(/chh?/g, 'C')
+      .replace(/ck/g, 'k')
+      .replace(/c(?=[eiy])/g, 's')
+      .replace(/c/g, 'k')
+      .replace(/C/g, 'c')
+      .replace(/zh|lh/g, 'l')
+      .replace(/nh|ny/g, 'nj')
+      .replace(/sh|z/g, 's')
+      .replace(/ph|f/g, 'p')
+      .replace(/bh/g, 'b')
+      .replace(/th|dh|d/g, 't')
+      .replace(/kh|gh|g/g, 'k')
+      .replace(/jh/g, 'j')
+      .replace(/qu/g, 'kv')
+      .replace(/q/g, 'k')
+      .replace(/x/g, 'ks')
+      .replace(/w/g, 'v')
+      // Nasal-stop & palatal assimilation (e.g. thampuran/thamburan,
+      // vidyasamgraham/vidyasangraham, pancha/panja, jnana/gnana)
+      .replace(/m([pb])/g, 'mb')
+      .replace(/m([kt])/g, 'n$1')
+      .replace(/ms/g, 'ns')
+      .replace(/nc/g, 'nj')
+      .replace(/jn/g, 'kn')
+      // Collapse geminate digraphs (ങ്ങ -> nknk -> nk, ഞ്ഞ -> njnj -> nj)
+      .replace(/(?:nk){2,}/g, 'nk')
+      .replace(/(?:nj){2,}/g, 'nj')
+      // Vowel length & Manglish diphthong equivalences
+      .replace(/ee|ea|ei|ie/g, 'i')
+      .replace(/oo/g, 'u')
+      .replace(/ou|au|ow/g, 'o')
+      .replace(/ai|ay|ae/g, 'e')
+      .replace(/([a-z])y(?![aeiou])/g, '$1i')
+      .replace(/om\b/g, 'am')
+      .replace(/(.)\1+/g, '$1');
+    return s;
+  }
+
+  function phoneticKey(str) {
+    if (!str) return '';
+    const src = String(str);
+    return romanToPhonetic(INDIC_SCRIPT_RE.test(src) ? transliterateIndic(src) : src);
+  }
+
+  /**
+   * Secondary relaxed phonetic key collapsing medial e/a, epenthetic iy/y
+   * ("variyar" == "വാര്യർ"), Malayalam syllabic-r "kru"/"kri" ("krushi" == "കൃഷി"),
+   * and trailing samvruthokaram vowels ("panicker" == "പണിക്കർ", "mannathu" == "mannath").
+   */
+  function phoneticLoose(key) {
+    if (!key) return '';
+    return key
+      .replace(/\b([a-z]{3,}?)[uea]\b/g, '$1')
+      .replace(/iy(?=[aeiou])/g, 'y')
+      .replace(/([ktpmhvgns])ru/g, '$1ri')
+      .replace(/e/g, 'a')
+      .replace(/(.)\1+/g, '$1');
+  }
+
+  /**
+   * Builds a compact phonetic token profile for a catalog text string.
+   */
+  function buildPhoneticProfile(text) {
+    const pk = phoneticKey(text);
+    const pl = phoneticLoose(pk);
+    return {
+      pkTokens: pk ? pk.split(' ') : [],
+      plTokens: pl ? pl.split(' ') : [],
+    };
+  }
+
+  /**
+   * Checks whether a single phonetic query token matches an item's token list.
+   * For long compound tokens (len >= 7, e.g. "പത്മനാഭമേനോൻ" -> "patmanabamenon"),
+   * also matches across adjacent item tokens ("പദ്മനാഭ മേനോൻ" -> ["patmanaba", "menon"])
+   * anchored at the start of the first token to prevent cross-word false hits.
+   */
+  function tokenMatchesProfile(qt, qlt, profile) {
+    const pkTokens = profile.pkTokens;
+    const plTokens = profile.plTokens;
+
+    for (let i = 0; i < pkTokens.length; i++) {
+      if (pkTokens[i].includes(qt)) return true;
+    }
+    if (qlt.length >= 3) {
+      for (let i = 0; i < plTokens.length; i++) {
+        if (plTokens[i].includes(qlt)) return true;
+      }
+    }
+    // Compound query matching spaced words (e.g. "പത്മനാഭമേനോൻ" vs "Padmanabha Menon"),
+    // requiring the query to actually span past word 1 into word 2.
+    if (qt.length >= 7) {
+      for (let i = 0; i + 1 < pkTokens.length; i++) {
+        if (pkTokens[i].length < qt.length && (pkTokens[i] + pkTokens[i + 1]).startsWith(qt)) {
+          return true;
+        }
+      }
+      if (qlt.length >= 5) {
+        for (let i = 0; i + 1 < plTokens.length; i++) {
+          if (plTokens[i].length < qlt.length && (plTokens[i] + plTokens[i + 1]).startsWith(qlt)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Matches a normalized/phonetic query phrase against a precomputed profile.
+   * Handles both spaced multi-word queries ("pathmanabha menon" -> "പത്മനാഭമേനോൻ")
+   * and single compound queries ("പത്മനാഭമേനോൻ" -> "K.P. Padmanabha Menon").
+   */
+  function matchesPhoneticQuery(rawQuery, profile) {
+    const qk = phoneticKey(rawQuery);
+    if (!qk) return true;
+    const qTokens = qk.split(' ');
+    const qlTokens = phoneticLoose(qk).split(' ');
+
+    let allMatched = true;
+    for (let i = 0; i < qTokens.length; i++) {
+      if (!tokenMatchesProfile(qTokens[i], qlTokens[i], profile)) {
+        allMatched = false;
+        break;
+      }
+    }
+    if (allMatched) return true;
+
+    // Spaced query matching a single compound Malayalam token ("pathmanabha menon" -> "പത്മനാഭമേനോൻ")
+    if (qTokens.length >= 2) {
+      const joinedPk = qTokens.join('');
+      const joinedPl = qlTokens.join('');
+      for (let i = 0; i < profile.pkTokens.length; i++) {
+        if (profile.pkTokens[i].includes(joinedPk)) return true;
+      }
+      if (joinedPl.length >= 5) {
+        for (let i = 0; i < profile.plTokens.length; i++) {
+          if (profile.plTokens[i].includes(joinedPl)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Splits display text into grapheme-safe segments marked with `{ text, match }`
+   * for active search terms — supporting both direct normalized matches and
+   * cross-script phonetic matches (e.g. "pathmanabha" highlights "പത്മനാഭമേനോൻ",
+   * and "പത്മനാഭമേനോൻ" highlights "Padmanabha" + "Menon") without ever slicing
+   * inside a Malayalam or Indic grapheme cluster.
+   */
+  function splitForHighlight(text, rawTerms) {
+    const str = String(text ?? '');
+    if (!str || !Array.isArray(rawTerms) || rawTerms.length === 0) {
+      return [{ text: str, match: false }];
+    }
+
+    const subTerms = [];
+    const compoundPks = [];
+    for (let i = 0; i < rawTerms.length; i++) {
+      const raw = String(rawTerms[i] || '').trim();
+      if (!raw) continue;
+      const fullPk = phoneticKey(raw);
+      if (fullPk && !fullPk.includes(' ') && fullPk.length >= 7) {
+        compoundPks.push({ pk: fullPk, pl: phoneticLoose(fullPk) });
+      }
+      const words = raw.split(/\s+/);
+      for (let w = 0; w < words.length; w++) {
+        const wd = words[w].replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+        if (wd.length < 2) continue;
+        const norm = normalizeSearchText(wd);
+        const pk = phoneticKey(wd);
+        const pl = phoneticLoose(pk);
+        subTerms.push({ raw: wd, norm, pk, pl });
+      }
+    }
+    if (subTerms.length === 0) {
+      return [{ text: str, match: false }];
+    }
+
+    const parts = str.split(/(\s+)/);
+    const matches = new Array(parts.length).fill(false);
+    const cores = new Array(parts.length).fill(null);
+
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      if (!seg || /^\s+$/.test(seg)) continue;
+      const core = seg.replace(/^[\(\[\{"'“‘–—,:;.]+|[\)\]\}"'”’–—,:;.?!]+$/g, '');
+      if (core.length < 2) continue;
+      const normCore = normalizeSearchText(core);
+      const prof = buildPhoneticProfile(core);
+      cores[i] = { core, normCore, prof };
+
+      for (let t = 0; t < subTerms.length; t++) {
+        const st = subTerms[t];
+        if (st.norm.length >= 2 && normCore.includes(st.norm)) {
+          matches[i] = true;
+          break;
+        }
+        if (st.pk.length >= 3 && tokenMatchesProfile(st.pk, st.pl, prof)) {
+          matches[i] = true;
+          break;
+        }
+      }
+    }
+
+    // Compound single-word query matching two directly adjacent spaced tokens
+    // (e.g. "പത്മനാഭമേനോൻ" matching "Padmanabha" + "Menon"). Require the query
+    // to genuinely span past word 1 into word 2 so an already-complete single-word
+    // match (e.g. "manorama" -> "മനോരമ") never spills onto the following word.
+    if (compoundPks.length > 0) {
+      const wordIdxs = [];
+      for (let i = 0; i < cores.length; i++) {
+        if (cores[i]) wordIdxs.push(i);
+      }
+      for (let w = 0; w + 1 < wordIdxs.length; w++) {
+        const i1 = wordIdxs[w];
+        const i2 = wordIdxs[w + 1];
+        if (i2 !== i1 + 2) continue;
+        const pk1 = cores[i1].prof.pkTokens[0] || '';
+        const pk2 = cores[i2].prof.pkTokens[0] || '';
+        const pl1 = cores[i1].prof.plTokens[0] || '';
+        const pl2 = cores[i2].prof.plTokens[0] || '';
+        if (!pk1 || !pk2) continue;
+        const pairPk = pk1 + pk2;
+        const pairPl = pl1 + pl2;
+        for (let c = 0; c < compoundPks.length; c++) {
+          const cpk = compoundPks[c].pk;
+          const cpl = compoundPks[c].pl;
+          const spansPk = pk1.length < cpk.length && pairPk.startsWith(cpk);
+          const spansPl = cpl.length >= 5 && pl1.length < cpl.length && pairPl.startsWith(cpl);
+          if (spansPk || spansPl) {
+            matches[i1] = true;
+            matches[i2] = true;
+            break;
+          }
+        }
+      }
+    }
+
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      out.push({ text: parts[i], match: matches[i] });
+    }
+    return out;
+  }
+
+  // -------------------------------------------------------------------------
+  // Series & Periodical Coalescing
+  // -------------------------------------------------------------------------
+
+  const ML_MONTHS =
+    'ജനുവരി|ഫെബ്രുവരി|മാർച്ച്|മാര്‍ച്ച്|ഏപ്രിൽ|ഏപ്രില്‍|മേയ്|മെയ്|ജൂൺ|ജൂണ്‍|' +
+    'ജൂലൈ|ഓഗസ്റ്റ്|ആഗസ്റ്റ്|ആഗസ്ത്|സെപ്റ്റംബർ|സെപ്തംബർ|ഒക്ടോബർ|ഒക്ടൊബർ|' +
+    'നവംബർ|ഡിസംബർ|ചിങ്ങം|കന്നി|തുലാം|വൃശ്ചികം|ധനു|മകരം|കുംഭം|മീനം|മേടം|' +
+    'ഇടവം|മിഥുനം|കർക്കടകം|കൎക്കടകം';
+  const EN_MONTHS =
+    'january|february|march|april|may|june|july|august|september|october|' +
+    'november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec';
+  const ML_ORD =
+    'ഒന്നാം|രണ്ടാം|മൂന്നാം|നാലാം|അഞ്ചാം|ആറാം|ഏഴാം|എട്ടാം|ഒമ്പതാം|പത്താം|\\d+[-]?ാം';
+
+  const LEAD_NOISE_RE = /^[\s\u00A0\u200B-\u200F\uFEFF_\-–—:,.;/|\\*•·~+]+/;
+  const LEAD_YEAR_RE =
+    /^[\s\u00A0\u200B-\u200F\uFEFF]*(?:1[5-9]\d{2}|20[0-2]\d)(?:[-–—/](?:1[5-9]\d{2}|20[0-2]\d|\d{2}))?(?![\d\u0D00-\u0D7F])[\s\u00A0\u200B-\u200F\uFEFF_\-–—:,.;/|]*/;
+  const LEAD_MONTH_RE = new RegExp(
+    `^(?:${ML_MONTHS}|${EN_MONTHS})(?:\\s*\\d{1,2})?(?:\\s*[&/,–-]\\s*(?:${ML_MONTHS}|${EN_MONTHS})(?:\\s*\\d{1,2})?)?(?:\\s*\\([^)]{2,24}\\))?[\\s\\u00A0\\u200B-\\u200F\\uFEFF_\\-–—:,]+`,
+    'i'
+  );
+
+  function trimLeadingTitleNoise(str) {
+    return String(str || '')
+      .replace(LEAD_NOISE_RE, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  // Inline volume/part markers followed by author/subtitle (e.g. "History Of Kerala - Volume IV - K.P. Padmanabha Menon")
+  const INLINE_VOL_RE =
+    /\s*[-–—:,]\s*(?:vol(?:ume)?\.?|part\.?|pt\.?|book|bk\.?|grade|standard|std\.?)\s*(?:[\dIVXLCDM]+)\s*(?=[-–—:,])/gi;
+  const INLINE_ML_VOL_RE = new RegExp(
+    `\\s*[-–—:,\\s]+(?:${ML_ORD}\\s+)?(?:വാല്യം|ഭാഗം|പുസ്തകം|ലക്കം|ഖണ്ഡം)(?:\\s*[\\d\\u0D66-\\u0D6F]+)?\\s*(?=[-–—:,])`,
+    'gi'
+  );
+
+  // Volume/part markers followed by a trailing author/editor attribution
+  // (e.g. "Travancore Archeological Series Vol. III-Part. I- K.V. Subrahmanya Aiyar"
+  //  or "Travancore Archaeological Series Vol. 5, Part 1 By A. S. Ramanatha Ayyar").
+  const VOL_WITH_TRAILING_AUTHOR_RE =
+    /[\s,:(\-–—]+(?:vol(?:ume)?s?\.?|part\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*[\dIVXLCDM]+(?:[\s,\-–—./&]+(?:part\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*[\dIVXLCDM]+)*(?:\s*(?:[-–—]+\s*|\s+by\s+)[A-Za-z][A-Za-z.\s,'-]{2,60})$/i;
+
+  // Common archival spelling/typo variants normalized strictly inside the series
+  // grouping key so DLI/legacy typos coalesce with standard titles cleanly.
+  const SERIES_SPELLING_NORMALIZERS = [
+    [/\btrvancore\b/gi, 'travancore'],
+    [/\barcheological\b/gi, 'archaeological'],
+  ];
+
+  // Tail patterns anchored strictly to word/delimiter boundaries so compound
+  // words like "ആഴ്ചപ്പതിപ്പ്" are never clipped mid-word.
+  const SERIES_TAIL_RES = [
+    new RegExp(
+      `(?:^|[\\s,:(\\-–—]+)(?:${ML_ORD}\\s+)?(?:പുസ്തകം|ലക്കം|വാല്യം|ഭാഗം|ഖണ്ഡം|സംപുടം|അദ്ധ്യായം|പതിപ്പ്|പതിപ്പു്|ലക്കങ്ങൾ|വൎഷം|വർഷം|സ്റ്റാൻഡേർഡ്|ക്ലാസ്|ക്ലാസ്സ്|ഗ്രേഡ്|ബുക്ക്|നമ്പർ)(?:\\s*[-–—:.]?\\s*[\\d\\u0D66-\\u0D6Fa-zA-Z\\-–—/.,\\s]*)?$`,
+      'i'
+    ),
+    /(?:^|[\s,:(\-–—]+)(?:\d+(?:st|nd|rd|th)\s+)?(?:vol(?:ume)?s?\.?|no\.?|nos\.?|issue|part\.?|pt\.?|book|bk\.?|num(?:ber)?|edition|ed\.?|edn\.?|grade|standard|std\.?|class|fasc(?:icle)?\.?|tome)(?:\s*[-–—:.#]?\s*(?:[\dIVXLCDM]+(?:\s*[-–—/&,]\s*[\dIVXLCDM]+)*|\d{4})?)\s*\)?$/i,
+    /(?:^|[\s,:(\-–—]+)(?:\d+(?:st|nd|rd|th)\s+)?(?:series|ser\.?)\s*[-–—:.#]?\s*(?:[\dIVXLCDM]+(?:\s*[-–—/&,]\s*[\dIVXLCDM]+)*|\d{4})\s*\)?$/i,
+    new RegExp(
+      `(?:^|[\\s,:(\\-–—]+)(?:${ML_MONTHS}|${EN_MONTHS})(?:\\s+\\d{1,4})?(?:\\s*[-–—:,].*)?$`,
+      'i'
+    ),
+    /(?:^|[\s,:(\-–—]+)(?:1[5-9]\d{2}|20[0-2]\d)(?:\s*[-–—/]\s*(?:\d{2,4}))?\s*\)?$/,
+    /\s*[-–—:,#]+\s*(?:\d{1,4}|[IVX]{1,5})\s*$/,
+    /\s+\d{1,3}\s*$/,
+  ];
+
+  /**
+   * Extracts a canonical series stem, display label, and issue/volume suffix
+   * from a catalog title.
+   *
+   * Example:
+   *   "1896 മലങ്കര ഇടവക പത്രിക പുസ്തകം 5 ലക്കം 2"
+   *     -> { stem: "മലങ്കര ഇടവക പത്രിക", key: "മലങ്കരഇടവകപത്രിക", issueLabel: "പുസ്തകം 5 ലക്കം 2" }
+   */
+  function extractSeriesInfo(title, itemId) {
+    const raw = trimLeadingTitleNoise(title);
+    let s = trimLeadingTitleNoise(raw.replace(LEAD_YEAR_RE, '').replace(LEAD_MONTH_RE, ''));
+    const afterLead = s;
+
+    const strippedAuthorTail = s.replace(VOL_WITH_TRAILING_AUTHOR_RE, '').trim();
+    if (strippedAuthorTail.length >= 6) {
+      s = strippedAuthorTail;
+    }
+
+    s = s.replace(INLINE_VOL_RE, ' ').replace(INLINE_ML_VOL_RE, ' ');
+
+    for (let pass = 0; pass < 4; pass++) {
+      const prev = s;
+      for (let r = 0; r < SERIES_TAIL_RES.length; r++) {
+        const candidate = s.replace(SERIES_TAIL_RES[r], '').trim();
+        if (candidate.length >= 3) {
+          s = candidate;
+        }
+      }
+      s = s.replace(/[\s\-–—:,.;/()\[\]]+$/, '').trim();
+      if (s === prev) break;
+    }
+
+    const displayStem = trimLeadingTitleNoise(s);
+    // Normalize spelling/orthography and optional trailing "മാസിക" for series key
+    // so "കൎമ്മെല കുസുമം" and "കർമ്മെലകുസുമം മാസിക" coalesce cleanly.
+    let normStem = displayStem;
+    for (let i = 0; i < SERIES_SPELLING_NORMALIZERS.length; i++) {
+      normStem = normStem.replace(SERIES_SPELLING_NORMALIZERS[i][0], SERIES_SPELLING_NORMALIZERS[i][1]);
+    }
+    let keyBase = normalizeSearchText(normStem)
+      .replace(/\s+(?:മാസിക|വാരിക|ആഴ്ചപ്പതിപ്പ്|ചിത്രവാരിക|ചിത്രമാസിക)$/u, '')
+      .replace(/[\s\-–—:,.;'"()\[\]/]+/g, '');
+
+    if (keyBase.length < 4) {
+      return {
+        key: `single:${itemId}`,
+        displayTitle: raw,
+        issueLabel: raw,
+      };
+    }
+
+    // Derive concise issue/volume sub-label for expanded rows inside a group.
+    let issueLabel = afterLead;
+    if (displayStem && afterLead.toLowerCase().startsWith(displayStem.toLowerCase())) {
+      const tail = trimLeadingTitleNoise(afterLead.slice(displayStem.length));
+      if (tail) issueLabel = tail;
+    }
+
+    return {
+      key: keyBase,
+      displayTitle: displayStem,
+      issueLabel: issueLabel || raw,
+    };
+  }
+
+  /**
+   * Strips redundant leading punctuation/underscores/dashes/invisible format
+   * characters and any leading publication-year prefix that duplicates the Year
+   * column (e.g. "1940 – ഭാഷാപോഷിണി" -> "ഭാഷാപോഷിണി",
+   * "1959_ഭരതനാട്യം_ബാലസരസ്വതി" -> "ഭരതനാട്യം_ബാലസരസ്വതി",
+   * "1935 \u200C- ലക്ഷ്മീഭായി മാസിക" -> "ലക്ഷ്മീഭായി മാസിക"), while preserving
+   * multi-year spans ("1796-1804 Tellicherry Records"), inflected years
+   * ("2000ാമാണ്ടോടെ..."), and titles starting with a different number/year
+   * ("1961 - 24 വടക്കൻ പാട്ടുകൾ" -> "24 വടക്കൻ പാട്ടുകൾ").
+   */
+  function stripLeadingYearPrefix(title, year) {
+    const raw = trimLeadingTitleNoise(title);
+    if (!raw || year === null || year === undefined) return raw;
+    const yStr = String(year);
+    const re = new RegExp(`^${yStr}(?![\\d\\u0D00-\\u0D7F])`);
+    if (!re.test(raw)) return raw;
+
+    const afterYear = raw.replace(re, '');
+    // Preserve tightly joined ascending multi-year spans (e.g. "1796-1804 ...", "1900/1901 - ...")
+    const spanMatch = afterYear.match(/^[-–—/](1[5-9]\d{2}|20[0-2]\d)(?!\d)/);
+    if (spanMatch && parseInt(spanMatch[1], 10) > Number(year)) {
+      return raw;
+    }
+
+    // Strip ISO-style month qualifier only when explicitly bracketed by dashes (e.g. "1937-06 - സഞ്ജയൻ")
+    const monthMatch = afterYear.match(/^\s*[-–—]\s*(0[1-9]|1[0-2])\s*[-–—]\s*(.+)$/);
+    if (monthMatch && monthMatch[2].trim().length >= 2) {
+      return trimLeadingTitleNoise(monthMatch[2]);
+    }
+
+    const cleaned = trimLeadingTitleNoise(afterYear);
+    return cleaned.length >= 2 ? cleaned : raw;
+  }
+
+  /**
+   * Groups similarly named periodicals, multi-volume books, and serial runs
+   * while preserving the primary sort position of the first matching item in
+   * each series.
+   */
+  function groupSimilarItems(items) {
+    const groupMap = new Map();
+    const ordered = [];
+
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const info = it.seriesInfo || extractSeriesInfo(it.title, it.id);
+      let g = groupMap.get(info.key);
+      if (!g) {
+        g = {
+          key: info.key,
+          title: info.displayTitle || it.title,
+          items: [],
+          minYear: null,
+          maxYear: null,
+          types: new Set(),
+          langs: new Set(),
+          authors: new Set(),
+        };
+        groupMap.set(info.key, g);
+        ordered.push(g);
+      }
+      g.items.push(it);
+      if (it.year !== null) {
+        if (g.minYear === null || it.year < g.minYear) g.minYear = it.year;
+        if (g.maxYear === null || it.year > g.maxYear) g.maxYear = it.year;
+      }
+      g.types.add(it.type);
+      g.langs.add(it.lang);
+      for (let a = 0; a < it.authors.length; a++) {
+        g.authors.add(it.authors[a]);
+      }
+    }
+
+    return ordered;
+  }
+
+  // -------------------------------------------------------------------------
+  // Natural-Language Bibliographic Grammar Parser
+  // -------------------------------------------------------------------------
+
+  function parseSpanNumber(raw) {
+    if (!raw) return null;
+    const clean = raw.toLowerCase().replace(/[-–\s]+/g, '').trim();
+    if (/^\d+$/.test(clean)) return parseInt(clean, 10);
+    if (clean === 'a' || clean === 'an') return 1;
+    if (clean === 'decade' || clean === 'adecade' || clean === 'onedecade') return 10;
+    if (clean === 'twodecades') return 20;
+    if (clean === 'threedecades') return 30;
+    if (clean === 'quartercentury' || clean === 'aquartercentury') return 25;
+    if (clean === 'halfcentury' || clean === 'ahalfcentury' || clean === 'halfacentury') return 50;
+    if (clean === 'century' || clean === 'acentury' || clean === 'onecentury') return 100;
+    if (Object.prototype.hasOwnProperty.call(NUMBER_WORDS, clean)) {
+      return NUMBER_WORDS[clean];
+    }
+    return null;
+  }
+
+  function emptyFilter() {
+    return {
+      types: [],
+      excludeTypes: [],
+      includeUntyped: false,
+      languages: [],
+      excludeLanguages: [],
+      multilingual: false,
+      collections: [],
+      excludeCollections: [],
+      pagesMin: null,
+      pagesMax: null,
+      yearMin: null,
+      yearMax: null,
+      yearSpanAltMax: null,
+      kollavarshamNote: null,
+      authorQuery: '',
+      excludeAuthors: [],
+      script: '',
+      scripts: [],
+      excludeScripts: [],
+      seriesMode: '',
+      seriesKey: '',
+      seriesLabel: '',
+      keywords: [],
+      sortBy: 'year',
+      sortOrder: 'asc',
+      sortExplicit: false,
+      limit: null,
+      parserSource: 'grammar',
+    };
+  }
+
+  function consumePattern(state, regex, handler) {
+    state.text = state.text.replace(regex, function (...args) {
+      const consumed = handler(...args);
+      return consumed === false ? args[0] : ' '.repeat(args[0].length);
+    });
+  }
+
+  function parseWithGrammar(rawQuery) {
+    const result = emptyFilter();
+    if (!rawQuery || !String(rawQuery).trim()) {
+      return result;
+    }
+
+    let working = String(rawQuery)
+      .replace(/[\u0D66-\u0D6F]/g, (ch) => String(ch.charCodeAt(0) - 0x0D66))
+      .replace(/[“”]/g, '"')
+      .replace(/[‘’]/g, "'");
+
+    const quotedPhrases = [];
+    working = working.replace(/"([^"]+)"/g, (_, phrase) => {
+      if (phrase.trim()) quotedPhrases.push(phrase.trim());
+      return ' ';
+    });
+
+    const state = { text: working };
+
+    // Kollavarsham / Malayalam Era conversion (ME + 825 = CE)
+    const kvNotes = [];
+    state.text = state.text.replace(
+      /\b(?:kollavarsham|malayalam\s+era|kollam\s+era|കൊല്ലവർഷം|കൊല്ലവൎഷം|m\.?e\.?|k\.?e\.?)\s*(\d{3,4})\b/gi,
+      (full, yrStr) => {
+        const meYear = parseInt(yrStr, 10);
+        if (meYear >= 500 && meYear <= 1300) {
+          const ceYear = meYear + 825;
+          kvNotes.push(`ME ${meYear} = CE ${ceYear}`);
+          return String(ceYear);
+        }
+        return full;
+      }
+    );
+    if (kvNotes.length) {
+      result.kollavarshamNote = kvNotes.join(', ');
+    }
+
+    // Sort order phrases
+    const sortAscPatterns = [
+      /\b(?:sorted\s+)?(?:in\s+)?(?:the\s+)?(?:increasing|ascending|asc|chronological|forward)\s+(?:time\s+|chronological\s+|publication\s+|year\s+)?(?:order(?:\s+of\s+(?:time|year|publication|date))?|sequence)?\b/gi,
+      /\b(?:sorted\s+)?chronologically\b/gi,
+      /\b(?:from\s+)?(?:oldest|earliest)\s+(?:to\s+(?:newest|latest|most\s+recent)|first|ones?\s+first)\b/gi,
+      /\b(?:by\s+)?(?:year|date|time)\s+(?:ascending|asc|increasing)\b/gi,
+      /(?:^|\s)കാലക്രമത്തിൽ(?=$|\s)/g,
+    ];
+    for (const pat of sortAscPatterns) {
+      consumePattern(state, pat, () => {
+        result.sortBy = 'year';
+        result.sortOrder = 'asc';
+        result.sortExplicit = true;
+      });
+    }
+
+    const sortDescPatterns = [
+      /\b(?:sorted\s+)?(?:in\s+)?(?:the\s+)?(?:decreasing|descending|desc|reverse[\s-]+chronological)\s+(?:time\s+|chronological\s+|publication\s+|year\s+)?(?:order(?:\s+of\s+(?:time|year|publication|date))?|sequence)?\b/gi,
+      /\b(?:from\s+)?(?:newest|latest|most\s+recent)\s+(?:to\s+(?:oldest|earliest)|first|ones?\s+first)\b/gi,
+      /\b(?:by\s+)?(?:year|date|time)\s+(?:descending|desc|decreasing)\b/gi,
+    ];
+    for (const pat of sortDescPatterns) {
+      consumePattern(state, pat, () => {
+        result.sortBy = 'year';
+        result.sortOrder = 'desc';
+        result.sortExplicit = true;
+      });
+    }
+
+    consumePattern(
+      state,
+      /\b(?:sorted\s+)?(?:in\s+)?(?:alphabetical\s+order|alphabetically|by\s+title(?:\s+a\s*(?:to|-)\s*z)?|title\s+a\s*(?:to|-)\s*z)\b/gi,
+      () => {
+        result.sortBy = 'title';
+        result.sortOrder = 'asc';
+        result.sortExplicit = true;
+      }
+    );
+    consumePattern(
+      state,
+      /\b(?:by\s+title\s+(?:descending|desc|z\s*(?:to|-)\s*a)|title\s+z\s*(?:to|-)\s*a|reverse\s+alphabetical(?:\s+order)?)\b/gi,
+      () => {
+        result.sortBy = 'title';
+        result.sortOrder = 'desc';
+        result.sortExplicit = true;
+      }
+    );
+
+    // 3b. Recency ("recently added", "latest additions", "newest 15 additions")
+    const countToken = `(?:\\d{1,3}|${Object.keys(NUMBER_WORDS).join('|')})`;
+    consumePattern(
+      state,
+      new RegExp(
+        `\\b(?:the\\s+)?(?:(?:newest|latest|last|most\\s+recent|recently|newly)\\s+(${countToken})\\s+(?:added|additions?|uploads?|digitized)|(?:${countToken})\\s+(?:most\\s+)?(?:recently|newly)\\s+(?:added|digitized))\\b`,
+        'gi'
+      ),
+      (full, numRaw) => {
+        const m = numRaw || (full.match(/\b(\d{1,3})\b/) || [])[1];
+        const n = parseSpanNumber(m);
+        if (n && n > 0 && n <= 999) result.limit = n;
+        result.sortBy = 'added';
+        result.sortOrder = 'desc';
+        result.sortExplicit = true;
+      }
+    );
+    consumePattern(
+      state,
+      /\b(?:most\s+)?(?:recently\s+added|newly\s+added|recently\s+uploaded|recently\s+digitized|latest\s+additions?|newest\s+additions?|added\s+recently|by\s+date\s+added)\b/gi,
+      () => {
+        result.sortBy = 'added';
+        result.sortOrder = 'desc';
+        result.sortExplicit = true;
+      }
+    );
+
+    // 3c. Page-count bounds & length superlatives
+    // Ranges: "100 to 250 pages", "between 50 and 150 pages", "100-300 pp"
+    consumePattern(
+      state,
+      /\b(?:with\s+|having\s+)?(?:between\s+)?(\d{1,4})\s*(?:to|and|[-–—])\s*(\d{1,4})\s*(?:pages?|pp\.?)\b/gi,
+      (_, p1Str, p2Str) => {
+        const p1 = parseInt(p1Str, 10);
+        const p2 = parseInt(p2Str, 10);
+        if (Number.isNaN(p1) || Number.isNaN(p2)) return false;
+        result.pagesMin = Math.min(p1, p2);
+        result.pagesMax = Math.max(p1, p2);
+      }
+    );
+    // Lower bounds: "over 300 pages", "more than 200 pages", "at least 100 pages", "300+ pages", ">= 200 pages"
+    consumePattern(
+      state,
+      /(?:\b(?:with\s+|having\s+)?(?:over|more\s+than|greater\s+than|above|exceeding)\s+(\d{1,4})\s*(?:pages?|pp\.?)\b|\b(?:with\s+|having\s+)?(?:at\s+least|minimum\s+(?:of\s+)?|min\.?\s*)(\d{1,4})\s*(?:pages?|pp\.?)\b|\b(\d{1,4})\s*\+\s*(?:pages?|pp\.?)\b|(?:>=|≥)\s*(\d{1,4})\s*(?:pages?|pp\.?)\b|(?<!=)>\s*(\d{1,4})\s*(?:pages?|pp\.?)\b)/gi,
+      (_, strict1, inc1, inc2, inc3, strict2) => {
+        const strict = strict1 || strict2;
+        const inc = inc1 || inc2 || inc3;
+        if (strict) {
+          const n = parseInt(strict, 10);
+          if (!Number.isNaN(n)) result.pagesMin = n + 1;
+        } else if (inc) {
+          const n = parseInt(inc, 10);
+          if (!Number.isNaN(n)) result.pagesMin = n;
+        }
+      }
+    );
+    // Upper bounds: "under 50 pages", "less than 100 pages", "at most 40 pages", "up to 50 pages", "< 30 pages"
+    consumePattern(
+      state,
+      /(?:\b(?:with\s+|having\s+)?(?:under|less\s+than|fewer\s+than|below)\s+(\d{1,4})\s*(?:pages?|pp\.?)\b|\b(?:with\s+|having\s+)?(?:at\s+most|up\s+to|maximum\s+(?:of\s+)?|max\.?\s*|no\s+more\s+than)\s*(\d{1,4})\s*(?:pages?|pp\.?)\b|(?:<=|≤)\s*(\d{1,4})\s*(?:pages?|pp\.?)\b|(?<!=)<\s*(\d{1,4})\s*(?:pages?|pp\.?)\b)/gi,
+      (_, strict1, inc1, inc2, strict2) => {
+        const strict = strict1 || strict2;
+        const inc = inc1 || inc2;
+        if (strict) {
+          const n = parseInt(strict, 10);
+          if (!Number.isNaN(n)) result.pagesMax = Math.max(1, n - 1);
+        } else if (inc) {
+          const n = parseInt(inc, 10);
+          if (!Number.isNaN(n)) result.pagesMax = n;
+        }
+      }
+    );
+    // Explicit page sorting: "by pages", "by page count", "most pages", "fewest pages"
+    consumePattern(
+      state,
+      /\b(?:sorted\s+)?(?:by\s+)?(?:most\s+pages|pages?\s+(?:descending|desc|high\s+to\s+low)|page\s+count(?:\s+(?:descending|desc))?)\b/gi,
+      () => {
+        result.sortBy = 'pages';
+        result.sortOrder = 'desc';
+        result.sortExplicit = true;
+      }
+    );
+    consumePattern(
+      state,
+      /\b(?:sorted\s+)?(?:by\s+)?(?:fewest\s+pages|least\s+pages|pages?\s+(?:ascending|asc|low\s+to\s+high)|page\s+count\s+(?:ascending|asc))\b/gi,
+      () => {
+        result.sortBy = 'pages';
+        result.sortOrder = 'asc';
+        result.sortExplicit = true;
+      }
+    );
+
+    // Counted page-length superlatives: "longest 10 books", "shortest 5 periodicals"
+    consumePattern(
+      state,
+      new RegExp(
+        `\\b(?:the\\s+)?(longest|thickest|largest|biggest|shortest|thinnest|slimmest)\\s+(${countToken})\\b`,
+        'gi'
+      ),
+      (_, kind, numRaw) => {
+        const n = parseSpanNumber(numRaw);
+        if (!n || n <= 0 || n > 999) return false;
+        result.limit = n;
+        const k = kind.toLowerCase();
+        result.sortBy = 'pages';
+        result.sortOrder =
+          k === 'shortest' || k === 'thinnest' || k === 'slimmest' ? 'asc' : 'desc';
+        result.sortExplicit = true;
+      }
+    );
+
+    // 4a. Counted limits: "oldest 15", "first five", "latest 3", "last ten", "top 20"
+    consumePattern(
+      state,
+      new RegExp(
+        `\\b(?:the\\s+)?(oldest|earliest|newest|latest|most\\s+recent|first|last|top)\\s+(${countToken})\\b`,
+        'gi'
+      ),
+      (_, kind, numRaw) => {
+        const n = parseSpanNumber(numRaw);
+        if (!n || n <= 0 || n > 999) return false;
+        result.limit = n;
+        const k = kind.toLowerCase();
+        if (k === 'oldest' || k === 'earliest' || k === 'first') {
+          result.sortBy = 'year';
+          result.sortOrder = 'asc';
+          result.sortExplicit = true;
+        } else if (k === 'newest' || k === 'latest' || k === 'last' || k.startsWith('most')) {
+          result.sortBy = 'year';
+          result.sortOrder = 'desc';
+          result.sortExplicit = true;
+        }
+      }
+    );
+
+    // 4b. Singular chronological & page-length superlatives (no explicit count -> limit = 1):
+    // e.g. "first book written by gundert", "longest Malayalam book", "shortest periodical"
+    const preAdj =
+      '(?:(?:malayalam|english|sanskrit|hindi|tamil|kannada|latin|arabic|german|portuguese|urdu|hebrew|bilingual|multilingual|non[-\\s]+\\w+|featured|rare|printed|published|recorded|known|surviving|digitized|available|extant)\\s+){0,2}';
+    const singularNoun =
+      '(?:book|textbook|volume|periodical|magazine|journal|manuscript|palm[-\\s]?leaf|newspaper|daily|map|atlas|audio|recording|image|photo|photograph|video|film|work|document|item|publication|edition|issue|record|entry|novel|dictionary|poem|play|pamphlet|biography|songbook|reader|text|translation|one)';
+    const pluralNoun =
+      '(?:books|textbooks|volumes|periodicals|magazines|journals|manuscripts|newspapers|dailies|maps|atlases|audios|recordings|images|photos|photographs|videos|films|works|documents|items|publications|editions|issues|records|entries|novels|dictionaries|poems|plays|pamphlets|biographies|songbooks|readers|texts|translations|ones)';
+
+    if (result.limit === null) {
+      consumePattern(
+        state,
+        new RegExp(
+          `\\b(?:the\\s+)?(longest|thickest|shortest|thinnest|slimmest)\\b(?=\\s+${preAdj}${singularNoun}\\b)`,
+          'gi'
+        ),
+        (_, kind) => {
+          const k = kind.toLowerCase();
+          result.limit = 1;
+          result.sortBy = 'pages';
+          result.sortOrder =
+            k === 'shortest' || k === 'thinnest' || k === 'slimmest' ? 'asc' : 'desc';
+          result.sortExplicit = true;
+        }
+      );
+    }
+    consumePattern(
+      state,
+      new RegExp(
+        `\\b(?:the\\s+)?(longest|thickest|shortest|thinnest|slimmest)\\b(?=\\s+${preAdj}${pluralNoun}\\b)`,
+        'gi'
+      ),
+      (_, kind) => {
+        const k = kind.toLowerCase();
+        result.sortBy = 'pages';
+        result.sortOrder =
+          k === 'shortest' || k === 'thinnest' || k === 'slimmest' ? 'asc' : 'desc';
+        result.sortExplicit = true;
+      }
+    );
+
+    if (result.limit === null) {
+      consumePattern(
+        state,
+        new RegExp(
+          `\\b(?:the\\s+)?(oldest|earliest|first|newest|latest|last|most\\s+recent)\\b(?=\\s+${preAdj}${singularNoun}\\b)`,
+          'gi'
+        ),
+        (_, kind) => {
+          const k = kind.toLowerCase();
+          result.limit = 1;
+          result.sortBy = 'year';
+          result.sortOrder =
+            k === 'oldest' || k === 'earliest' || k === 'first' ? 'asc' : 'desc';
+          result.sortExplicit = true;
+        }
+      );
+    }
+
+    // 4c. Plural chronological superlative (sorts all matches without limiting to 1):
+    // e.g. "oldest books by gundert", "latest periodicals"
+    consumePattern(
+      state,
+      new RegExp(
+        `\\b(?:the\\s+)?(oldest|earliest|newest|latest|most\\s+recent)\\b(?=\\s+${preAdj}${pluralNoun}\\b)`,
+        'gi'
+      ),
+      (_, kind) => {
+        const k = kind.toLowerCase();
+        result.sortBy = 'year';
+        result.sortOrder = k === 'oldest' || k === 'earliest' ? 'asc' : 'desc';
+        result.sortExplicit = true;
+      }
+    );
+
+    // Temporal spans, ranges, centuries, decades, and bounds
+    const spanToken = `(?:\\d{1,3}|a\\s+decade|one\\s+decade|two\\s+decades|three\\s+decades|(?:a\\s+)?quarter\\s+century|(?:a\\s+|half\\s+a\\s+)?half[-\\s]+century|(?:a\\s+|one\\s+)?century|${Object.keys(NUMBER_WORDS).join('|')})`;
+
+    consumePattern(
+      state,
+      new RegExp(
+        `\\b(?:from|starting(?:\\s+in|\\s+from)?|beginning(?:\\s+in|\\s+from)?|since|in)?\\s*(1[4-9]\\d{2}|20[0-2]\\d)\\s*(?:onwards?|onward|and\\s+onwards?)?\\s*(?:for|over|spanning|across|covering|during\\s+the\\s+next)\\s+(?:the\\s+next\\s+|a\\s+period\\s+of\\s+)?(${spanToken})(?:[-\\s]+(?:years?|yrs?))?\\b`,
+        'gi'
+      ),
+      (_, startStr, durRaw) => {
+        const startYear = parseInt(startStr, 10);
+        const span = parseSpanNumber(durRaw);
+        if (!span || span <= 0) return false;
+        result.yearMin = startYear;
+        result.yearMax = startYear + span - 1;
+        result.yearSpanAltMax = startYear + span;
+      }
+    );
+
+    if (result.yearMin === null) {
+      consumePattern(
+        state,
+        new RegExp(
+          `\\b(?:for\\s+|over\\s+|spanning\\s+)?(${spanToken})(?:[-\\s]+(?:years?|yrs?))?\\s+(?:from|starting(?:\\s+in|\\s+from)?|beginning(?:\\s+in|\\s+from)?|after|following)\\s+(1[4-9]\\d{2}|20[0-2]\\d)(?:\\s+onwards?|\\s+onward)?\\b`,
+          'gi'
+        ),
+        (full, durRaw, startStr) => {
+          const startYear = parseInt(startStr, 10);
+          const span = parseSpanNumber(durRaw);
+          if (!span || span <= 0) return false;
+          const isStrictAfter = /\b(?:after|following)\b/i.test(full);
+          result.yearMin = startYear;
+          result.yearMax = isStrictAfter ? startYear + span : startYear + span - 1;
+          result.yearSpanAltMax = isStrictAfter ? startYear + span - 1 : startYear + span;
+        }
+      );
+    }
+
+    if (result.yearMin === null) {
+      consumePattern(
+        state,
+        new RegExp(
+          `\\b(?:for\\s+|in\\s+the\\s+|within\\s+)?(${spanToken})(?:[-\\s]+(?:years?|yrs?))?\\s+(?:before|prior\\s+to|leading\\s+up\\s+to|preceding)\\s+(1[4-9]\\d{2}|20[0-2]\\d)\\b`,
+          'gi'
+        ),
+        (_, durRaw, endStr) => {
+          const endYear = parseInt(endStr, 10);
+          const span = parseSpanNumber(durRaw);
+          if (!span || span <= 0) return false;
+          result.yearMin = endYear - span;
+          result.yearMax = endYear - 1;
+          result.yearSpanAltMax = endYear;
+        }
+      );
+    }
+
+    if (result.yearMin === null && result.yearMax === null) {
+      consumePattern(
+        state,
+        /\b(?:between|from|during|in)?\s*(1[4-9]\d{2}|20[0-2]\d)\s*(?:to|and|through|thru|until|till|up\s+to|[-–—])\s*(1[4-9]\d{2}|20[0-2]\d)\b/gi,
+        (_, y1Str, y2Str) => {
+          const y1 = parseInt(y1Str, 10);
+          const y2 = parseInt(y2Str, 10);
+          result.yearMin = Math.min(y1, y2);
+          result.yearMax = Math.max(y1, y2);
+        }
+      );
+    }
+
+    // Centuries in "1800s"/"1900s" form (XX00s for 1500..1900 -> 100-year span)
+    // and decades ("1890s", "1920s", "2000s" -> 10-year span).
+    if (result.yearMin === null && result.yearMax === null) {
+      consumePattern(
+        state,
+        /\b(?:(?:in|from|during|of)\s+(?:the\s+)?)?(?:(early|mid|middle|late)[-\s]+)?(1[5-9]\d0|20[0-2]0)'?s\b/gi,
+        (_, part, decStr) => {
+          const dec = parseInt(decStr, 10);
+          const p = (part || '').toLowerCase();
+          const isCenturyForm = dec % 100 === 0 && dec < 2000;
+          if (isCenturyForm) {
+            if (p === 'early') {
+              result.yearMin = dec;
+              result.yearMax = dec + 33;
+            } else if (p === 'mid' || p === 'middle') {
+              result.yearMin = dec + 34;
+              result.yearMax = dec + 66;
+            } else if (p === 'late') {
+              result.yearMin = dec + 67;
+              result.yearMax = dec + 99;
+            } else {
+              result.yearMin = dec;
+              result.yearMax = dec + 99;
+              result.yearSpanAltMax = dec + 9;
+            }
+          } else if (p === 'early') {
+            result.yearMin = dec;
+            result.yearMax = dec + 3;
+          } else if (p === 'mid' || p === 'middle') {
+            result.yearMin = dec + 4;
+            result.yearMax = dec + 6;
+          } else if (p === 'late') {
+            result.yearMin = dec + 7;
+            result.yearMax = dec + 9;
+          } else {
+            result.yearMin = dec;
+            result.yearMax = dec + 9;
+          }
+        }
+      );
+    }
+
+    if (result.yearMin === null && result.yearMax === null) {
+      consumePattern(
+        state,
+        /\b(?:in\s+the\s+|from\s+the\s+|of\s+the\s+)?(?:(early|mid|middle|late)[-\s]+)?(1[5-9]|20|21)(?:st|nd|rd|th)[-\s]+century\b/gi,
+        (_, part, centStr) => {
+          const c = parseInt(centStr, 10);
+          const base = (c - 1) * 100;
+          const p = (part || '').toLowerCase();
+          if (p === 'early') {
+            result.yearMin = base + 1;
+            result.yearMax = base + 33;
+          } else if (p === 'mid' || p === 'middle') {
+            result.yearMin = base + 34;
+            result.yearMax = base + 66;
+          } else if (p === 'late') {
+            result.yearMin = base + 67;
+            result.yearMax = Math.min(base + 100, CURRENT_YEAR);
+          } else {
+            result.yearMin = base + 1;
+            result.yearMax = Math.min(base + 100, CURRENT_YEAR);
+          }
+        }
+      );
+    }
+
+    consumePattern(state, /\b(?:pre[-\s]?independence|before\s+independence)\b/gi, () => {
+      if (result.yearMax === null) result.yearMax = 1947;
+    });
+    consumePattern(state, /\b(?:post[-\s]?independence|after\s+independence)\b/gi, () => {
+      if (result.yearMin === null) result.yearMin = 1947;
+    });
+
+    if (result.yearMin === null && result.yearMax === null) {
+      consumePattern(
+        state,
+        /\b(?:around|circa|ca\.?|c\.)\s*(1[4-9]\d{2}|20[0-2]\d)\b/gi,
+        (_, yStr) => {
+          const y = parseInt(yStr, 10);
+          result.yearMin = y - 2;
+          result.yearMax = y + 2;
+        }
+      );
+    }
+
+    consumePattern(
+      state,
+      /(?:>=|≥|\b(?:from|since|starting(?:\s+in|\s+from)?)\s+(1[4-9]\d{2}|20[0-2]\d)\s+(?:onwards?|onward|and\s+later|or\s+later)|\b(1[4-9]\d{2}|20[0-2]\d)\s+(?:onwards?|onward|and\s+later|or\s+later|\+)|\b(?:since)\s+(1[4-9]\d{2}|20[0-2]\d)\b|(?:>=|≥)\s*(1[4-9]\d{2}|20[0-2]\d)\b)/gi,
+      (_, y1, y2, y3, y4) => {
+        const y = parseInt(y1 || y2 || y3 || y4, 10);
+        if (!Number.isNaN(y)) result.yearMin = y;
+      }
+    );
+
+    consumePattern(
+      state,
+      /(?:\b(?:after|later\s+than|newer\s+than|post[-\s]?)\s*(1[4-9]\d{2}|20[0-2]\d)\b|(?<!=)>\s*(1[4-9]\d{2}|20[0-2]\d)\b)/gi,
+      (_, y1, y2) => {
+        const y = parseInt(y1 || y2, 10);
+        if (!Number.isNaN(y)) result.yearMin = y + 1;
+      }
+    );
+
+    consumePattern(
+      state,
+      /(?:\b(?:before|prior\s+to|earlier\s+than|older\s+than|pre[-\s]?)\s*(1[4-9]\d{2}|20[0-2]\d)\b|(?<!=)<\s*(1[4-9]\d{2}|20[0-2]\d)\b)/gi,
+      (_, y1, y2) => {
+        const y = parseInt(y1 || y2, 10);
+        if (!Number.isNaN(y)) result.yearMax = y - 1;
+      }
+    );
+
+    consumePattern(
+      state,
+      /(?:\b(?:up\s+to|until|till|through|on\s+or\s+before|no\s+later\s+than)\s+(1[4-9]\d{2}|20[0-2]\d)\b|(?:<=|≤)\s*(1[4-9]\d{2}|20[0-2]\d)\b)/gi,
+      (_, y1, y2) => {
+        const y = parseInt(y1 || y2, 10);
+        if (!Number.isNaN(y)) result.yearMax = y;
+      }
+    );
+
+    if (result.yearMin === null && result.yearMax === null) {
+      consumePattern(
+        state,
+        /\b(?:(?:published|printed|released|written|issued)?\s*(?:in|from|of|year)\s+)?(1[4-9]\d{2}|20[0-2]\d)\b/i,
+        (_, yStr) => {
+          const y = parseInt(yStr, 10);
+          result.yearMin = y;
+          result.yearMax = y;
+        }
+      );
+    }
+
+    // Bilingual / multilingual works (records carrying 2+ languages)
+    consumePattern(
+      state,
+      /\b(?:bilingual|multilingual|multi[-\s]?lingual|dual[-\s]?language|polyglot)\b/gi,
+      () => {
+        result.multilingual = true;
+      }
+    );
+
+    // Language negations (run before curated collections so "non-Malayalam ..." is preserved)
+    const langMatchers = [
+      { code: 'ml', pat: /\b(?:malayalam|malayala|മലയാളം|മലയാള)\b/gi },
+      { code: 'en', pat: /\b(?:english|ഇംഗ്ലീഷ്)\b/gi },
+      { code: 'sa', pat: /\b(?:sanskrit|samskritam|സംസ്കൃതം)\b/gi },
+      { code: 'hi', pat: /\b(?:hindi|ഹിന്ദി)\b/gi },
+      { code: 'ta', pat: /\b(?:tamil|തമിഴ്)\b/gi },
+      { code: 'kn', pat: /\b(?:kannada|കന്നഡ)\b/gi },
+      { code: 'la', pat: /\b(?:latin|ലാറ്റിൻ)\b/gi },
+      { code: 'ar', pat: /\b(?:arabic|അറബി|അറബിക്)\b/gi },
+      { code: 'de', pat: /\b(?:german|ജർമ്മൻ)\b/gi },
+      { code: 'pt', pat: /\b(?:portuguese|പോർച്ചുഗീസ്)\b/gi },
+      { code: 'ur', pat: /\b(?:urdu|ഉർദു)\b/gi },
+      { code: 'he', pat: /\b(?:hebrew|ഹീബ്രു)\b/gi },
+      { code: 'fr', pat: /\b(?:french|ഫ്രഞ്ച്)\b/gi },
+      { code: 'syr', pat: /\b(?:syriac|സുറിയാനി)\b/gi },
+      { code: 'kok', pat: /\b(?:konkani|കൊങ്കണി)\b/gi },
+      { code: 'si', pat: /\b(?:sinhala|sinhalese|സിംഹള)\b/gi },
+      { code: 'bn', pat: /\b(?:bengali|ബംഗാളി)\b/gi },
+    ];
+
+    for (const { code, pat } of langMatchers) {
+      const negPat = new RegExp(
+        `\\b(?:non[-\\s]+|(?:not|except|excluding|other\\s+than)(?:\\s+in)?)\\s*${pat.source}`,
+        'gi'
+      );
+      consumePattern(state, negPat, () => {
+        if (!result.excludeLanguages.includes(code)) {
+          result.excludeLanguages.push(code);
+        }
+      });
+    }
+
+    // Curated archive collections (multi-word specific collections first; single-word
+    // genre collections guarded against "about/on <topic>" so keyword queries stay intact)
+    const collectionMatchers = [
+      {
+        cid: '901',
+        pat: /(?:(?<=^|\s)(?:featured\s+(?:documents?|items?|works?|records?|shelf)|(?<!\b(?:about|on|regarding|containing|titled|called)\s+)featured(?=\s+(?:books?|volumes?|periodicals?|manuscripts?|malayalam|english|sanskrit|in|from|before|after|oldest|newest|$))|തിരഞ്ഞെടുത്ത\s+രേഖകൾ)(?=$|\s|[.,;!?]))/gi,
+      },
+      {
+        cid: '902',
+        pat: /(?:(?<=^|\s)(?:rare\s+(?:documents?|items?|works?|records?|shelf)|(?<!\b(?:about|on|regarding|containing|titled|called)\s+)rare(?=\s+(?:books?|volumes?|periodicals?|manuscripts?|malayalam|english|sanskrit|in|from|before|after|oldest|newest|$))|അപൂർവ്വ\s+രേഖകൾ)(?=$|\s|[.,;!?]))/gi,
+      },
+      { cid: '81', pat: /\b(?:kerala\s+)?sunday\s+school\s+textbooks?\b/gi },
+      { cid: '63', pat: /(?:(?<=^|\s)(?:gundert\s+legacy(?:\s+project)?|ഗുണ്ടർട്ട്\s+പൈതൃക\s+പദ്ധതി)(?=$|\s|[.,;!?]))/gi },
+      { cid: '72', pat: /(?:(?<=^|\s)(?:travancore\s+government\s+records?|തിരുവിതാംകൂർ\s+സർക്കാർ\s+രേഖകൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '70', pat: /(?:(?<=^|\s)(?:kerala\s+government\s+records?|കേരള\s+സർക്കാർ\s+രേഖകൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '68', pat: /(?:(?<=^|\s)(?:kerala\s+election\s+(?:documents?|records?)|കേരള\s+തിരഞ്ഞെടുപ്പ്\s+രേഖകൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '55', pat: /\bdharmaram(?:\s+college)?\s+library\b/gi },
+      { cid: '83', pat: /\b(?:university\s+of\s+madras|madras\s+university)(?:\s+collection)?\b/gi },
+      { cid: '90', pat: /\bkottayam\s+public\s+library\b/gi },
+      { cid: '77', pat: /\bsyro[-\s]?malabar\s+church(?:\s+(?:documents?|records?))?\b/gi },
+      { cid: '78', pat: /\b(?:malankara\s+)?mar\s*thoma(?:\s+syrian)?\s+church(?:\s+(?:documents?|records?))?\b/gi },
+      { cid: '66', pat: /\bmount\s+carmel\s+college(?:\s+(?:documents?|records?))?\b/gi },
+      { cid: '96', pat: /\bulloor\s+memorial\b/gi },
+      { cid: '58', pat: /(?:(?<=^|\s)(?:film\s+songbooks?|സിനിമാ\s+പാട്ടുപുസ്തകങ്ങൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '69', pat: /(?:(?<=^|\s)(?:school\s+readers?|സ്കൂൾ\s+വായനാപാഠാവലികൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '64', pat: /(?:(?<=^|\s)(?:malayalam\s+linguistics|മലയാള\s+ഭാഷാശാസ്ത്രം)(?=$|\s|[.,;!?]))/gi },
+      { cid: '62', pat: /(?:(?<=^|\s)(?:(?:kerala\s+)?commemorative\s+volumes?|(?<!\b(?:about|on|regarding|containing|titled|called)\s+)souvenirs|കേരള\s+സ്മരണികകൾ|സ്മരണികകൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '84', pat: /(?:(?<=^|\s)(?:(?<!\b(?:about|on|regarding|containing|titled|called)\s+)short\s+stories|ചെറുകഥകൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '87', pat: /(?:(?<=^|\s)(?:critical\s+studies|നിരൂപണങ്ങൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '94', pat: /(?:(?<=^|\s)(?:essays\s+and\s+articles|പ്രബന്ധങ്ങളും\s+ലേഖനങ്ങളും)(?=$|\s|[.,;!?]))/gi },
+      { cid: '86', pat: /(?:(?<=^|\s)(?:malayalam\s+novels?|(?<!\b(?:about|on|regarding|containing|titled|called)\s+)novels|മലയാള\s+നോവലുകൾ|നോവലുകൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '75', pat: /(?:(?<=^|\s)(?:malayalam\s+poetry|(?<!\b(?:about|on|regarding|containing|titled|called)\s+)(?:poetry|poems)|മലയാള\s+കവിതകൾ|കവിതകൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '76', pat: /(?:(?<=^|\s)(?:biographies\s+in\s+malayalam|malayalam\s+biographies|(?<!\b(?:about|on|regarding|containing|titled|called)\s+)biographies|മലയാള\s+ജീവചരിത്രങ്ങൾ|ജീവചരിത്രങ്ങൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '85', pat: /(?:(?<=^|\s)(?:(?<!\b(?:about|on|regarding|containing|titled|called)\s+)(?:plays|dramas)|നാടകങ്ങൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '80', pat: /(?:(?<=^|\s)(?:(?<!\b(?:about|on|regarding|containing|titled|called)\s+)pamphlets?|ലഘുലേഖകൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '88', pat: /(?:(?<=^|\s)(?:(?<!\b(?:about|on|regarding|containing|titled|called)\s+)rationalism|യുക്തിവാദം)(?=$|\s|[.,;!?]))/gi },
+      { cid: '52', pat: /(?:(?<=^|\s)(?:(?<!\b(?:about|on|regarding|containing|titled|called)\s+)textbooks?|പാഠപുസ്തകങ്ങൾ)(?=$|\s|[.,;!?]))/gi },
+      { cid: '82', pat: /(?:(?<=^|\s)(?:(?<!\b(?:about|on|regarding|containing|titled|called)\s+)dictionaries|നിഘണ്ടുക്കൾ)(?=$|\s|[.,;!?]))/gi },
+    ];
+
+    for (const { cid, pat } of collectionMatchers) {
+      consumePattern(state, pat, () => {
+        if (!result.collections.includes(cid)) {
+          result.collections.push(cid);
+        }
+      });
+    }
+
+    for (const { code, pat } of langMatchers) {
+      const posPat = new RegExp(`(?:\\bin\\s+)?${pat.source}(?:\\s+language)?`, 'gi');
+      consumePattern(state, posPat, () => {
+        if (!result.languages.includes(code)) {
+          result.languages.push(code);
+        }
+      });
+    }
+
+    // Media type filters
+    const typeMatchers = [
+      { type: 'book', pat: /(?:(?<=^|\s)(?:books?|volumes?|പുസ്തകങ്ങൾ|പുസ്തകം|ഗ്രന്ഥങ്ങൾ|ഗ്രന്ഥം)(?=$|\s|[.,;!?]))/gi },
+      { type: 'periodical', pat: /(?:(?<=^|\s)(?:periodicals?|magazines?|journals?|മാസികകൾ|മാസിക|ആനുകാലികങ്ങൾ|ആനുകാലികം)(?=$|\s|[.,;!?]))/gi },
+      { type: 'manuscript', pat: /(?:(?<=^|\s)(?:manuscripts?|palm[-\s]?leaf(?:\s+manuscripts?)?|താളിയോലകൾ|താളിയോല|കൈയെഴുത്തുപ്രതികൾ|കൈയെഴുത്തുപ്രതി)(?=$|\s|[.,;!?]))/gi },
+      { type: 'newspaper', pat: /(?:(?<=^|\s)(?:newspapers?|dailies|പത്രങ്ങൾ|പത്രം|വർത്തമാനപ്പത്രം)(?=$|\s|[.,;!?]))/gi },
+      { type: 'map', pat: /(?:(?<=^|\s)(?:maps?|atlases|ഭൂപടങ്ങൾ|ഭൂപടം)(?=$|\s|[.,;!?]))/gi },
+      { type: 'audio', pat: /(?:(?<=^|\s)(?:audios?|audio\s+recordings?|recordings?|ശബ്ദരേഖകൾ|ശബ്ദം)(?=$|\s|[.,;!?]))/gi },
+      { type: 'image', pat: /(?:(?<=^|\s)(?:images?|photographs?|photos?|pictures?|ചിത്രങ്ങൾ|ചിത്രം)(?=$|\s|[.,;!?]))/gi },
+      { type: 'video', pat: /(?:(?<=^|\s)(?:videos?|films?|വീഡിയോ)(?=$|\s|[.,;!?]))/gi },
+    ];
+
+    for (const { type, pat } of typeMatchers) {
+      consumePattern(state, pat, () => {
+        if (!result.types.includes(type)) {
+          result.types.push(type);
+        }
+      });
+    }
+
+    consumePattern(
+      state,
+      /\b(?:items?|documents?|works?|publications?|records?|entries|scans?|collections?)\b/gi,
+      () => {}
+    );
+
+    // Author phrase extraction
+    consumePattern(
+      state,
+      /\b(?:written\s+by|authored\s+by|translated\s+by|edited\s+by|compiled\s+by|by)\s+([A-Za-z\u0D00-\u0D7F][A-Za-z\u0D00-\u0D7F.\s'-]{1,45}?)(?=\s+(?:about|on|regarding|containing|titled|called|with|in|from|during|between|before|after|since|up|until|published|printed|released|written|sorted|ordered|oldest|newest|latest|earliest|chronologically|alphabetically|and\s+(?:published|printed))|$|[.,;!?])/i,
+      (_, authorRaw) => {
+        const cleaned = authorRaw.trim().replace(/[.,;!?]+$/, '');
+        if (!cleaned) return false;
+        result.authorQuery = cleaned;
+      }
+    );
+
+    let remainder = state.text
+      .replace(/[.,;!?()[\]]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const STOPWORDS = new Set([
+      'a', 'an', 'all', 'and', 'any', 'are', 'archive', 'as', 'at',
+      'about', 'authored', 'available', 'be', 'been', 'can', 'called',
+      'compiled', 'containing', 'created', 'dated', 'did', 'display', 'do',
+      'does', 'during', 'edited', 'ever', 'every', 'fetch', 'filter', 'find',
+      'for', 'from', 'get', 'give', 'gpura', 'granthappura', 'granthapura',
+      'has', 'have', 'how', 'i', 'in', 'into', 'is', 'it', 'its', 'list',
+      'looking', 'made', 'many', 'me', 'much', 'my', 'named', 'of', 'on',
+      'only', 'or', 'order', 'ordered', 'please', 'printed', 'produced',
+      'published', 'related', 'released', 'results', 'search', 'show',
+      'showing', 'since', 'sort', 'sorted', 'tell', 'that', 'the', 'their',
+      'there', 'these', 'those', 'time', 'titled', 'to', 'translated',
+      'want', 'was', 'were', 'what', 'which', 'who', 'with', 'written',
+      'wrote', 'year', 'years', 'you',
+    ]);
+
+    const residualTokens = [];
+    for (const tok of remainder.split(' ')) {
+      const cleanTok = tok.replace(/^['-]+|['-]+$/g, '').replace(/'s$/i, '');
+      if (!cleanTok) continue;
+      if (STOPWORDS.has(cleanTok.toLowerCase())) continue;
+      residualTokens.push(cleanTok);
+    }
+
+    result.keywords = [...quotedPhrases, ...residualTokens];
+    return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // Page / PDF Annotation & Viewport Permalink Codec (normalized 0..1000)
+  // -------------------------------------------------------------------------
+
+  const VALID_ANNOT_TYPES = new Set(['b', 'u', 'a', 't']);
+  const VALID_ANNOT_COLORS = new Set(['r', 's', 't', 'k']);
+  const MAX_ANNOTATIONS = 80;
+  const MAX_ANNOT_TEXT_LEN = 160;
+
+  function clampNormCoord(v) {
+    const n = Math.round(Number(v));
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(0, Math.min(1000, n));
+  }
+
+  function clampCurve(v) {
+    const n = Math.round(Number(v));
+    if (!Number.isFinite(n)) return 0;
+    return Math.max(-250, Math.min(250, n));
+  }
+
+  function encodeAnnotText(str) {
+    const clean = String(str || '').replace(/\r\n/g, '\n').trim().slice(0, MAX_ANNOT_TEXT_LEN);
+    if (!clean) return '';
+    const bytes = new TextEncoder().encode(clean);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '.').replace(/=+$/, '');
+  }
+
+  function decodeAnnotText(enc) {
+    if (!enc || typeof enc !== 'string' || !/^[A-Za-z0-9.-]+$/.test(enc)) return '';
+    try {
+      const std = enc.replace(/-/g, '+').replace(/\./g, '/');
+      const pad = std.length % 4 ? '='.repeat(4 - (std.length % 4)) : '';
+      const bin = atob(std + pad);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new TextDecoder().decode(bytes).replace(/\r\n/g, '\n').trim().slice(0, MAX_ANNOT_TEXT_LEN);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /**
+   * Serializes document page annotations into a compact URL-safe string using
+   * strictly RFC 3986 unreserved characters so URLSearchParams never percent-encodes it.
+   * Scan mark:       "<page>-<b|u|a>.<x1>.<y1>.<x2>.<y2>.<color>"
+   * OCR mark:        "<page>-o<b|u|a>.<x1>.<y1>.<x2>.<y2>.<color>"
+   * Cross-pane mark: "<page>-<so|os><b|u|a>.<x1>.<y1>.<x2>.<y2>.<color>"
+   * Text mark:       "<page>-[o|so|os]t.<x1>.<y1>.<color>.<base64dot(utf8_text)>"
+   * Joined by "_".
+   */
+  function serializeAnnotations(list) {
+    if (!Array.isArray(list) || !list.length) return '';
+    const parts = [];
+    for (let i = 0; i < list.length && parts.length < MAX_ANNOTATIONS; i++) {
+      const a = list[i];
+      if (!a || !VALID_ANNOT_TYPES.has(a.type)) continue;
+      const page = Math.max(1, Math.min(99999, Math.round(Number(a.page) || 1)));
+      const x1 = clampNormCoord(a.x1);
+      const y1 = clampNormCoord(a.y1);
+      const color = VALID_ANNOT_COLORS.has(a.color) ? a.color : 'r';
+      const t1 = a.target === 'ocr' ? 'ocr' : 'scan';
+      const t2 = a.target2 === 'ocr' || a.target2 === 'scan' ? a.target2 : t1;
+      const pfx =
+        t1 !== t2 ? (t1 === 'scan' ? 'so' : 'os') : t1 === 'ocr' ? 'o' : '';
+      if (a.type === 't') {
+        const enc = encodeAnnotText(a.text);
+        if (!enc) continue;
+        const tKind = a.chars ? 'ct' : 't';
+        parts.push(`${page}-${pfx}${tKind}.${x1}.${y1}.${color}.${enc}`);
+        continue;
+      }
+      const x2 = clampNormCoord(a.x2);
+      const y2 = clampNormCoord(a.y2);
+      if (t1 === t2 && Math.hypot(x2 - x1, y2 - y1) < 5) continue;
+      const curve = a.type === 'a' || a.type === 'u' ? clampCurve(a.c) : 0;
+      const curveT = curve ? clampCurve(a.ct) : 0;
+      const curveSuffix = curve ? (curveT ? `.c${curve}.${curveT}` : `.c${curve}`) : '';
+      parts.push(`${page}-${pfx}${a.type}.${x1}.${y1}.${x2}.${y2}.${color}${curveSuffix}`);
+    }
+    return parts.join('_');
+  }
+
+  /**
+   * Parses and sanitizes the "ann" permalink parameter back into normalized
+   * annotation objects (accepts both "-"/"_" and legacy ":"/"~" separators,
+   * "o" prefix for OCR pane marks, "so"/"os" prefixes for cross-pane marks,
+   * "ct" for Unicode character-card marks, and ".c<int>[.<int>]" for curved arrows/lines).
+   */
+  function parseAnnotations(raw) {
+    if (!raw || typeof raw !== 'string') return [];
+    const out = [];
+    const tokens = raw.split(/[_~]/);
+    for (let i = 0; i < tokens.length && out.length < MAX_ANNOTATIONS; i++) {
+      const tok = tokens[i].trim();
+      const tm = tok.match(/^(\d{1,5})[-:](so|os|o?)(c?)t\.(\d{1,4})\.(\d{1,4})\.([rstk])\.([A-Za-z0-9.-]+)$/);
+      if (tm) {
+        const text = decodeAnnotText(tm[7]);
+        if (!text) continue;
+        const pfx = tm[2];
+        const ann = {
+          page: Math.max(1, parseInt(tm[1], 10)),
+          type: 't',
+          x1: clampNormCoord(tm[4]),
+          y1: clampNormCoord(tm[5]),
+          color: VALID_ANNOT_COLORS.has(tm[6]) ? tm[6] : 'r',
+          text,
+        };
+        if (tm[3] === 'c') ann.chars = true;
+        if (pfx === 'o') {
+          ann.target = 'ocr';
+        } else if (pfx === 'so' || pfx === 'os') {
+          ann.target = pfx === 'so' ? 'scan' : 'ocr';
+          ann.target2 = pfx === 'so' ? 'ocr' : 'scan';
+        }
+        out.push(ann);
+        continue;
+      }
+      const m = tok.match(
+        /^(\d{1,5})[-:](so|os|o?)([bua])\.(\d{1,4})\.(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:\.([rstk]))?(?:\.c(-?\d{1,3})(?:\.(-?\d{1,3}))?)?$/
+      );
+      if (!m) continue;
+      const page = Math.max(1, parseInt(m[1], 10));
+      const pfx = m[2];
+      const type = m[3];
+      const x1 = clampNormCoord(m[4]);
+      const y1 = clampNormCoord(m[5]);
+      const x2 = clampNormCoord(m[6]);
+      const y2 = clampNormCoord(m[7]);
+      const cross = pfx === 'so' || pfx === 'os';
+      if (!cross && Math.hypot(x2 - x1, y2 - y1) < 5) continue;
+      const color = m[8] && VALID_ANNOT_COLORS.has(m[8]) ? m[8] : 'r';
+      const ann = { page, type, x1, y1, x2, y2, color };
+      if ((type === 'a' || type === 'u') && m[9] !== undefined) {
+        const curve = clampCurve(m[9]);
+        if (curve) {
+          ann.c = curve;
+          const curveT = m[10] !== undefined ? clampCurve(m[10]) : 0;
+          if (curveT) ann.ct = curveT;
+        }
+      }
+      if (pfx === 'o') {
+        ann.target = 'ocr';
+      } else if (cross) {
+        ann.target = pfx === 'so' ? 'scan' : 'ocr';
+        ann.target2 = pfx === 'so' ? 'ocr' : 'scan';
+      }
+      out.push(ann);
+    }
+    return out;
+  }
+
+  function serializeViewportParam(vp) {
+    if (!vp || typeof vp !== 'object') return '';
+    if (!Number.isFinite(Number(vp.vx)) || !Number.isFinite(Number(vp.vy))) return '';
+    return `${clampNormCoord(vp.vx)}.${clampNormCoord(vp.vy)}`;
+  }
+
+  function parseViewportParam(raw) {
+    if (!raw || typeof raw !== 'string') return null;
+    const m = raw.trim().match(/^(\d{1,4})\.(\d{1,4})$/);
+    if (!m) return null;
+    return { vx: clampNormCoord(m[1]), vy: clampNormCoord(m[2]) };
+  }
+
+  // Ultra-compact bit-packed document permalink codec (?p=<base64url>):
+  // Packs itemId, page, mode, fullscreen, zoom, viewport center, and all
+  // annotations (with 7-bit ASCII and 8-bit Malayalam+ASCII text codecs)
+  // directly into RFC 3986 unreserved base64url characters (zero percent-encoding).
+  const B64U = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const B64U_INV = new Int8Array(128).fill(-1);
+  for (let i = 0; i < B64U.length; i++) B64U_INV[B64U.charCodeAt(i)] = i;
+  const ANNOT_TYPE_LIST = ['b', 'u', 'a', 't'];
+  const ANNOT_COLOR_LIST = ['r', 's', 't', 'k'];
+
+  function createBitWriter() {
+    const bits = [];
+    return {
+      write(val, nBits) {
+        const v = val >>> 0;
+        for (let i = nBits - 1; i >= 0; i--) {
+          bits.push((v >>> i) & 1);
+        }
+      },
+      toBase64Url() {
+        let out = '';
+        for (let i = 0; i < bits.length; i += 6) {
+          let chunk = 0;
+          for (let j = 0; j < 6; j++) {
+            chunk = (chunk << 1) | (i + j < bits.length ? bits[i + j] : 0);
+          }
+          out += B64U[chunk];
+        }
+        return out;
+      },
+    };
+  }
+
+  function createBitReader(token) {
+    if (!token || typeof token !== 'string' || token.length < 2 || token.length > 4000) return null;
+    const bits = new Uint8Array(token.length * 6);
+    for (let i = 0; i < token.length; i++) {
+      const code = token.charCodeAt(i);
+      const val = code < 128 ? B64U_INV[code] : -1;
+      if (val < 0) return null;
+      const base = i * 6;
+      bits[base] = (val >>> 5) & 1;
+      bits[base + 1] = (val >>> 4) & 1;
+      bits[base + 2] = (val >>> 3) & 1;
+      bits[base + 3] = (val >>> 2) & 1;
+      bits[base + 4] = (val >>> 1) & 1;
+      bits[base + 5] = val & 1;
+    }
+    let pos = 0;
+    let failed = false;
+    return {
+      read(nBits) {
+        if (failed || pos + nBits > bits.length) {
+          failed = true;
+          return 0;
+        }
+        let v = 0;
+        for (let i = 0; i < nBits; i++) v = v * 2 + bits[pos++];
+        return v;
+      },
+      isCleanEnd() {
+        if (failed) return false;
+        const rem = bits.length - pos;
+        if (rem < 0 || rem >= 6) return false;
+        for (let i = pos; i < bits.length; i++) {
+          if (bits[i] !== 0) return false;
+        }
+        return true;
+      },
+    };
+  }
+
+  function writeCompactPos(w, v) {
+    const n = Math.max(1, Math.min(66080, Math.round(Number(v) || 1)));
+    if (n <= 32) {
+      w.write(0, 1);
+      w.write(n - 1, 5);
+    } else if (n <= 544) {
+      w.write(2, 2);
+      w.write(n - 33, 9);
+    } else {
+      w.write(3, 2);
+      w.write(n - 545, 16);
+    }
+  }
+
+  function readCompactPos(r) {
+    if (r.read(1) === 0) return r.read(5) + 1;
+    if (r.read(1) === 0) return r.read(9) + 33;
+    return r.read(16) + 545;
+  }
+
+  function writeCompactItemId(w, itemId) {
+    if (itemId >= 1 && itemId <= 1024) {
+      w.write(0, 2);
+      w.write(itemId - 1, 10);
+    } else if (itemId >= 1025 && itemId <= 33792) {
+      w.write(1, 2);
+      w.write(itemId - 1025, 15);
+    } else if (itemId >= 1000000 && itemId <= 1065535) {
+      w.write(2, 2);
+      w.write(itemId - 1000000, 16);
+    } else {
+      w.write(3, 2);
+      w.write(Math.max(0, Math.min(16777215, itemId - 1)), 24);
+    }
+  }
+
+  function readCompactItemId(r) {
+    const tag = r.read(2);
+    if (tag === 0) return r.read(10) + 1;
+    if (tag === 1) return r.read(15) + 1025;
+    if (tag === 2) return r.read(16) + 1000000;
+    return r.read(24) + 1;
+  }
+
+  function encodeCompactTextSymbols(str) {
+    const clean = String(str || '').replace(/\r\n/g, '\n').trim().slice(0, MAX_ANNOT_TEXT_LEN);
+    if (!clean) return null;
+    // Try 7-bit printable ASCII + newline first (0 -> \n, 1..95 -> 0x20..0x7E)
+    const ascii = [];
+    let isAscii = true;
+    for (let i = 0; i < clean.length; i++) {
+      const c = clean.charCodeAt(i);
+      if (c === 0x0a) ascii.push(0);
+      else if (c >= 0x20 && c <= 0x7e) ascii.push(c - 0x1f);
+      else {
+        isAscii = false;
+        break;
+      }
+    }
+    if (isAscii) return { codec: 0, width: 7, vals: ascii };
+
+    // Try 8-bit Malayalam + ASCII + ZWNJ/ZWJ (3x smaller than UTF-8 for Malayalam!)
+    const ml = [];
+    let isMl = true;
+    for (let i = 0; i < clean.length; i++) {
+      const c = clean.charCodeAt(i);
+      if (c === 0x0a || (c >= 0x20 && c <= 0x7e)) ml.push(c);
+      else if (c === 0x200c) ml.push(1);
+      else if (c === 0x200d) ml.push(2);
+      else if (c >= 0x0d00 && c <= 0x0d7f) ml.push(0x80 + (c - 0x0d00));
+      else {
+        isMl = false;
+        break;
+      }
+    }
+    if (isMl) return { codec: 1, width: 8, vals: ml };
+
+    // General lossless UTF-8 fallback for all other Unicode scripts
+    const bytes = new TextEncoder().encode(clean);
+    if (!bytes.length || bytes.length > 576) return null;
+    return { codec: 2, width: 8, vals: Array.from(bytes) };
+  }
+
+  function decodeCompactTextSymbols(codec, vals) {
+    if (!vals || !vals.length) return '';
+    if (codec === 0) {
+      let s = '';
+      for (let i = 0; i < vals.length; i++) {
+        const v = vals[i];
+        if (v === 0) s += '\n';
+        else if (v >= 1 && v <= 95) s += String.fromCharCode(v + 0x1f);
+      }
+      return s.trim().slice(0, MAX_ANNOT_TEXT_LEN);
+    }
+    if (codec === 1) {
+      let s = '';
+      for (let i = 0; i < vals.length; i++) {
+        const b = vals[i];
+        if (b === 1) s += '\u200c';
+        else if (b === 2) s += '\u200d';
+        else if (b >= 0x80) s += String.fromCharCode(0x0d00 + (b - 0x80));
+        else if (b === 0x0a || (b >= 0x20 && b <= 0x7e)) s += String.fromCharCode(b);
+      }
+      return s.trim().slice(0, MAX_ANNOT_TEXT_LEN);
+    }
+    if (codec === 2) {
+      try {
+        return new TextDecoder().decode(new Uint8Array(vals)).replace(/\r\n/g, '\n').trim().slice(0, MAX_ANNOT_TEXT_LEN);
+      } catch (_) {
+        return '';
+      }
+    }
+    return '';
+  }
+
+  function encodeDocPermalink(opts) {
+    if (!opts) return '';
+    const itemId = Math.round(Number(opts.itemId) || 0);
+    if (!Number.isFinite(itemId) || itemId <= 0) return '';
+    const page = Math.max(1, Math.min(66081, Math.round(Number(opts.page) || 1)));
+    const isPdf = opts.mode === 'pdf' || opts.viewMode === 'pdf';
+    const fullscreen = Boolean(opts.fullscreen);
+    const zRaw = Number(opts.zoomPct ?? opts.zoom ?? 100);
+    const zoom = Number.isFinite(zRaw)
+      ? Math.max(50, Math.min(2000, Math.round(zRaw / 5) * 5))
+      : 100;
+    const vp =
+      opts.viewport &&
+      Number.isFinite(Number(opts.viewport.vx)) &&
+      Number.isFinite(Number(opts.viewport.vy))
+        ? { vx: clampNormCoord(opts.viewport.vx), vy: clampNormCoord(opts.viewport.vy) }
+        : null;
+
+    const cleanAnns = [];
+    let hasOcrAnns = false;
+    let hasCrossAnns = false;
+    let hasCrossNonArrow = false;
+    let hasCurvedAnns = false;
+    const rawAnns = Array.isArray(opts.annotations) ? opts.annotations : [];
+    for (let i = 0; i < rawAnns.length && cleanAnns.length < MAX_ANNOTATIONS; i++) {
+      const a = rawAnns[i];
+      if (!a || !VALID_ANNOT_TYPES.has(a.type)) continue;
+      const apg = Math.max(1, Math.min(66080, Math.round(Number(a.page) || 1)));
+      const x1 = clampNormCoord(a.x1);
+      const y1 = clampNormCoord(a.y1);
+      const color = VALID_ANNOT_COLORS.has(a.color) ? a.color : 'r';
+      const isOcr1 = a.target === 'ocr';
+      const isOcr2 =
+        a.target2 === 'ocr' || a.target2 === 'scan' ? a.target2 === 'ocr' : isOcr1;
+      const isCross = isOcr1 !== isOcr2;
+      if (a.type === 't') {
+        const enc = encodeCompactTextSymbols(a.text);
+        if (!enc) continue;
+        if (isOcr1 || isOcr2) hasOcrAnns = true;
+        if (isCross) {
+          hasCrossAnns = true;
+          hasCrossNonArrow = true;
+        }
+        cleanAnns.push({
+          page: apg,
+          type: 't',
+          color,
+          isOcr1,
+          isOcr2,
+          x1,
+          y1,
+          enc,
+          chars: Boolean(a.chars),
+        });
+      } else {
+        const x2 = clampNormCoord(a.x2);
+        const y2 = clampNormCoord(a.y2);
+        if (!isCross && Math.hypot(x2 - x1, y2 - y1) < 5) continue;
+        if (isOcr1 || isOcr2) hasOcrAnns = true;
+        if (isCross) {
+          hasCrossAnns = true;
+          if (a.type !== 'a') hasCrossNonArrow = true;
+        }
+        const curve = a.type === 'a' || a.type === 'u' ? clampCurve(a.c) : 0;
+        const curveT = curve ? clampCurve(a.ct) : 0;
+        if (curve) hasCurvedAnns = true;
+        cleanAnns.push({
+          page: apg,
+          type: a.type,
+          color,
+          isOcr1,
+          isOcr2,
+          x1,
+          y1,
+          x2,
+          y2,
+          c: curve,
+          ct: curveT,
+        });
+      }
+    }
+
+    const ocrLineRaw =
+      opts.ocrLineIdx !== null && opts.ocrLineIdx !== undefined ? Math.round(Number(opts.ocrLineIdx)) : -1;
+    const ocrLineIdx = Number.isFinite(ocrLineRaw) && ocrLineRaw >= 0 && ocrLineRaw <= 66079 ? ocrLineRaw : -1;
+
+    let ocrSel = null;
+    if (opts.ocrSel && typeof opts.ocrSel === 'object') {
+      const li = Math.round(Number(opts.ocrSel.lineIdx));
+      const st = Math.round(Number(opts.ocrSel.start));
+      const en = Math.round(Number(opts.ocrSel.end));
+      const ln = en - st;
+      if (
+        Number.isFinite(li) &&
+        li >= 0 &&
+        li <= 66079 &&
+        Number.isFinite(st) &&
+        st >= 0 &&
+        st <= 255 &&
+        Number.isFinite(ln) &&
+        ln >= 1 &&
+        ln <= 64
+      ) {
+        ocrSel = { lineIdx: li, start: st, end: st + ln };
+      }
+    }
+
+    const hasOcrState = ocrLineIdx >= 0 || ocrSel !== null;
+    const useV4 = hasCrossNonArrow || hasCurvedAnns;
+    const useV3 = !useV4 && (hasOcrAnns || hasCrossAnns || hasOcrState);
+    const hasExtendedHeader = useV3 || useV4;
+
+    const hasPage = page > 1;
+    const hasView = zoom !== 100 || vp !== null;
+    const hasAnns = cleanAnns.length > 0;
+
+    const w = createBitWriter();
+    w.write(hasPage ? 1 : 0, 1);
+    w.write(hasView ? 1 : 0, 1);
+    w.write(fullscreen ? 1 : 0, 1);
+    w.write(isPdf ? 1 : 0, 1);
+    w.write(hasAnns ? 1 : 0, 1);
+    if (hasExtendedHeader) w.write(hasOcrState ? 1 : 0, 1);
+    writeCompactItemId(w, itemId);
+    if (hasPage) writeCompactPos(w, page - 1);
+    if (hasView) {
+      const hasZoom = zoom !== 100;
+      w.write(hasZoom ? 1 : 0, 1);
+      if (hasZoom) w.write(Math.round((zoom - 50) / 5), 9);
+      w.write(vp ? 1 : 0, 1);
+      if (vp) {
+        w.write(vp.vx, 10);
+        w.write(vp.vy, 10);
+      }
+    }
+    if (hasExtendedHeader && hasOcrState) {
+      w.write(ocrLineIdx >= 0 ? 1 : 0, 1);
+      if (ocrLineIdx >= 0) writeCompactPos(w, ocrLineIdx + 1);
+      w.write(ocrSel ? 1 : 0, 1);
+      if (ocrSel) {
+        const sameLine = ocrLineIdx >= 0 && ocrSel.lineIdx === ocrLineIdx;
+        w.write(sameLine ? 1 : 0, 1);
+        if (!sameLine) writeCompactPos(w, ocrSel.lineIdx + 1);
+        w.write(ocrSel.start, 8);
+        w.write(ocrSel.end - ocrSel.start - 1, 6);
+      }
+    }
+    if (hasAnns) {
+      const cnt = cleanAnns.length;
+      if (cnt <= 8) {
+        w.write(0, 1);
+        w.write(cnt - 1, 3);
+      } else {
+        w.write(1, 1);
+        w.write(cnt - 9, 7);
+      }
+      let prevPage = page;
+      for (let i = 0; i < cnt; i++) {
+        const a = cleanAnns[i];
+        w.write(ANNOT_TYPE_LIST.indexOf(a.type), 2);
+        w.write(ANNOT_COLOR_LIST.indexOf(a.color), 2);
+        if (useV4) {
+          w.write(a.isOcr1 ? 1 : 0, 1);
+          w.write(a.isOcr2 ? 1 : 0, 1);
+        } else if (useV3) {
+          w.write(a.isOcr1 ? 1 : 0, 1);
+          if (a.type === 'a') w.write(a.isOcr2 ? 1 : 0, 1);
+        }
+        if (a.page === prevPage) {
+          w.write(1, 1);
+        } else {
+          w.write(0, 1);
+          writeCompactPos(w, a.page);
+          prevPage = a.page;
+        }
+        w.write(a.x1, 10);
+        w.write(a.y1, 10);
+        if (a.type === 't') {
+          if (a.chars) w.write(3, 2);
+          w.write(a.enc.codec, 2);
+          const len = a.enc.vals.length;
+          if (len <= 64) {
+            w.write(0, 1);
+            w.write(len - 1, 6);
+          } else {
+            w.write(1, 1);
+            w.write(len - 65, 9);
+          }
+          for (let j = 0; j < len; j++) w.write(a.enc.vals[j], a.enc.width);
+        } else if (a.type === 'u') {
+          w.write(a.x2, 10);
+          if (a.y2 === a.y1) {
+            w.write(1, 1);
+          } else {
+            w.write(0, 1);
+            w.write(a.y2, 10);
+          }
+          if (useV4) {
+            if (a.c) {
+              w.write(1, 1);
+              w.write(a.c + 250, 9);
+              if (a.ct) {
+                w.write(1, 1);
+                w.write(a.ct + 250, 9);
+              } else {
+                w.write(0, 1);
+              }
+            } else {
+              w.write(0, 1);
+            }
+          }
+        } else {
+          w.write(a.x2, 10);
+          w.write(a.y2, 10);
+          if (useV4 && a.type === 'a') {
+            if (a.c) {
+              w.write(1, 1);
+              w.write(a.c + 250, 9);
+              if (a.ct) {
+                w.write(1, 1);
+                w.write(a.ct + 250, 9);
+              } else {
+                w.write(0, 1);
+              }
+            } else {
+              w.write(0, 1);
+            }
+          }
+        }
+      }
+    }
+    const b64 = w.toBase64Url();
+    return useV4 ? `...${b64}` : useV3 ? `..${b64}` : b64;
+  }
+
+  function decodeDocPermalinkWithMode(token, isV4, isV3, isV2, v4CurveMode) {
+    const r = createBitReader(
+      isV4 ? token.slice(3) : isV3 ? token.slice(2) : isV2 ? token.slice(1) : token
+    );
+    if (!r) return null;
+    const hasPage = r.read(1) === 1;
+    const hasView = r.read(1) === 1;
+    const fullscreen = r.read(1) === 1;
+    const isPdf = r.read(1) === 1;
+    const hasAnns = r.read(1) === 1;
+    const hasOcrState = isV3 || isV4 ? r.read(1) === 1 : false;
+    const itemId = readCompactItemId(r);
+    const page = hasPage ? readCompactPos(r) + 1 : 1;
+    let zoom = 100;
+    let viewport = null;
+    if (hasView) {
+      if (r.read(1) === 1) {
+        const zIdx = r.read(9);
+        zoom = Math.max(50, Math.min(2000, 50 + zIdx * 5));
+      }
+      if (r.read(1) === 1) {
+        viewport = { vx: clampNormCoord(r.read(10)), vy: clampNormCoord(r.read(10)) };
+      }
+    }
+    let ocrLineIdx = -1;
+    let ocrSel = null;
+    if (hasOcrState) {
+      if (r.read(1) === 1) ocrLineIdx = readCompactPos(r) - 1;
+      if (r.read(1) === 1) {
+        const sameLine = r.read(1) === 1;
+        const lineIdx = sameLine && ocrLineIdx >= 0 ? ocrLineIdx : readCompactPos(r) - 1;
+        const start = r.read(8);
+        const len = r.read(6) + 1;
+        if (lineIdx >= 0) ocrSel = { lineIdx, start, end: start + len };
+      }
+    }
+    const annotations = [];
+    if (hasAnns) {
+      const cnt = r.read(1) === 0 ? r.read(3) + 1 : r.read(7) + 9;
+      if (cnt > MAX_ANNOTATIONS) return null;
+      let prevPage = page;
+      for (let i = 0; i < cnt; i++) {
+        const type = ANNOT_TYPE_LIST[r.read(2)];
+        const color = ANNOT_COLOR_LIST[r.read(2)];
+        const isOcr1 = isV2 || isV3 || isV4 ? r.read(1) === 1 : false;
+        const isOcr2 = isV4 || (isV3 && type === 'a') ? r.read(1) === 1 : isOcr1;
+        const isCross = isOcr1 !== isOcr2;
+        const apg = r.read(1) === 1 ? prevPage : readCompactPos(r);
+        prevPage = apg;
+        const x1 = clampNormCoord(r.read(10));
+        const y1 = clampNormCoord(r.read(10));
+        if (type === 't') {
+          const rawCodec = r.read(2);
+          const isCharCard = rawCodec === 3;
+          const codec = isCharCard ? r.read(2) : rawCodec;
+          if (codec > 2) return null;
+          const len = r.read(1) === 0 ? r.read(6) + 1 : r.read(9) + 65;
+          if (len > 576) return null;
+          const width = codec === 0 ? 7 : 8;
+          const vals = new Array(len);
+          for (let j = 0; j < len; j++) vals[j] = r.read(width);
+          const text = decodeCompactTextSymbols(codec, vals);
+          if (text) {
+            const ann = { page: apg, type: 't', x1, y1, color, text };
+            if (isCharCard) ann.chars = true;
+            if (isCross) {
+              ann.target = isOcr1 ? 'ocr' : 'scan';
+              ann.target2 = isOcr2 ? 'ocr' : 'scan';
+            } else if (isOcr1) {
+              ann.target = 'ocr';
+            }
+            annotations.push(ann);
+          }
+        } else if (type === 'u') {
+          const x2 = clampNormCoord(r.read(10));
+          const y2 = r.read(1) === 1 ? y1 : clampNormCoord(r.read(10));
+          let curve = 0;
+          let curveT = 0;
+          if (isV4 && v4CurveMode > 0 && r.read(1) === 1) {
+            const rawC = r.read(9);
+            if (rawC > 500) return null;
+            curve = rawC - 250;
+            if (v4CurveMode >= 2 && r.read(1) === 1) {
+              const rawCt = r.read(9);
+              if (rawCt > 500) return null;
+              curveT = rawCt - 250;
+            }
+          }
+          if (isCross || Math.hypot(x2 - x1, y2 - y1) >= 5) {
+            const ann = { page: apg, type: 'u', x1, y1, x2, y2, color };
+            if (curve) {
+              ann.c = curve;
+              if (curveT) ann.ct = curveT;
+            }
+            if (isCross) {
+              ann.target = isOcr1 ? 'ocr' : 'scan';
+              ann.target2 = isOcr2 ? 'ocr' : 'scan';
+            } else if (isOcr1) {
+              ann.target = 'ocr';
+            }
+            annotations.push(ann);
+          }
+        } else {
+          const x2 = clampNormCoord(r.read(10));
+          const y2 = clampNormCoord(r.read(10));
+          let curve = 0;
+          let curveT = 0;
+          if (isV4 && v4CurveMode > 0 && type === 'a' && r.read(1) === 1) {
+            const rawC = r.read(9);
+            if (rawC > 500) return null;
+            curve = rawC - 250;
+            if (v4CurveMode >= 2 && r.read(1) === 1) {
+              const rawCt = r.read(9);
+              if (rawCt > 500) return null;
+              curveT = rawCt - 250;
+            }
+          }
+          if (isCross || Math.hypot(x2 - x1, y2 - y1) >= 5) {
+            const ann = { page: apg, type, x1, y1, x2, y2, color };
+            if (curve) {
+              ann.c = curve;
+              if (curveT) ann.ct = curveT;
+            }
+            if (isCross) {
+              ann.target = isOcr1 ? 'ocr' : 'scan';
+              ann.target2 = isOcr2 ? 'ocr' : 'scan';
+            } else if (isOcr1) {
+              ann.target = 'ocr';
+            }
+            annotations.push(ann);
+          }
+        }
+      }
+    }
+    if (!r.isCleanEnd() || itemId <= 0) return null;
+    const out = {
+      itemId,
+      viewMode: isPdf ? 'pdf' : 'iiif',
+      page,
+      zoom,
+      viewport,
+      fullscreen,
+      annotations,
+    };
+    if (ocrLineIdx >= 0) out.ocrLineIdx = ocrLineIdx;
+    if (ocrSel) out.ocrSel = ocrSel;
+    return out;
+  }
+
+  function decodeDocPermalink(token) {
+    if (!token || typeof token !== 'string') return null;
+    const isV4 = token.startsWith('...');
+    const isV3 = !isV4 && token.startsWith('..');
+    const isV2 = !isV4 && !isV3 && token.charCodeAt(0) === 46;
+    const res = decodeDocPermalinkWithMode(token, isV4, isV3, isV2, isV4 ? 2 : 0);
+    if (res || !isV4) return res;
+    return (
+      decodeDocPermalinkWithMode(token, true, false, false, 1) ||
+      decodeDocPermalinkWithMode(token, true, false, false, 0)
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // OCR Text Layer Helpers (Gpura Corpus JSON -> render-ready page text)
+  // -------------------------------------------------------------------------
+
+  // Line sources whose reading the corpus itself treats as uncertain
+  const OCR_UNCERTAIN_SOURCES = ['tesseract', 'ai'];
+
+  /**
+   * Indexes a Gpura Corpus `book.json` by IIIF canvas number (1-based scan
+   * order). Many corpus books encode only some of their pages, so callers need
+   * to know which canvases carry text.
+   *
+   * Example: pages `p001` (12 lines), `p002` (0 lines) and `p006` (30 lines) give
+   *   pagesByCanvas = Map { 1 => {id: 'p001', lines: 12}, 2 => {id: 'p002', lines: 0}, 6 => {id: 'p006', lines: 30} }
+   *   textCanvases  = [1, 6]
+   */
+  function indexOcrBookPages(rawBook) {
+    const pagesByCanvas = new Map();
+    const textCanvases = [];
+    const pages = Array.isArray(rawBook && rawBook.pages) ? rawBook.pages : [];
+    for (let i = 0; i < pages.length; i++) {
+      const pg = pages[i] || {};
+      const id = String(pg.id || '').trim();
+      // The page id carries the canvas number ("p011" -> 11) when `canvas` is absent
+      const canvas = Number(pg.canvas) || parseInt(id.replace(/^\D+/, ''), 10) || 0;
+      if (!id || canvas <= 0 || pagesByCanvas.has(canvas)) continue;
+      const lines = Math.max(0, Number(pg.lines) || 0);
+      pagesByCanvas.set(canvas, { id, lines });
+      if (lines > 0) textCanvases.push(canvas);
+    }
+    textCanvases.sort((a, b) => a - b);
+    return { pagesByCanvas, textCanvases };
+  }
+
+  /**
+   * Normalizes one Gpura Corpus page file (e.g. `data/p011.json`) into
+   * render-ready regions plus a flat line list:
+   *   - lines without text are dropped (and regions left empty by that),
+   *   - `[x, y, w, h]` boxes (in scan pixels) are kept only when well formed,
+   *   - a line is `uncertain` when the corpus marks it `unclear` or when its
+   *     text comes from a Tesseract-only or AI reading.
+   *
+   * Example line: `{id: 'p011_r03_l001', bbox: [651, 935, 338, 65], text: 'ബാല്യകാലം', src: 'sarvam'}`
+   *   -> `{id: 'p011_r03_l001', text: 'ബാല്യകാലം', bbox: [651, 935, 338, 65], src: 'sarvam', uncertain: false}`
+   */
+  function normalizeOcrPage(raw) {
+    const regions = [];
+    const lines = [];
+    const sourceCounts = {};
+    let uncertainCount = 0;
+    const rawRegions = Array.isArray(raw && raw.regions) ? raw.regions : [];
+    for (let r = 0; r < rawRegions.length; r++) {
+      const reg = rawRegions[r] || {};
+      const rawLines = Array.isArray(reg.lines) ? reg.lines : [];
+      const regionLines = [];
+      for (let l = 0; l < rawLines.length; l++) {
+        const ln = rawLines[l] || {};
+        const text = String(ln.text === null || ln.text === undefined ? '' : ln.text).trim();
+        if (!text) continue;
+        let bbox = null;
+        if (Array.isArray(ln.bbox) && ln.bbox.length === 4) {
+          const nums = ln.bbox.map(Number);
+          if (nums.every(Number.isFinite) && nums[2] > 0 && nums[3] > 0) bbox = nums;
+        }
+        const src = String(ln.src || '').trim();
+        const uncertain = Boolean(ln.unclear) || OCR_UNCERTAIN_SOURCES.includes(src);
+        const line = { id: String(ln.id || `r${r + 1}_l${l + 1}`), text, bbox, src, uncertain };
+        regionLines.push(line);
+        lines.push(line);
+        if (src) sourceCounts[src] = (sourceCounts[src] || 0) + 1;
+        if (uncertain) uncertainCount++;
+      }
+      if (regionLines.length > 0) {
+        regions.push({
+          type: String(reg.type || 'paragraph'),
+          handwritten: reg.production === 'handwritten',
+          lines: regionLines,
+        });
+      }
+    }
+    return {
+      width: Number(raw && raw.width) || 0,
+      height: Number(raw && raw.height) || 0,
+      regions,
+      lines,
+      sourceCounts,
+      uncertainCount,
+      unplaced: Math.max(0, Number(raw && raw.unplaced) || 0),
+    };
+  }
+
+  /**
+   * Finds the text line under a point given in scan pixels. When line boxes
+   * overlap (e.g. a drop cap inside its paragraph line), the smallest box wins.
+   * Returns `null` when the point is on no line.
+   */
+  function findOcrLineAt(page, px, py) {
+    const lines = (page && page.lines) || [];
+    let best = null;
+    let bestArea = Infinity;
+    for (let i = 0; i < lines.length; i++) {
+      const bbox = lines[i].bbox;
+      if (!bbox) continue;
+      const inside =
+        px >= bbox[0] && px <= bbox[0] + bbox[2] && py >= bbox[1] && py <= bbox[1] + bbox[3];
+      if (inside && bbox[2] * bbox[3] < bestArea) {
+        best = lines[i];
+        bestArea = bbox[2] * bbox[3];
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Estimates OCR pane font size (px) and line-height ratio so printed OCR text
+   * visually matches the rendered scan text size and vertical line rhythm.
+   * Uses the median body-line bbox height (ignoring tiny fragments and oversized
+   * titles) scaled by `renderedHeight / page.height`.
+   *
+   * Example: Newton p. 11 (`1751x2643`, median body bbox height `79.5px`,
+   * median line step `94.8px`) rendered at `440x664`:
+   *   `renderedBoxH ≈ 20px` -> `{ fontSize: 13, lineHeight: 1.83 }`.
+   */
+  function estimateOcrTypography(page, renderedWidth, renderedHeight, opts) {
+    const minFontPx = (opts && opts.minFontPx) || 11;
+    const maxFontPx = (opts && opts.maxFontPx) || 34;
+    const fallbackFontPx = (opts && opts.fallbackFontPx) || 14.5;
+    const fallbackLineHeight = (opts && opts.fallbackLineHeight) || 1.7;
+    if (!page || !page.height || !page.width) {
+      return { fontSize: fallbackFontPx, lineHeight: fallbackLineHeight };
+    }
+    const scale =
+      renderedHeight > 0
+        ? renderedHeight / page.height
+        : renderedWidth > 0
+          ? renderedWidth / page.width
+          : 0;
+    if (!Number.isFinite(scale) || scale <= 0) {
+      return { fontSize: fallbackFontPx, lineHeight: fallbackLineHeight };
+    }
+
+    const median = (nums) => {
+      if (!nums.length) return 0;
+      const sorted = nums.slice().sort((a, b) => a - b);
+      const mid = sorted.length >> 1;
+      return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    };
+
+    const BODY_TYPES = { paragraph: 1, list: 1, verse: 1, table: 1, footnote: 1 };
+    const bodyRegions = [];
+    const regions = Array.isArray(page.regions) ? page.regions : [];
+    for (let r = 0; r < regions.length; r++) {
+      if (BODY_TYPES[regions[r].type]) bodyRegions.push(regions[r]);
+    }
+    const sampleRegions = bodyRegions.length ? bodyRegions : regions;
+
+    const longHeights = [];
+    const allHeights = [];
+    for (let r = 0; r < sampleRegions.length; r++) {
+      const rLines = sampleRegions[r].lines || [];
+      for (let l = 0; l < rLines.length; l++) {
+        const ln = rLines[l];
+        if (!ln.bbox) continue;
+        allHeights.push(ln.bbox[3]);
+        if (ln.text && ln.text.length >= 3) longHeights.push(ln.bbox[3]);
+      }
+    }
+    const heights = longHeights.length >= 2 ? longHeights : allHeights;
+    const medianBoxH = median(heights);
+    if (!medianBoxH) {
+      return { fontSize: fallbackFontPx, lineHeight: fallbackLineHeight };
+    }
+
+    // Collect vertical center-to-center pitches between consecutive lines inside
+    // each region (skipping column jumps or large gaps).
+    const steps = [];
+    for (let r = 0; r < sampleRegions.length; r++) {
+      const rLines = sampleRegions[r].lines || [];
+      let prevCy = null;
+      for (let l = 0; l < rLines.length; l++) {
+        const bbox = rLines[l].bbox;
+        if (!bbox) {
+          prevCy = null;
+          continue;
+        }
+        const cy = bbox[1] + bbox[3] / 2;
+        if (prevCy !== null) {
+          const dy = cy - prevCy;
+          if (dy >= medianBoxH * 0.6 && dy <= medianBoxH * 2.5) steps.push(dy);
+        }
+        prevCy = cy;
+      }
+    }
+    const medianStep = median(steps);
+
+    // Line bboxes include ascenders, descenders, and slight detector margin, so
+    // ~0.65 of the rendered bbox height matches visual Noto Serif Malayalam / Georgia size.
+    const renderedBoxH = medianBoxH * scale;
+    const rawFont = renderedBoxH * 0.65;
+    const clampedFont = Math.max(minFontPx, Math.min(maxFontPx, rawFont));
+    const fontSize = Math.round(clampedFont * 2) / 2;
+
+    let lineHeight = 1.65;
+    if (medianStep > 0) {
+      const renderedStepH = medianStep * scale;
+      const clampedLh = Math.max(1.5, Math.min(2.05, renderedStepH / fontSize));
+      lineHeight = Math.round(clampedLh * 100) / 100;
+    }
+    return { fontSize, lineHeight };
+  }
+
+  // -------------------------------------------------------------------------
+  // Unicode Character & Short-Name Inspector (100% offline, Indic + Latin)
+  // -------------------------------------------------------------------------
+
+  const UNICODE_INDIC_BLOCKS = [
+    {
+      start: 0x0d00,
+      end: 0x0d7f,
+      names:
+        '00:ANUSVARA ABOVE|01:CANDRABINDU|02:ANUSVARA|03:VISARGA|04:VEDIC ANUSVARA|05:A|06:AA|07:I|08:II|09:U|0A:UU|0B:VOCALIC R|0C:VOCALIC L|0E:E|0F:EE|10:AI|12:O|13:OO|14:AU|15:KA|16:KHA|17:GA|18:GHA|19:NGA|1A:CA|1B:CHA|1C:JA|1D:JHA|1E:NYA|1F:TTA|20:TTHA|21:DDA|22:DDHA|23:NNA|24:TA|25:THA|26:DA|27:DHA|28:NA|29:NNNA|2A:PA|2B:PHA|2C:BA|2D:BHA|2E:MA|2F:YA|30:RA|31:RRA|32:LA|33:LLA|34:LLLA|35:VA|36:SHA|37:SSA|38:SA|39:HA|3A:TTTA|3B:VERT VIRAMA|3C:CIRC VIRAMA|3D:AVAGRAHA|3E:SIGN AA|3F:SIGN I|40:SIGN II|41:SIGN U|42:SIGN UU|43:SIGN VOCALIC R|44:SIGN VOCALIC RR|46:SIGN E|47:SIGN EE|48:SIGN AI|4A:SIGN O|4B:SIGN OO|4C:SIGN AU|4D:VIRAMA|4E:DOT REPH|4F:PARA|54:CHILLU M|55:CHILLU Y|56:CHILLU LLL|57:AU LENGTH MARK|58:FRAC 1/160|59:FRAC 1/40|5A:FRAC 3/80|5B:FRAC 1/20|5C:FRAC 1/10|5D:FRAC 3/20|5E:FRAC 1/5|5F:ARCHAIC II|60:VOCALIC RR|61:VOCALIC LL|62:SIGN VOCALIC L|63:SIGN VOCALIC LL|66:DIGIT 0|67:DIGIT 1|68:DIGIT 2|69:DIGIT 3|6A:DIGIT 4|6B:DIGIT 5|6C:DIGIT 6|6D:DIGIT 7|6E:DIGIT 8|6F:DIGIT 9|70:TEN|71:ONE HUNDRED|72:ONE THOUSAND|73:FRAC 1/4|74:FRAC 1/2|75:FRAC 3/4|76:FRAC 1/16|77:FRAC 1/8|78:FRAC 3/16|79:DATE MARK|7A:CHILLU NN|7B:CHILLU N|7C:CHILLU RR|7D:CHILLU L|7E:CHILLU LL|7F:CHILLU K',
+      comb: '00,01,02,03,3B,3C,3E,3F,40,41,42,43,44,46,47,48,4A,4B,4C,4D,57,62,63',
+    },
+    {
+      start: 0x0900,
+      end: 0x097f,
+      names:
+        '00:INVERTED CANDRABINDU|01:CANDRABINDU|02:ANUSVARA|03:VISARGA|04:SHORT A|05:A|06:AA|07:I|08:II|09:U|0A:UU|0B:VOCALIC R|0C:VOCALIC L|0D:CANDRA E|0E:SHORT E|0F:E|10:AI|11:CANDRA O|12:SHORT O|13:O|14:AU|15:KA|16:KHA|17:GA|18:GHA|19:NGA|1A:CA|1B:CHA|1C:JA|1D:JHA|1E:NYA|1F:TTA|20:TTHA|21:DDA|22:DDHA|23:NNA|24:TA|25:THA|26:DA|27:DHA|28:NA|29:NNNA|2A:PA|2B:PHA|2C:BA|2D:BHA|2E:MA|2F:YA|30:RA|31:RRA|32:LA|33:LLA|34:LLLA|35:VA|36:SHA|37:SSA|38:SA|39:HA|3A:SIGN OE|3B:SIGN OOE|3C:NUKTA|3D:AVAGRAHA|3E:SIGN AA|3F:SIGN I|40:SIGN II|41:SIGN U|42:SIGN UU|43:SIGN VOCALIC R|44:SIGN VOCALIC RR|45:SIGN CANDRA E|46:SIGN SHORT E|47:SIGN E|48:SIGN AI|49:SIGN CANDRA O|4A:SIGN SHORT O|4B:SIGN O|4C:SIGN AU|4D:VIRAMA|4E:SIGN PRISHTHAMATRA E|4F:SIGN AW|50:OM|51:UDATTA|52:ANUDATTA|53:GRAVE|54:ACUTE|55:SIGN CANDRA LONG E|56:SIGN UE|57:SIGN UUE|58:QA|59:KHHA|5A:GHHA|5B:ZA|5C:DDDHA|5D:RHA|5E:FA|5F:YYA|60:VOCALIC RR|61:VOCALIC LL|62:SIGN VOCALIC L|63:SIGN VOCALIC LL|64:DANDA|65:DOUBLE DANDA|66:DIGIT 0|67:DIGIT 1|68:DIGIT 2|69:DIGIT 3|6A:DIGIT 4|6B:DIGIT 5|6C:DIGIT 6|6D:DIGIT 7|6E:DIGIT 8|6F:DIGIT 9|70:ABBREV SIGN|71:HIGH DOT|72:CANDRA A|73:OE|74:OOE|75:AW|76:UE|77:UUE|78:MARWARI DDA|79:ZHA|7A:HEAVY YA|7B:GGA|7C:JJA|7D:GLOTTAL STOP|7E:DDDA|7F:BBA',
+      comb: '00,01,02,03,3A,3B,3C,3E,3F,40,41,42,43,44,45,46,47,48,49,4A,4B,4C,4D,4E,4F,51,52,53,54,55,56,57,62,63',
+    },
+    {
+      start: 0x0b80,
+      end: 0x0bff,
+      names:
+        '02:ANUSVARA|03:VISARGA|05:A|06:AA|07:I|08:II|09:U|0A:UU|0E:E|0F:EE|10:AI|12:O|13:OO|14:AU|15:KA|19:NGA|1A:CA|1C:JA|1E:NYA|1F:TTA|23:NNA|24:TA|28:NA|29:NNNA|2A:PA|2E:MA|2F:YA|30:RA|31:RRA|32:LA|33:LLA|34:LLLA|35:VA|36:SHA|37:SSA|38:SA|39:HA|3E:SIGN AA|3F:SIGN I|40:SIGN II|41:SIGN U|42:SIGN UU|46:SIGN E|47:SIGN EE|48:SIGN AI|4A:SIGN O|4B:SIGN OO|4C:SIGN AU|4D:VIRAMA|50:OM|57:AU LENGTH MARK|66:DIGIT 0|67:DIGIT 1|68:DIGIT 2|69:DIGIT 3|6A:DIGIT 4|6B:DIGIT 5|6C:DIGIT 6|6D:DIGIT 7|6E:DIGIT 8|6F:DIGIT 9|70:TEN|71:ONE HUNDRED|72:ONE THOUSAND|73:DAY SIGN|74:MONTH SIGN|75:YEAR SIGN|76:DEBIT SIGN|77:CREDIT SIGN|78:AS ABOVE|79:RUPEE SIGN|7A:SIGN',
+      comb: '02,3E,3F,40,41,42,46,47,48,4A,4B,4C,4D,57',
+    },
+  ];
+
+  let unicodeNameMapCache = null;
+  let unicodeCombSetCache = null;
+
+  function ensureUnicodeTables() {
+    if (unicodeNameMapCache) return;
+    unicodeNameMapCache = new Map();
+    unicodeCombSetCache = new Set();
+    for (let i = 0; i < UNICODE_INDIC_BLOCKS.length; i++) {
+      const blk = UNICODE_INDIC_BLOCKS[i];
+      const parts = blk.names.split('|');
+      for (let j = 0; j < parts.length; j++) {
+        const sep = parts[j].indexOf(':');
+        if (sep < 0) continue;
+        const cp = blk.start + parseInt(parts[j].slice(0, sep), 16);
+        unicodeNameMapCache.set(cp, parts[j].slice(sep + 1));
+      }
+      const combs = blk.comb.split(',');
+      for (let j = 0; j < combs.length; j++) {
+        if (combs[j]) unicodeCombSetCache.add(blk.start + parseInt(combs[j], 16));
+      }
+    }
+  }
+
+  const UNICODE_FORMAT_CHARS = {
+    0x0009: { badge: 'TAB', name: 'TAB' },
+    0x000a: { badge: 'LF', name: 'LINE FEED' },
+    0x000d: { badge: 'CR', name: 'CARRIAGE RETURN' },
+    0x0020: { badge: 'SP', name: 'SPACE' },
+    0x00a0: { badge: 'NBSP', name: 'NO-BREAK SPACE' },
+    0x00ad: { badge: 'SHY', name: 'SOFT HYPHEN' },
+    0x200b: { badge: 'ZWSP', name: 'ZERO WIDTH SPACE' },
+    0x200c: { badge: 'ZWNJ', name: 'ZWNJ' },
+    0x200d: { badge: 'ZWJ', name: 'ZWJ' },
+    0x200e: { badge: 'LRM', name: 'LEFT-TO-RIGHT MARK' },
+    0x200f: { badge: 'RLM', name: 'RIGHT-TO-LEFT MARK' },
+    0x202f: { badge: 'NNBSP', name: 'NARROW NBSP' },
+    0xfeff: { badge: 'BOM', name: 'BYTE ORDER MARK' },
+  };
+
+  const UNICODE_COMMON_NAMES = {
+    0x0021: 'EXCLAMATION',
+    0x0022: 'QUOTE',
+    0x0023: 'HASH',
+    0x0024: 'DOLLAR',
+    0x0025: 'PERCENT',
+    0x0026: 'AMPERSAND',
+    0x0027: 'APOSTROPHE',
+    0x0028: 'LPAREN',
+    0x0029: 'RPAREN',
+    0x002a: 'ASTERISK',
+    0x002b: 'PLUS',
+    0x002c: 'COMMA',
+    0x002d: 'HYPHEN',
+    0x002e: 'PERIOD',
+    0x002f: 'SLASH',
+    0x003a: 'COLON',
+    0x003b: 'SEMICOLON',
+    0x003c: 'LESS THAN',
+    0x003d: 'EQUALS',
+    0x003e: 'GREATER THAN',
+    0x003f: 'QUESTION',
+    0x0040: 'AT SIGN',
+    0x005b: 'LBRACKET',
+    0x005c: 'BACKSLASH',
+    0x005d: 'RBRACKET',
+    0x005f: 'UNDERSCORE',
+    0x007c: 'PIPE',
+    0x007e: 'TILDE',
+    0x00b7: 'MIDDLE DOT',
+    0x0100: 'LATIN A MACRON',
+    0x0101: 'latin a macron',
+    0x012a: 'LATIN I MACRON',
+    0x012b: 'latin i macron',
+    0x016a: 'LATIN U MACRON',
+    0x016b: 'latin u macron',
+    0x015a: 'LATIN S ACUTE',
+    0x015b: 'latin s acute',
+    0x00d1: 'LATIN N TILDE',
+    0x00f1: 'latin n tilde',
+    0x1e0c: 'LATIN D DOT',
+    0x1e0d: 'latin d dot',
+    0x1e24: 'LATIN H DOT',
+    0x1e25: 'latin h dot',
+    0x1e36: 'LATIN L DOT',
+    0x1e37: 'latin l dot',
+    0x1e3a: 'LATIN L BELOW',
+    0x1e3b: 'latin l below',
+    0x1e42: 'LATIN M DOT',
+    0x1e43: 'latin m dot',
+    0x1e44: 'LATIN N DOT ABOVE',
+    0x1e45: 'latin n dot above',
+    0x1e46: 'LATIN N DOT',
+    0x1e47: 'latin n dot',
+    0x1e48: 'LATIN N BELOW',
+    0x1e49: 'latin n below',
+    0x1e5a: 'LATIN R DOT',
+    0x1e5b: 'latin r dot',
+    0x1e5c: 'LATIN R DOT MACRON',
+    0x1e5d: 'latin r dot macron',
+    0x1e5e: 'LATIN R BELOW',
+    0x1e5f: 'latin r below',
+    0x1e62: 'LATIN S DOT',
+    0x1e63: 'latin s dot',
+    0x1e6c: 'LATIN T DOT',
+    0x1e6d: 'latin t dot',
+    0x1e6e: 'LATIN T BELOW',
+    0x1e6f: 'latin t below',
+    0x2010: 'HYPHEN',
+    0x2013: 'EN DASH',
+    0x2014: 'EM DASH',
+    0x2018: 'L SINGLE QUOTE',
+    0x2019: 'R SINGLE QUOTE',
+    0x201c: 'L DOUBLE QUOTE',
+    0x201d: 'R DOUBLE QUOTE',
+    0x2022: 'BULLET',
+    0x2026: 'ELLIPSIS',
+    0x25cc: 'DOTTED CIRCLE',
+  };
+
+  /**
+   * Breaks a Unicode string into codepoint descriptors with rendered glyph
+   * (prefixed with dotted circle `◌` for combining marks, badge pill for
+   * invisible joiners/spaces) and concise short names.
+   *
+   * Example: `describeUnicodeChars('ൻ്റെ')` ->
+   *   `ൻ [0D7B] CHILLU N`, `◌് [0D4D] VIRAMA`, `റ [0D31] RRA`, `◌െ [0D46] SIGN E`
+   */
+  function describeUnicodeChars(text) {
+    if (!text || typeof text !== 'string') return [];
+    ensureUnicodeTables();
+    const chars = Array.from(text);
+    const out = [];
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      const cp = ch.codePointAt(0);
+      const hex = cp.toString(16).toUpperCase().padStart(4, '0');
+      const fmt = UNICODE_FORMAT_CHARS[cp];
+      if (fmt) {
+        out.push({
+          cp,
+          hex,
+          char: ch,
+          display: '',
+          badge: fmt.badge,
+          name: fmt.name,
+          isCombining: false,
+          isFormat: true,
+        });
+        continue;
+      }
+      if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f)) {
+        out.push({
+          cp,
+          hex,
+          char: ch,
+          display: '',
+          badge: `C${hex.slice(-2)}`,
+          name: `CONTROL ${hex}`,
+          isCombining: false,
+          isFormat: true,
+        });
+        continue;
+      }
+      const isCombining =
+        unicodeCombSetCache.has(cp) ||
+        (cp >= 0x0300 && cp <= 0x036f) ||
+        (cp >= 0x1ab0 && cp <= 0x1aff) ||
+        (cp >= 0xfe20 && cp <= 0xfe2f);
+      let name = unicodeNameMapCache.get(cp) || UNICODE_COMMON_NAMES[cp] || '';
+      if (!name) {
+        if (cp >= 0x41 && cp <= 0x5a) name = `LATIN ${ch}`;
+        else if (cp >= 0x61 && cp <= 0x7a) name = `latin ${ch}`;
+        else if (cp >= 0x30 && cp <= 0x39) name = `DIGIT ${ch}`;
+        else if (cp >= 0x0300 && cp <= 0x036f) name = `COMBINING ${hex}`;
+        else if (cp >= 0x0c00 && cp <= 0x0c7f) name = `TELUGU ${hex}`;
+        else if (cp >= 0x0c80 && cp <= 0x0cff) name = `KANNADA ${hex}`;
+        else if (cp >= 0x0600 && cp <= 0x06ff) name = `ARABIC ${hex}`;
+        else name = `U+${hex}`;
+      }
+      out.push({
+        cp,
+        hex,
+        char: ch,
+        display: isCombining ? `\u25CC${ch}` : ch,
+        badge: '',
+        name,
+        isCombining,
+        isFormat: false,
+      });
+    }
+    return out;
+  }
+
+  // -------------------------------------------------------------------------
+  // Whole-Document OCR Text Search (TEI XML parser + line-wrap matcher)
+  // -------------------------------------------------------------------------
+
+  const XML_NAMED_ENTITIES = {
+    amp: '&',
+    lt: '<',
+    gt: '>',
+    quot: '"',
+    apos: "'",
+  };
+
+  function decodeXmlEntities(str) {
+    if (!str || str.indexOf('&') < 0) return String(str || '');
+    return str.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos));/g, (m, hex, dec, named) => {
+      if (named) return XML_NAMED_ENTITIES[named];
+      const cp = hex ? parseInt(hex, 16) : parseInt(dec, 10);
+      if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff) return m;
+      try {
+        return String.fromCodePoint(cp);
+      } catch (_) {
+        return m;
+      }
+    });
+  }
+
+  /**
+   * Parses a Gpura Corpus TEI XML document (`tei-source.txt`) into per-canvas
+   * searchable page records matching the rendered `data/pNNN.json` OCR text.
+   *
+   * Key invariants:
+   *   - Restricts parsing to `<body>...</body>` (ignoring `<teiHeader>`).
+   *   - Drops pipeline/caption metadata (`<note type="unplaced|holding">`, `<figDesc>`).
+   *   - Keeps `<orig>` and drops `<reg>` inside `<choice>` so Malayalam orthographic
+   *     searches (e.g. `പാർലമെൻറുമമ്പർ` vs `പാർലമെന്റുമമ്പർ`) match the rendered OCR verbatim.
+   *   - Joins `<lb break="no"/>` lines without space so words broken across printed
+   *     line wraps (e.g. `പരി<lb break="no"/>ജ്ഞാനം` -> `പരിജ്ഞാനം`) are found.
+   */
+  function parseOcrTeiPages(teiXml, pagesByCanvas) {
+    if (!teiXml || typeof teiXml !== 'string') return [];
+    const bodyMatch = teiXml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+    let body = bodyMatch ? bodyMatch[1] : teiXml;
+    body = body
+      .replace(/<note\b[^>]*type=["'](?:unplaced|holding)["'][^>]*>[\s\S]*?<\/note>/gi, '')
+      .replace(/<figDesc\b[^>]*>[\s\S]*?<\/figDesc>/gi, '')
+      .replace(/<reg\b[^>]*>[\s\S]*?<\/reg>/gi, '');
+
+    const idToCanvas = new Map();
+    if (pagesByCanvas && typeof pagesByCanvas.forEach === 'function') {
+      pagesByCanvas.forEach((info, canvas) => {
+        if (info && info.id) idToCanvas.set(String(info.id), Number(canvas));
+      });
+    }
+
+    const pbRe = /<pb\b([^>]*)\/?>/gi;
+    const markers = [];
+    let match;
+    while ((match = pbRe.exec(body)) !== null) {
+      markers.push({
+        attrs: match[1] || '',
+        contentStart: match.index + match[0].length,
+        tagStart: match.index,
+      });
+    }
+    if (!markers.length) return [];
+
+    const byCanvas = new Map();
+    for (let i = 0; i < markers.length; i++) {
+      const mk = markers[i];
+      const nextStart = i + 1 < markers.length ? markers[i + 1].tagStart : body.length;
+      const facsMatch = mk.attrs.match(/\bfacs=["']#?([^"'\s]+)["']/i);
+      const pageId = facsMatch ? facsMatch[1] : '';
+      let canvas = pageId && idToCanvas.has(pageId) ? idToCanvas.get(pageId) : 0;
+      if (!canvas && pageId) {
+        const digits = pageId.match(/(\d+)/);
+        if (digits) canvas = parseInt(digits[1], 10);
+      }
+      if (!canvas) canvas = i + 1;
+
+      const chunk = body.slice(mk.contentStart, nextStart);
+      const lbRe = /<lb\b([^>]*)\/?>/gi;
+      const rawLines = [];
+      let prevEnd = 0;
+      let prevBreakNo = false;
+      let lbMatch;
+      const pushSegment = (rawSeg, breakNo) => {
+        const cleaned = decodeXmlEntities(
+          rawSeg
+            .replace(/<\/(?:p|head|fw|item|note|div|label)>/gi, ' ')
+            .replace(/<[^>]+>/g, '')
+        )
+          .replace(/[ \t\r\n]+/g, ' ')
+          .trim();
+        if (cleaned) rawLines.push({ text: cleaned, breakNo });
+      };
+      while ((lbMatch = lbRe.exec(chunk)) !== null) {
+        pushSegment(chunk.slice(prevEnd, lbMatch.index), prevBreakNo);
+        prevBreakNo = /\bbreak=["']no["']/i.test(lbMatch[1] || '');
+        prevEnd = lbMatch.index + lbMatch[0].length;
+      }
+      pushSegment(chunk.slice(prevEnd), prevBreakNo);
+
+      let joined = '';
+      for (let l = 0; l < rawLines.length; l++) {
+        const seg = rawLines[l];
+        if (!joined) joined = seg.text;
+        else joined += (seg.breakNo ? '' : ' ') + seg.text;
+      }
+      const existing = byCanvas.get(canvas);
+      if (existing) {
+        if (joined) {
+          existing.text = existing.text ? `${existing.text} ${joined}` : joined;
+          existing.lower = existing.text.toLowerCase();
+          existing.lines = existing.lines.concat(rawLines);
+        }
+      } else {
+        byCanvas.set(canvas, {
+          pageId: pageId || `p${String(canvas).padStart(3, '0')}`,
+          canvas,
+          text: joined,
+          lower: joined.toLowerCase(),
+          lines: rawLines,
+        });
+      }
+    }
+    return [...byCanvas.values()].sort((a, b) => a.canvas - b.canvas);
+  }
+
+  /**
+   * Builds the same searchable page records from normalized `data/pNNN.json`
+   * pages when a book does not provide a combined TEI file.
+   */
+  function buildOcrSearchPagesFromJson(entries) {
+    const out = [];
+    if (!Array.isArray(entries)) return out;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (!entry || !entry.canvas) continue;
+      const lines = ((entry.pageData && entry.pageData.lines) || [])
+        .map((ln) => ({ text: String((ln && ln.text) || '').trim(), breakNo: false }))
+        .filter((ln) => ln.text);
+      const text = lines.map((ln) => ln.text).join(' ');
+      out.push({
+        pageId: String(entry.pageId || `p${String(entry.canvas).padStart(3, '0')}`),
+        canvas: Number(entry.canvas),
+        text,
+        lower: text.toLowerCase(),
+        lines,
+      });
+    }
+    out.sort((a, b) => a.canvas - b.canvas);
+    return out;
+  }
+
+  /**
+   * Searches parsed whole-book OCR pages for `rawQuery` (exact Unicode codepoints
+   * for Indic scripts, case-insensitive for Latin, whitespace-normalized).
+   * Returns `{ query, matches: [{ canvas, pageId, hits, snippet }], totalHits, pageMap }`.
+   */
+  function searchOcrBookPages(pages, rawQuery) {
+    const query = String(rawQuery || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const pageMap = new Map();
+    if (!query || !Array.isArray(pages) || !pages.length) {
+      return { query, matches: [], totalHits: 0, pageMap };
+    }
+    const qLower = query.toLowerCase();
+    const qLen = qLower.length;
+    const matches = [];
+    let totalHits = 0;
+    for (let i = 0; i < pages.length; i++) {
+      const pg = pages[i];
+      if (!pg || !pg.lower) continue;
+      let pos = 0;
+      let hits = 0;
+      let firstIdx = -1;
+      while ((pos = pg.lower.indexOf(qLower, pos)) !== -1) {
+        if (firstIdx < 0) firstIdx = pos;
+        hits++;
+        pos += qLen;
+      }
+      if (hits > 0) {
+        const start = Math.max(0, firstIdx - 24);
+        const end = Math.min(pg.text.length, firstIdx + qLen + 36);
+        const snippet =
+          (start > 0 ? '…' : '') + pg.text.slice(start, end).trim() + (end < pg.text.length ? '…' : '');
+        const rec = {
+          canvas: pg.canvas,
+          pageId: pg.pageId,
+          hits,
+          snippet,
+        };
+        matches.push(rec);
+        pageMap.set(pg.canvas, rec);
+        totalHits += hits;
+      }
+    }
+    return { query, matches, totalHits, pageMap };
+  }
+
+  /**
+   * Locates exact character highlight intervals `[start, end]` on each rendered
+   * OCR line for `rawQuery`, covering both intra-line hits and words/phrases that
+   * wrap across adjacent lines (either hyphen-less `break="no"` or space-joined).
+   */
+  function findOcrLineMatchRanges(lines, rawQuery) {
+    const byLineId = new Map();
+    const query = String(rawQuery || '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!query || !Array.isArray(lines) || !lines.length) {
+      return { byLineId, firstLineId: '', hitCount: 0 };
+    }
+    const qLower = query.toLowerCase();
+    const qLen = qLower.length;
+    const addRange = (lineId, start, end) => {
+      if (!(end > start)) return;
+      let arr = byLineId.get(lineId);
+      if (!arr) {
+        arr = [];
+        byLineId.set(lineId, arr);
+      }
+      arr.push([start, end]);
+    };
+
+    let hitCount = 0;
+    let firstLineId = '';
+    const recordHit = (lineId) => {
+      hitCount++;
+      if (!firstLineId) firstLineId = lineId;
+    };
+
+    // Pass 1: direct intra-line matches
+    for (let i = 0; i < lines.length; i++) {
+      const ln = lines[i];
+      if (!ln || !ln.text) continue;
+      const lower = ln.text.toLowerCase();
+      let pos = 0;
+      while ((pos = lower.indexOf(qLower, pos)) !== -1) {
+        addRange(ln.id, pos, pos + qLen);
+        recordHit(ln.id);
+        pos += qLen;
+      }
+    }
+
+    // Pass 2: cross-line boundary matches (no-space word wrap and single-space phrase wrap)
+    for (let i = 0; i + 1 < lines.length; i++) {
+      const a = lines[i];
+      const b = lines[i + 1];
+      if (!a || !b || !a.text || !b.text) continue;
+      const aLow = a.text.toLowerCase();
+      const bLow = b.text.toLowerCase();
+      const aLen = aLow.length;
+
+      // Zero-gap wrap (e.g. `പരി` + `ജ്ഞാനം` matching `പരിജ്ഞാനം`)
+      const noGap = aLow + bLow;
+      let pos = Math.max(0, aLen - qLen + 1);
+      while ((pos = noGap.indexOf(qLower, pos)) !== -1 && pos < aLen) {
+        const end = pos + qLen;
+        if (end > aLen) {
+          addRange(a.id, pos, aLen);
+          addRange(b.id, 0, Math.min(bLenSafe(b.text), end - aLen));
+          recordHit(a.id);
+          pos = end;
+        } else {
+          pos += 1;
+        }
+      }
+
+      // Single-space phrase wrap (only needed when query contains whitespace)
+      if (qLower.indexOf(' ') >= 0) {
+        const spJoin = `${aLow} ${bLow}`;
+        let spPos = Math.max(0, aLen - qLen + 1);
+        while ((spPos = spJoin.indexOf(qLower, spPos)) !== -1 && spPos < aLen) {
+          const end = spPos + qLen;
+          if (end > aLen + 1) {
+            addRange(a.id, spPos, aLen);
+            addRange(b.id, 0, Math.min(bLenSafe(b.text), end - aLen - 1));
+            recordHit(a.id);
+            spPos = end;
+          } else {
+            spPos += 1;
+          }
+        }
+      }
+    }
+
+    // Sort and merge overlapping ranges per line
+    byLineId.forEach((ranges, lineId) => {
+      ranges.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+      const merged = [ranges[0]];
+      for (let j = 1; j < ranges.length; j++) {
+        const prev = merged[merged.length - 1];
+        const cur = ranges[j];
+        if (cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
+        else merged.push(cur);
+      }
+      byLineId.set(lineId, merged);
+    });
+
+    return { byLineId, firstLineId, hitCount };
+  }
+
+  function bLenSafe(s) {
+    return typeof s === 'string' ? s.length : 0;
+  }
+
+  /**
+   * Computes a prioritized, deduplicated list of 0-based page indices to
+   * prefetch asynchronously in the background while the user reads `activeIdx`.
+   *
+   * Strategy:
+   * - Honors `saveData` (returns empty plan) and throttles on slow connections.
+   * - Prioritizes next/previous OCR search hit pages when document search is active.
+   * - Follows browsing momentum (`direction`: +1 forward -> [+1, +2, -1, +3, +4, -2];
+   *   -1 backward -> [-1, -2, +1, -3, -4, +2]).
+   * - Adds nearest OCR-bearing neighbors for partial-OCR books if budget remains.
+   *
+   * Example:
+   *   computePrefetchPlan({ activeIdx: 5, totalPages: 50, direction: 1 })
+   *   -> { indices: [6, 7, 4, 8, 9, 3], maxConcurrency: 2 }
+   */
+  function computePrefetchPlan(opts) {
+    const o = opts || {};
+    const total = Number(o.totalPages) || 0;
+    const active = Number(o.activeIdx);
+    if (total <= 1 || !Number.isFinite(active) || active < 0 || active >= total) {
+      return { indices: [], maxConcurrency: 0 };
+    }
+    if (o.saveData) {
+      return { indices: [], maxConcurrency: 0 };
+    }
+    const eff = String(o.effectiveType || '').toLowerCase();
+    const isSlow = eff === 'slow-2g' || eff === '2g';
+    const isMedium = eff === '3g';
+    const maxPages = Number.isFinite(o.maxPages)
+      ? Math.max(0, Math.floor(o.maxPages))
+      : isSlow
+        ? 1
+        : isMedium
+          ? 3
+          : 6;
+    const maxConcurrency = isSlow ? 1 : 2;
+    const dir = o.direction === -1 ? -1 : 1;
+
+    const out = [];
+    const seen = new Set([active]);
+    const pushIdx = (idx) => {
+      if (out.length >= maxPages) return;
+      if (!Number.isFinite(idx)) return;
+      const n = Math.floor(idx);
+      if (n < 0 || n >= total || seen.has(n)) return;
+      seen.add(n);
+      out.push(n);
+    };
+
+    // 1. Next and previous OCR search match pages when a search filter is active
+    const searchHits = Array.isArray(o.searchMatchIndices) ? o.searchMatchIndices : [];
+    if (searchHits.length > 0) {
+      let nextHit = -1;
+      let prevHit = -1;
+      for (let i = 0; i < searchHits.length; i++) {
+        const h = searchHits[i];
+        if (h > active && (nextHit < 0 || h < nextHit)) nextHit = h;
+        if (h < active && (prevHit < 0 || h > prevHit)) prevHit = h;
+      }
+      if (dir === 1) {
+        if (nextHit >= 0) pushIdx(nextHit);
+        if (prevHit >= 0) pushIdx(prevHit);
+      } else {
+        if (prevHit >= 0) pushIdx(prevHit);
+        if (nextHit >= 0) pushIdx(nextHit);
+      }
+    }
+
+    // 2. Directional lookahead + immediate backstep
+    const offsets = [dir, dir * 2, -dir, dir * 3, dir * 4, -dir * 2];
+    for (let i = 0; i < offsets.length; i++) {
+      pushIdx(active + offsets[i]);
+    }
+
+    // 3. Nearest OCR-bearing pages in partial-OCR books
+    const ocrNeighbors = Array.isArray(o.ocrNeighborIndices) ? o.ocrNeighborIndices : [];
+    for (let i = 0; i < ocrNeighbors.length; i++) {
+      pushIdx(ocrNeighbors[i]);
+    }
+
+    return { indices: out, maxConcurrency };
+  }
+
+  return {
+    indexOcrBookPages,
+    normalizeOcrPage,
+    findOcrLineAt,
+    estimateOcrTypography,
+    describeUnicodeChars,
+    computePrefetchPlan,
+    parseOcrTeiPages,
+    buildOcrSearchPagesFromJson,
+    searchOcrBookPages,
+    findOcrLineMatchRanges,
+    MEDIA_TYPE_LABELS,
+    LANGUAGE_LABELS,
+    normalizeSearchText,
+    phoneticKey,
+    phoneticLoose,
+    buildPhoneticProfile,
+    matchesPhoneticQuery,
+    splitForHighlight,
+    extractSeriesInfo,
+    stripLeadingYearPrefix,
+    groupSimilarItems,
+    emptyFilter,
+    parseWithGrammar,
+    serializeAnnotations,
+    parseAnnotations,
+    serializeViewportParam,
+    parseViewportParam,
+    encodeDocPermalink,
+    decodeDocPermalink,
+  };
+});

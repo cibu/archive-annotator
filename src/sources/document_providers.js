@@ -1,0 +1,433 @@
+/**
+ * Strategy-pattern DocumentProvider registry for Archive Annotator.
+ *
+ * Resolves metadata, IIIF/Commons page lists, and downloadable PDFs across all
+ * supported open archives (`ia`, `ws`, `eap`, `wc`, `bsb`, `tueb`, `iiif`, `pdf`)
+ * with polite 429 exponential backoff and clean CORS diagnostics.
+ * (`gpura` retains its battle-tested handler inside app.js and delegates IIIF
+ * manifest parsing to ArchiveIiif.)
+ */
+(function (root, factory) {
+  const api = factory(root.ArchiveSources, root.ArchiveIiif);
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+  root.ArchiveDocuments = api;
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (Sources, Iiif) {
+  'use strict';
+
+  const manifestCache = new Map();
+
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  /**
+   * Fetches JSON with 429/5xx exponential backoff and timeout protection.
+   */
+  async function fetchJsonPolite(url, { timeoutMs = 15000, retries = 2 } = {}) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      if (attempt > 0) await sleep(600 * Math.pow(2, attempt - 1));
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const resp = await fetch(url, { signal: ctrl ? ctrl.signal : undefined });
+        if (resp.ok) {
+          return await resp.json();
+        }
+        const err = new Error(`HTTP ${resp.status} ${resp.statusText || ''}`.trim());
+        err.status = resp.status;
+        err.url = url;
+        lastErr = err;
+        if (resp.status !== 429 && resp.status < 500) break;
+      } catch (err) {
+        const wrapped =
+          err && err.name === 'AbortError'
+            ? new Error(`Request timed out (${Math.round(timeoutMs / 1000)}s)`)
+            : new Error(
+                `Network or CORS blocked while fetching ${url}. Try opening the original archive link directly.`
+              );
+        wrapped.url = url;
+        wrapped.cause = err;
+        lastErr = wrapped;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+    throw lastErr || new Error(`Failed to fetch ${url}`);
+  }
+
+  function joinMetaVal(v) {
+    if (!v) return '';
+    return Array.isArray(v) ? v.filter(Boolean).join('; ') : String(v).trim();
+  }
+
+  function extractYearNum(raw) {
+    const m = String(raw || '').match(/(1[5-9]\d{2}|20[0-2]\d)/);
+    return m ? Number(m[1]) : null;
+  }
+
+  /**
+   * Resolves an Internet Archive item (`ia:<identifier>`):
+   *   - Metadata + file inventory from `archive.org/metadata/<id>` (ACAO: *)
+   *   - IIIF Presentation v3 canvases from `iiif.archive.org/iiif/3/<id>/manifest.json`
+   *   - Discovers CORS-enabled OCR derivatives (`_hocr_pageindex.json.gz`,
+   *     `_hocr_searchtext.txt.gz`, `_djvu.txt`) and PDF download URL (external only,
+   *     since IA PDFs return ACAO: None).
+   */
+  async function resolveInternetArchive(item) {
+    const id = item.sourceId;
+    const metaUrl = `https://archive.org/metadata/${encodeURIComponent(id)}`;
+    const manifestUrl = Sources.getDefaultManifestUrl('ia', id);
+
+    const [metaRes, manifestRes] = await Promise.allSettled([
+      fetchJsonPolite(metaUrl, { timeoutMs: 15000 }),
+      fetchJsonPolite(manifestUrl, { timeoutMs: 18000 }),
+    ]);
+
+    const rawMeta = metaRes.status === 'fulfilled' ? metaRes.value : null;
+    const rawManifest = manifestRes.status === 'fulfilled' ? manifestRes.value : null;
+    if (!rawMeta && !rawManifest) {
+      throw manifestRes.reason || metaRes.reason || new Error('Failed to load Internet Archive item');
+    }
+
+    const md = (rawMeta && rawMeta.metadata) || {};
+    const files = Array.isArray(rawMeta && rawMeta.files) ? rawMeta.files : [];
+    const parsedManifest = rawManifest ? Iiif.parseIiifManifest(rawManifest) : { pages: [], title: '' };
+
+    // Pick best downloadable PDF (prefer _text.pdf or primary .pdf)
+    const pdfCandidates = files.filter((f) => f && /\.pdf$/i.test(String(f.name || '')));
+    const bestPdf =
+      pdfCandidates.find((f) => !/_text\.pdf$/i.test(f.name)) || pdfCandidates[0] || null;
+    const pdfFile = bestPdf
+      ? {
+          url: `https://archive.org/download/${encodeURIComponent(id)}/${encodeURIComponent(bestPdf.name)}`,
+          size: Number(bestPdf.size) || 0,
+          format: 'PDF',
+          corsBlocked: true, // IA PDFs return ACAO: None; offer as download link, not PDF.js tab
+        }
+      : null;
+
+    // Discover CORS-accessible OCR derivative files
+    const findFile = (re) => {
+      const f = files.find((x) => x && re.test(String(x.name || '')));
+      return f ? `https://archive.org/download/${encodeURIComponent(id)}/${encodeURIComponent(f.name)}` : '';
+    };
+    const ocrFiles = {
+      pageIndexUrl: findFile(/_hocr_pageindex\.json\.gz$/i),
+      searchTextUrl: findFile(/_hocr_searchtext\.txt\.gz$/i),
+      djvuTxtUrl: findFile(/_djvu\.txt$/i),
+    };
+
+    const metaCells = [];
+    if (md.publisher) metaCells.push({ label: 'Publisher', value: joinMetaVal(md.publisher) });
+    if (md.contributor) metaCells.push({ label: 'Contributing Library', value: joinMetaVal(md.contributor) });
+    if (md.scanner) metaCells.push({ label: 'Digitized By', value: joinMetaVal(md.scanner) });
+    if (md.subject) metaCells.push({ label: 'Subjects', value: joinMetaVal(md.subject) });
+    if (md.identifier) metaCells.push({ label: 'Archive Identifier', value: String(md.identifier) });
+
+    const authors = md.creator
+      ? (Array.isArray(md.creator) ? md.creator : [md.creator]).map((x) => String(x).trim()).filter(Boolean)
+      : [];
+
+    return {
+      source: 'ia',
+      title: joinMetaVal(md.title) || parsedManifest.title || item.displayTitle || id,
+      year: extractYearNum(md.date || md.year) || item.year || null,
+      authors: authors.length ? authors : item.authors || [],
+      abstract: joinMetaVal(md.description),
+      metaCells,
+      pages: parsedManifest.pages || [],
+      iiifManifest: manifestUrl,
+      pdfFile,
+      ocrMeta: ocrFiles.pageIndexUrl || ocrFiles.djvuTxtUrl ? { kind: 'ia', id, ...ocrFiles } : null,
+      thumbnail: `https://archive.org/services/img/${encodeURIComponent(id)}`,
+      itemUrl: `https://archive.org/details/${encodeURIComponent(id)}`,
+      externalLinks: [],
+      errors: [
+        ...(metaRes.status === 'rejected'
+          ? [{ source: 'Internet Archive Metadata', url: metaUrl, message: metaRes.reason.message }]
+          : []),
+        ...(manifestRes.status === 'rejected'
+          ? [{ source: 'Internet Archive IIIF', url: manifestUrl, message: manifestRes.reason.message }]
+          : []),
+      ],
+    };
+  }
+
+  /**
+   * Resolves a Malayalam (or multilingual) Wikisource Index / Wikimedia Commons
+   * multi-page PDF or DjVu (`ws:<file>`).
+   */
+  async function resolveWikisource(item) {
+    const ws = Sources.parseWikisourceId(item.sourceId);
+    const fileTitle = `File:${ws.file}`;
+    const commonsUrl =
+      'https://commons.wikimedia.org/w/api.php?' +
+      new URLSearchParams({
+        action: 'query',
+        titles: fileTitle,
+        prop: 'imageinfo',
+        iiprop: 'url|size|mime|pagecount|extmetadata',
+        iiurlwidth: '500',
+        iiurlparam: 'page1-500px',
+        format: 'json',
+        origin: '*',
+      }).toString();
+
+    const data = await fetchJsonPolite(commonsUrl, { timeoutMs: 15000 });
+    const pagesObj = (data && data.query && data.query.pages) || {};
+    const firstPage = Object.values(pagesObj)[0] || {};
+    const info = Array.isArray(firstPage.imageinfo) ? firstPage.imageinfo[0] : null;
+    if (!info) {
+      throw new Error(`File "${ws.file}" not found on Wikimedia Commons`);
+    }
+
+    const totalPages = Math.max(1, Number(info.pagecount) || 1);
+    const sampleThumb = String(info.thumburl || '');
+    const aspectW = Number(info.width) || 1200;
+    const aspectH = Number(info.height) || 1800;
+
+    const pages = [];
+    for (let p = 1; p <= totalPages; p++) {
+      const pageNum = p;
+      pages.push({
+        base: '',
+        staticUrl: Iiif.buildCommonsPageUrl(sampleThumb, pageNum, 960, false),
+        width: aspectW,
+        height: aspectH,
+        urlForWidth: (targetW, opts) =>
+          Iiif.buildCommonsPageUrl(sampleThumb, pageNum, targetW, Boolean(opts && opts.isMobile)),
+      });
+    }
+
+    const ext = info.extmetadata || {};
+    const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const desc = stripTags(ext.ImageDescription && ext.ImageDescription.value);
+    const artist = stripTags(ext.Artist && ext.Artist.value);
+    const license = stripTags(ext.LicenseShortName && ext.LicenseShortName.value);
+
+    const metaCells = [];
+    if (license) metaCells.push({ label: 'License', value: license });
+    if (info.mime) metaCells.push({ label: 'Source Format', value: `${info.mime} (${totalPages} pp)` });
+    metaCells.push({ label: 'Commons File', value: ws.file });
+
+    const pdfFile =
+      info.url && /\.pdf$/i.test(info.url)
+        ? { url: info.url, size: Number(info.size) || 0, format: 'PDF', corsBlocked: false }
+        : null;
+
+    const link = Sources.getArchiveLink(item);
+    return {
+      source: 'ws',
+      title: item.displayTitle || ws.file.replace(/\.(pdf|djvu)$/i, '').replace(/[_-]+/g, ' '),
+      year: item.year || extractYearNum(ws.file) || null,
+      authors: item.authors && item.authors.length ? item.authors : artist ? [artist] : [],
+      abstract: desc,
+      metaCells,
+      pages,
+      iiifManifest: '',
+      pdfFile,
+      ocrMeta: ws.wikiHost
+        ? { kind: 'ws', wikiHost: ws.wikiHost, pageNs: ws.pageNs, file: ws.file, totalPages }
+        : null,
+      thumbnail: Iiif.buildCommonsPageUrl(sampleThumb, 1, 500, false),
+      itemUrl: link.url,
+      externalLinks: [
+        {
+          uri: `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(ws.file)}`,
+          label: 'Wikimedia Commons file page',
+        },
+      ],
+      errors: [],
+    };
+  }
+
+  /**
+   * Resolves any IIIF manifest-backed archive (`eap`, `wc`, `bsb`, `tueb`, `iiif`).
+   * Automatically resolves Wellcome work IDs via Catalogue v2 API and unwraps
+   * multi-volume IIIF Collections (exposing sibling volumes in Details).
+   */
+  async function resolveIiifBackedArchive(item) {
+    const source = item.source;
+    const sid = item.sourceId;
+    let manifestUrl = item.manifestUrl || Sources.getDefaultManifestUrl(source, sid);
+    let extraMetaCells = [];
+    let resolvedTitle = item.displayTitle || '';
+    let resolvedAbstract = '';
+    let resolvedAuthors = Array.isArray(item.authors) ? item.authors.slice() : [];
+    let resolvedYear = item.year || null;
+
+    // Wellcome work IDs (e.g. "nd55mycn") resolve to IIIF manifests via Catalogue v2 API
+    if (source === 'wc' && !manifestUrl) {
+      const workUrl = `https://api.wellcomecollection.org/catalogue/v2/works/${encodeURIComponent(sid)}?include=items,contributors,subjects`;
+      const work = await fetchJsonPolite(workUrl, { timeoutMs: 15000 });
+      if (work) {
+        if (!resolvedTitle && work.title) resolvedTitle = String(work.title).trim();
+        if (work.description) resolvedAbstract = String(work.description).trim();
+        if (!resolvedAuthors.length && Array.isArray(work.contributors)) {
+          resolvedAuthors = work.contributors
+            .map((c) => c && c.agent && c.agent.label)
+            .filter(Boolean);
+        }
+        if (!resolvedYear && Array.isArray(work.production) && work.production[0]) {
+          resolvedYear = extractYearNum(
+            work.production[0].dates && work.production[0].dates[0] && work.production[0].dates[0].label
+          );
+        }
+        const items = Array.isArray(work.items) ? work.items : [];
+        for (let i = 0; i < items.length && !manifestUrl; i++) {
+          const locs = Array.isArray(items[i].locations) ? items[i].locations : [];
+          const hit = locs.find(
+            (l) => l && l.locationType && l.locationType.id === 'iiif-presentation' && l.url
+          );
+          if (hit) manifestUrl = hit.url;
+        }
+      }
+      if (!manifestUrl) {
+        throw new Error('This Wellcome Collection record has no online IIIF manifest.');
+      }
+    }
+
+    let rawManifest = manifestCache.get(manifestUrl);
+    if (!rawManifest) {
+      rawManifest = await fetchJsonPolite(manifestUrl, { timeoutMs: 18000 });
+      manifestCache.set(manifestUrl, rawManifest);
+    }
+
+    let parsed = Iiif.parseIiifManifest(rawManifest);
+    const externalLinks = [];
+
+    // If the URL points to a multi-volume IIIF Collection (e.g. Wellcome Travancore State Manual),
+    // automatically load the first volume and surface all volume manifests in Details.
+    if (parsed.isCollection && parsed.manifests.length > 0) {
+      const colTitle = parsed.title;
+      parsed.manifests.forEach((m, idx) => {
+        externalLinks.push({
+          uri: m.url,
+          label: m.label || `Volume ${idx + 1} IIIF Manifest`,
+          openInApp: true,
+        });
+      });
+      manifestUrl = parsed.manifests[0].url;
+      let volManifest = manifestCache.get(manifestUrl);
+      if (!volManifest) {
+        volManifest = await fetchJsonPolite(manifestUrl, { timeoutMs: 18000 });
+        manifestCache.set(manifestUrl, volManifest);
+      }
+      parsed = Iiif.parseIiifManifest(volManifest);
+      if (!resolvedTitle && colTitle) resolvedTitle = colTitle;
+    }
+
+    const metaCells = [...extraMetaCells, ...(parsed.metadata || []).slice(0, 10)];
+    if (parsed.attribution) metaCells.push({ label: 'Attribution', value: parsed.attribution });
+
+    const pdfRendering = (parsed.renderings || []).find((r) => r.format.includes('pdf') || /\.pdf$/i.test(r.url));
+    const pdfFile = pdfRendering
+      ? { url: pdfRendering.url, size: 0, format: 'PDF', corsBlocked: true }
+      : null;
+
+    // Detect per-canvas hOCR support (e.g. BSB MDZ exposes `seeAlso` hOCR per page!)
+    const hasCanvasHocr = parsed.pages.some((p) => p && p.ocrUrl && p.ocrFormat === 'hocr');
+    const ocrMeta = hasCanvasHocr
+      ? {
+          kind: 'hocr',
+          sourceLabel: source === 'bsb' ? 'Bavarian State Library OCR' : 'IIIF hOCR',
+          pages: parsed.pages,
+        }
+      : null;
+
+    const link = Sources.getArchiveLink(item);
+    return {
+      source,
+      title: resolvedTitle || parsed.title || sid,
+      year: resolvedYear,
+      authors: resolvedAuthors,
+      abstract: resolvedAbstract || parsed.summary || '',
+      metaCells,
+      pages: parsed.pages || [],
+      iiifManifest: manifestUrl,
+      pdfFile,
+      ocrMeta,
+      thumbnail: parsed.thumbnail || item.thumbLarge || '',
+      itemUrl: link.url,
+      externalLinks,
+      errors: [],
+    };
+  }
+
+  /**
+   * Resolves a direct CORS PDF URL (`pdf:<url>`).
+   */
+  async function resolveDirectPdf(item) {
+    const pdfUrl = item.pdfUrl || item.sourceId;
+    const link = Sources.getArchiveLink(item);
+    const fname = decodeURIComponent(String(pdfUrl).split('/').pop().split('?')[0] || 'PDF Document');
+    return {
+      source: 'pdf',
+      title: item.displayTitle || fname.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '),
+      year: item.year || extractYearNum(fname),
+      authors: item.authors || [],
+      abstract: '',
+      metaCells: [{ label: 'PDF URL', value: pdfUrl }],
+      pages: [],
+      iiifManifest: '',
+      pdfFile: { url: pdfUrl, size: 0, format: 'PDF', corsBlocked: false },
+      ocrMeta: null,
+      thumbnail: '',
+      itemUrl: link.url,
+      externalLinks: [],
+      errors: [],
+    };
+  }
+
+  /**
+   * Primary dispatcher for all non-Granthappura sources.
+   */
+  async function resolveExternalDocument(item) {
+    if (!item || !item.source || item.source === 'gpura') return null;
+    if (item.source === 'ia') return resolveInternetArchive(item);
+    if (item.source === 'ws') return resolveWikisource(item);
+    if (item.source === 'pdf') return resolveDirectPdf(item);
+    return resolveIiifBackedArchive(item);
+  }
+
+  /**
+   * Searches Internet Archive for public-domain mirrors of a Google Books title
+   * (used by the Google Books URL paste helper).
+   */
+  async function searchInternetArchiveMirrors(queryText, limit = 8) {
+    const clean = String(queryText || '').trim();
+    if (!clean) return [];
+    const safeQ = clean.replace(/["()]/g, ' ').replace(/\s+/g, ' ').trim();
+    const solr = `(${safeQ}) AND mediatype:texts AND NOT collection:inlibrary AND NOT collection:printdisabled`;
+    const url =
+      'https://archive.org/advancedsearch.php?' +
+      new URLSearchParams({
+        q: solr,
+        'fl[]': 'identifier',
+        rows: String(limit),
+        output: 'json',
+      }).toString() +
+      '&fl[]=title&fl[]=date&fl[]=creator&fl[]=scanner';
+    const data = await fetchJsonPolite(url, { timeoutMs: 12000, retries: 1 });
+    const docs = (data && data.response && data.response.docs) || [];
+    return docs.map((d) => ({
+      source: 'ia',
+      sourceId: String(d.identifier),
+      key: `ia:${d.identifier}`,
+      title: joinMetaVal(d.title) || String(d.identifier),
+      year: extractYearNum(d.date),
+      authors: d.creator ? [joinMetaVal(d.creator)] : [],
+      scanner: joinMetaVal(d.scanner),
+      itemUrl: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
+    }));
+  }
+
+  return {
+    fetchJsonPolite,
+    resolveExternalDocument,
+    searchInternetArchiveMirrors,
+  };
+});
