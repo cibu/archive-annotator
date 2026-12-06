@@ -40,6 +40,20 @@
     <!-- 1. Editorial Masthead (single compact row) -->
     <header class="site-header">
       <div class="header-top-row">
+        <button
+          type="button"
+          id="btn-history-back"
+          class="btn-secondary btn-compact btn-history-back"
+          aria-label="Go back to previous state"
+          title="No previous state yet"
+          disabled
+        >
+          <svg class="ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M12.5 4.5 7 10l5.5 5.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <span class="btn-label">Back</span>
+        </button>
+
         <div class="header-brand">
           <h1 class="site-title">Archive Annotator</h1>
           <span id="catalog-meta-line" class="catalog-meta-inline">Loading archive…</span>
@@ -70,19 +84,6 @@
               <path d="M3.5 4.5h4.8a2.2 2.2 0 0 1 1.7.8 2.2 2.2 0 0 1 1.7-.8h4.8v11h-4.8a1.8 1.8 0 0 0-1.7.9 1.8 1.8 0 0 0-1.7-.9H3.5v-11Zm6.5.8v11.1" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
             </svg>
             <span class="btn-label">Guide</span>
-          </button>
-
-          <button
-            type="button"
-            id="btn-share"
-            class="btn-secondary btn-compact"
-            aria-label="Copy shareable link to this search"
-            title="Copy shareable link to this search"
-          >
-            <svg class="ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-              <path d="M13.5 6.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM6.5 12.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM13.5 18.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5ZM8.7 11.2l2.6 3.5m0-9.4-2.6 3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-            </svg>
-            <span class="btn-label">Share</span>
           </button>
 
           <button
@@ -311,6 +312,18 @@
       <div class="panel-stripe stripe-teal" aria-hidden="true"></div>
       <div class="modal-bar">
         <div class="modal-bar-left">
+          <button
+            type="button"
+            id="modal-back"
+            class="modal-back-btn"
+            aria-label="Go back to previous state"
+            title="Go back to previous state"
+          >
+            <svg class="ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M12.5 4.5 7 10l5.5 5.5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="modal-back-label">Back</span>
+          </button>
           <span class="modal-eyebrow" id="modal-eyebrow">Archive Record</span>
           <span class="modal-bar-sep" aria-hidden="true">·</span>
           <span class="modal-bar-title" id="modal-bar-title"></span>

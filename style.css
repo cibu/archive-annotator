@@ -287,6 +287,22 @@ a:hover {
   font-size: 12.5px;
 }
 
+.btn-history-back {
+  flex-shrink: 0;
+  padding: 0 8px 0 6px;
+}
+
+.btn-history-back .ico {
+  width: 14px;
+  height: 14px;
+}
+
+.btn-history-back:disabled {
+  opacity: 0.4;
+  cursor: default;
+  pointer-events: none;
+}
+
 .btn-theme-toggle {
   height: 28px;
   min-width: 70px;
@@ -2544,10 +2560,42 @@ mark.match-hl {
 
 .modal-bar-left {
   display: flex;
-  align-items: baseline;
-  gap: 7px;
+  align-items: center;
+  gap: 8px;
   min-width: 0;
   flex: 1 1 auto;
+}
+
+.modal-back-btn {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--white);
+  color: var(--ink);
+  height: 26px;
+  padding: 0 8px 0 5px;
+  border-radius: var(--radius);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
+}
+
+.modal-back-btn .ico {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
+}
+
+.modal-back-btn:hover {
+  border-color: var(--teal-border);
+  background: var(--teal-l);
+  color: var(--teal-d);
 }
 
 .modal-eyebrow {
@@ -3340,8 +3388,7 @@ mark.match-hl {
   display: none;
 }
 
-.doc-fs-btn,
-.doc-link-btn {
+.doc-fs-btn {
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink);
@@ -3354,43 +3401,16 @@ mark.match-hl {
   white-space: nowrap;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+  min-width: 84px;
   transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out);
 }
 
-.doc-fs-btn:hover,
-.doc-link-btn:hover {
+.doc-fs-btn:hover {
   border-color: var(--teal-border);
   background: var(--teal-l);
   color: var(--teal-d);
-}
-
-.doc-link-btn {
-  min-width: 84px;
-  justify-content: center;
-}
-
-.doc-fs-btn {
-  min-width: 84px;
-  justify-content: center;
-}
-
-.doc-link-btn.is-copied {
-  border-color: var(--teal);
-  background: var(--teal-l);
-  color: var(--teal-d);
-  font-weight: 700;
-}
-
-.doc-link-count {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 10.5px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--red) 14%, transparent);
-  color: var(--red);
-  font-weight: 700;
 }
 
 .doc-fs-btn.is-active {
@@ -5756,11 +5776,13 @@ mark.match-hl {
     font-size: 15.5px;
   }
 
+  .btn-history-back .btn-label,
   .header-actions .btn-label,
   .btn-theme-toggle .theme-label {
     display: none;
   }
 
+  .btn-history-back,
   .header-actions .btn-compact,
   .btn-theme-toggle {
     width: 40px;
@@ -6068,6 +6090,14 @@ mark.match-hl {
     height: 30px;
     padding: 0 9px;
     font-size: 12px;
+  }
+  .modal-back-btn .modal-back-label {
+    display: none;
+  }
+  .modal-back-btn {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
   }
   .modal-bar-sep,
   .modal-eyebrow {
@@ -7106,10 +7136,10 @@ mark.match-hl {
 .charts-mob-tab:focus-visible,
 .doc-tool-btn:focus-visible,
 .doc-fs-btn:focus-visible,
-.doc-link-btn:focus-visible,
 .doc-fit-btn:focus-visible,
 .doc-mode-btn:focus-visible,
 .doc-more-item:focus-visible,
+.modal-back-btn:focus-visible,
 .modal-close:focus-visible,
 .modal-nav-btn:focus-visible,
 .btn-secondary:focus-visible,
@@ -7132,11 +7162,11 @@ mark.match-hl {
 .example-pill:active:not(:disabled),
 .toolbar-toggle:active:not(:disabled),
 .view-btn:active:not(:disabled),
+.modal-back-btn:active:not(:disabled),
 .modal-nav-btn:active:not(:disabled),
 .modal-close:active:not(:disabled),
 .doc-tool-btn:active:not(:disabled),
 .doc-fs-btn:active:not(:disabled),
-.doc-link-btn:active:not(:disabled),
 .doc-fit-btn:active:not(:disabled),
 .doc-mode-btn:active:not(:disabled),
 .charts-mob-tab:active:not(:disabled),
@@ -7145,6 +7175,7 @@ mark.match-hl {
 }
 
 @media (pointer: coarse) {
+  .btn-history-back,
   .header-actions .btn-compact,
   .btn-theme-toggle,
   .modal-close {
@@ -7152,6 +7183,7 @@ mark.match-hl {
     min-height: 44px;
   }
 
+  .modal-back-btn,
   .modal-nav-btn {
     min-width: 40px;
     min-height: 40px;
@@ -7173,7 +7205,6 @@ mark.match-hl {
 
   .doc-tool-btn,
   .doc-fs-btn,
-  .doc-link-btn,
   .doc-fit-btn,
   .doc-more-btn,
   .charts-mob-tab,

@@ -531,7 +531,9 @@
   const elLoadMoreRow = document.getElementById('load-more-row');
   const elBtnLoadMore = document.getElementById('btn-load-more');
   let resetSearchMozhi = null;
+  const elBtnHistoryBack = document.getElementById('btn-history-back');
   const elModalBackdrop = document.getElementById('item-modal-backdrop');
+  const elModalBack = document.getElementById('modal-back');
   const elModalEyebrow = document.getElementById('modal-eyebrow');
   const elModalBarTitle = document.getElementById('modal-bar-title');
   const elModalNav = document.getElementById('modal-nav');
@@ -1824,29 +1826,99 @@
 
   const DOC_LINK_KEYS = ['p', 'item', 'v', 'pg', 'z', 'vp', 'fs', 'ann'];
 
-  function buildDocumentPermalink(opts) {
-    if (!opts || !opts.itemId) return buildShareableUrl();
+  function buildDocumentPermalinkQs(opts) {
+    if (!opts || !opts.itemId) return buildStateParams().toString();
     const token = P.encodeDocPermalinkAny
       ? P.encodeDocPermalinkAny(opts)
       : P.encodeDocPermalink(opts);
-    if (!token) return buildShareableUrl();
+    if (!token) return buildStateParams().toString();
+    return `p=${token}`;
+  }
+
+  function buildDocumentPermalink(opts) {
+    const qs = buildDocumentPermalinkQs(opts);
     if (location.protocol === 'file:') {
-      return `${location.href.split('#')[0]}#p=${token}`;
+      return `${location.href.split('#')[0]}${qs ? '#' + qs : ''}`;
     }
-    return `${location.origin}${location.pathname}?p=${token}`;
+    return `${location.origin}${location.pathname}${qs ? '?' + qs : ''}`;
+  }
+
+  // Unified browser history stack & live URL synchronization
+  let currentHistoryIdx = 0;
+  let lastCommittedQs = '';
+  let lastCatalogQs = '';
+  let isRestoringFromPopstate = false;
+  let lastTypingHistoryMs = 0;
+  let lastTypingHistoryIdx = -1;
+
+  function readCurrentUrlQs() {
+    if (location.protocol === 'file:') {
+      return location.hash && location.hash.startsWith('#') ? location.hash.slice(1) : '';
+    }
+    return location.search && location.search.startsWith('?') ? location.search.slice(1) : '';
+  }
+
+  function formatRelativeUrlForQs(qs) {
+    if (location.protocol === 'file:') {
+      return qs ? `#${qs}` : location.pathname;
+    }
+    return qs ? `?${qs}` : location.pathname;
+  }
+
+  function syncBackButtons() {
+    const canGoBack = currentHistoryIdx > 0;
+    if (elBtnHistoryBack) {
+      elBtnHistoryBack.disabled = !canGoBack;
+      elBtnHistoryBack.title = canGoBack
+        ? 'Go back to previous state'
+        : 'No previous state yet';
+    }
+    if (elModalBack) {
+      elModalBack.disabled = false;
+      elModalBack.title = canGoBack
+        ? 'Go back to previous state'
+        : 'Back to archive catalog';
+    }
+  }
+
+  function commitBrowserUrl(qs, opts) {
+    const cleanQs = String(qs || '');
+    const kind = (opts && opts.kind) || (state.modalItemId !== null ? 'doc' : 'catalog');
+    const wantPush = Boolean(opts && opts.push);
+    const force = Boolean(opts && opts.force);
+    if (kind === 'catalog') {
+      lastCatalogQs = cleanQs;
+    }
+    if (isRestoringFromPopstate && !force) return;
+    if (!force && cleanQs === lastCommittedQs) {
+      syncBackButtons();
+      return;
+    }
+    const targetUrl = formatRelativeUrlForQs(cleanQs);
+    try {
+      if (wantPush && history.pushState) {
+        currentHistoryIdx += 1;
+        history.pushState(
+          { __aa: true, idx: currentHistoryIdx, kind, qs: cleanQs },
+          '',
+          targetUrl
+        );
+      } else if (history.replaceState) {
+        history.replaceState(
+          { __aa: true, idx: currentHistoryIdx, kind, qs: cleanQs },
+          '',
+          targetUrl
+        );
+      }
+      lastCommittedQs = cleanQs;
+    } catch (_) {
+      // Safari throws SecurityError if history API exceeds 100 calls / 30s
+    }
+    syncBackButtons();
   }
 
   function replaceBrowserWithQs(qs) {
-    if (!history.replaceState) return;
-    try {
-      if (location.protocol === 'file:') {
-        history.replaceState(null, '', qs ? `#${qs}` : location.pathname);
-        return;
-      }
-      history.replaceState(null, '', qs ? `?${qs}` : location.pathname);
-    } catch (_) {
-      // Safari throws SecurityError if replaceState exceeds 100 calls / 30s
-    }
+    commitBrowserUrl(qs, { push: false });
   }
 
   function parseDocDeepLink(params) {
@@ -1884,8 +1956,78 @@
     };
   }
 
-  function updateUrlState() {
-    replaceBrowserWithQs(buildStateParams().toString());
+  function updateUrlState(opts) {
+    const replace = Boolean(opts && opts.replace);
+    commitBrowserUrl(buildStateParams().toString(), { push: !replace, kind: 'catalog' });
+  }
+
+  function handlePopState(ev) {
+    hideCoverPeek();
+    closeSuggestCorrectionDialog(false);
+    if (openUrlDialogCtrl && openUrlDialogCtrl.isOpen()) {
+      openUrlDialogCtrl.close(false);
+    }
+    if (isGuideOpen()) {
+      closeUserGuide(false);
+    }
+
+    const rawQs = readCurrentUrlQs();
+    currentHistoryIdx =
+      ev && ev.state && ev.state.__aa && typeof ev.state.idx === 'number'
+        ? Math.max(0, ev.state.idx)
+        : 0;
+    lastCommittedQs = rawQs;
+    lastTypingHistoryIdx = -1;
+    lastTypingHistoryMs = 0;
+
+    const params = new URLSearchParams(rawQs);
+    const docLink = parseDocDeepLink(params);
+
+    isRestoringFromPopstate = true;
+    try {
+      if (docLink) {
+        const targetId = String(docLink.itemId);
+        if (
+          state.modalItemId === targetId &&
+          activeViewerControls &&
+          activeViewerControls.applyDeepLinkState
+        ) {
+          activeViewerControls.applyDeepLinkState(docLink);
+        } else if (ITEMS_BY_ID.has(targetId)) {
+          openItemModal(targetId, { ...docLink, silent: true }, { fromPopstate: true });
+        } else if (docLink.source && docLink.source !== 'gpura' && docLink.sourceId) {
+          const ephem = createOrGetEphemeralItem({
+            source: docLink.source,
+            sourceId: docLink.sourceId,
+            manifestUrl: Sources.getDefaultManifestUrl(docLink.source, docLink.sourceId),
+            pdfUrl: docLink.source === 'pdf' ? docLink.sourceId : '',
+          });
+          if (ephem) {
+            openItemModal(ephem.id, { ...docLink, silent: true }, { fromPopstate: true });
+          }
+        } else if (state.modalItemId !== null) {
+          closeModal(false, { fromPopstate: true, skipUrlUpdate: true });
+        }
+      } else {
+        lastCatalogQs = rawQs;
+        if (state.modalItemId !== null) {
+          closeModal(false, { fromPopstate: true, skipUrlUpdate: true });
+        }
+        // If the underlying catalog already matches this URL, preserve scroll,
+        // expanded series accordions, and modalNavList without re-rendering.
+        if (buildStateParams().toString() !== rawQs) {
+          applyUrlParamsToState(params);
+          elQueryInput.value = state.query;
+          elBtnClear.classList.toggle('is-visible', Boolean(state.query.trim()));
+          syncUrlPasteBar('');
+          executeFilter(false);
+          saveSessionState();
+        }
+      }
+    } finally {
+      isRestoringFromPopstate = false;
+    }
+    syncBackButtons();
   }
 
   function applyUrlParamsToState(params) {
@@ -1992,8 +2134,12 @@
       if (parts[0]) f.sortBy = parts[0];
       if (parts[1] === 'asc' || parts[1] === 'desc') f.sortOrder = parts[1];
     }
-    if (params.get('view') === 'grid') state.view = 'grid';
-    if (params.get('grouped') === '0') state.grouped = false;
+    state.view = params.get('view') === 'grid' ? 'grid' : 'table';
+    state.grouped = params.get('grouped') !== '0';
+    state.timelineZoom = null;
+    state.chartAnchoredFacets.clear();
+    state.expandedSeries.clear();
+    state.seriesYearFilter.clear();
 
     state.filter = normalizeFilterState(f);
   }
@@ -2456,11 +2602,11 @@
     renderResults();
     if (persist) {
       saveSessionState();
-      updateUrlState();
+      updateUrlState({ replace: Boolean(opts.replaceHistory) });
     }
   }
 
-  function runRealtimeParse(rawQuery) {
+  function runRealtimeParse(rawQuery, opts = {}) {
     state.query = rawQuery;
     elBtnClear.classList.toggle('is-visible', Boolean(rawQuery.trim()));
     const parsedUrl = Sources ? Sources.parseExternalUrl(rawQuery) : null;
@@ -2474,7 +2620,19 @@
     state.chartAnchoredFacets.clear();
     state.expandedSeries.clear();
     state.seriesYearFilter.clear();
-    executeFilter(true);
+    const historyMode = opts.historyMode || 'typing';
+    if (historyMode === 'typing') {
+      const now = Date.now();
+      const isContinuation =
+        currentHistoryIdx === lastTypingHistoryIdx && now - lastTypingHistoryMs <= 1500;
+      executeFilter(true, { replaceHistory: isContinuation });
+      lastTypingHistoryIdx = currentHistoryIdx;
+      lastTypingHistoryMs = now;
+    } else {
+      lastTypingHistoryIdx = -1;
+      lastTypingHistoryMs = 0;
+      executeFilter(true, { replaceHistory: historyMode === 'replace' });
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -2546,6 +2704,8 @@
 
     elBtnGroupToggle.classList.toggle('is-active', state.grouped);
     elBtnGroupToggle.setAttribute('aria-pressed', String(state.grouped));
+    if (elViewTable) elViewTable.classList.toggle('is-active', state.view !== 'grid');
+    if (elViewGrid) elViewGrid.classList.toggle('is-active', state.view === 'grid');
     elChartsGrid.classList.toggle('is-hidden', !state.chartsOpen);
     elChartsToggleLabel.textContent = state.chartsOpen ? 'Hide charts ▴' : 'Show charts ▾';
     elBtnToggleCharts.setAttribute('aria-expanded', String(state.chartsOpen));
@@ -6031,13 +6191,16 @@
       ocrProvider = null,
       deepLink,
       savedView,
+      fromPopstate = false,
     } = opts;
     const isGpuraItem = itemSource === 'gpura';
     const hasIiif = Array.isArray(pageBases) && pageBases.length > 0;
     const hasPdf = Boolean(pdfFile && pdfFile.url && !pdfFile.corsBlocked);
     if (!hasIiif && !hasPdf) return;
 
-    const resumeView = !deepLink && savedView ? savedView : null;
+    let activeDeepLink = deepLink || null;
+    let viewerMounted = false;
+    const resumeView = !activeDeepLink && savedView ? savedView : null;
     const iiifTotal = hasIiif ? pageBases.length : 0;
     let totalPages = iiifTotal;
     const INITIAL_THUMBS = 14;
@@ -6181,10 +6344,6 @@
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M5.2 4.8 8 2l2.8 2.8M5.2 11.2 8 14l2.8-2.8"/></svg>';
     const ICO_ANNOT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z"/></svg>';
-    const ICO_LINK =
-      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.8 9.2a3 3 0 0 0 4.2 0l1.8-1.8a3 3 0 0 0-4.2-4.2L7.5 4.3"/><path d="M9.2 6.8a3 3 0 0 0-4.2 0L3.2 8.6a3 3 0 0 0 4.2 4.2l1.1-1.1"/></svg>';
-    const ICO_CHECK =
-      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5 6.4 12 13 4.5"/></svg>';
     const ICO_FS_ENTER =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
     const ICO_FS_EXIT =
@@ -6242,11 +6401,6 @@
               <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Open annotation tools (Box, Underline, Arrow, Text, U+ Chars; shortcuts B/U/A/T/C)">
                 ${ICO_ANNOT}<span>Annotate</span>
                 <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
-              </button>
-              <button type="button" class="doc-link-btn" id="doc-permalink-btn" title="Copy permalink to this exact page, zoom, view, and annotations">
-                <span class="doc-btn-ico-slot" id="doc-permalink-ico">${ICO_LINK}</span>
-                <span id="doc-permalink-label">Permalink</span>
-                <span class="doc-link-count is-hidden" id="doc-permalink-count"></span>
               </button>
               <button type="button" class="doc-fs-btn" id="doc-fullscreen-btn" title="Open viewer in fullscreen (Esc to exit)">
                 ${ICO_FS_ENTER}<span>Fullscreen</span>
@@ -6372,10 +6526,6 @@
     const pdfFallbackPane = container.querySelector('#doc-pdf-pane');
     const countNoteEl = container.querySelector('#doc-count-note');
     const fsBtn = container.querySelector('#doc-fullscreen-btn');
-    const permalinkBtn = container.querySelector('#doc-permalink-btn');
-    const permalinkIco = container.querySelector('#doc-permalink-ico');
-    const permalinkLabel = container.querySelector('#doc-permalink-label');
-    const permalinkCount = container.querySelector('#doc-permalink-count');
     const viewerSuggestBtn = container.querySelector('#doc-suggest-btn');
     const moreBtn = container.querySelector('#doc-more-btn');
     const moreMenu = container.querySelector('#doc-more-menu');
@@ -6601,16 +6751,22 @@
       return -1;
     };
 
-    const buildCurrentPermalink = () => {
+    let urlSyncTimer = null;
+    let suppressUrlSyncUntil = Date.now() + 500;
+    let lastPageFlipMs = 0;
+    let lastPageFlipHistoryIdx = -1;
+
+    const buildCurrentPermalinkQs = () => {
+      const pageNum = activeIdx + 1;
       const ocrReady = Boolean(
-        ocrPaneOpen && ocrPageData && ocrPageCanvas === currentPageNum() && mode === 'iiif'
+        ocrPaneOpen && ocrPageData && ocrPageCanvas === pageNum && mode === 'iiif'
       );
-      return buildDocumentPermalink({
+      return buildDocumentPermalinkQs({
         itemId,
         mode: mode === 'iiif' ? 'iiif' : 'pdf',
-        page: currentPageNum(),
+        page: pageNum,
         zoomPct,
-        viewport: getViewportCenterNorm(),
+        viewport: displayedIdx === activeIdx ? getViewportCenterNorm() : pendingViewport,
         fullscreen: isViewerFullscreen(),
         annotations,
         ocrLineIdx: ocrReady ? getSelectedOcrLineIdx() : -1,
@@ -6618,22 +6774,30 @@
       });
     };
 
-    const syncPermalinkBadge = () => {
-      if (!permalinkCount) return;
-      if (annotations.length > 0) {
-        permalinkCount.textContent = String(annotations.length);
-        permalinkCount.classList.remove('is-hidden');
-      } else {
-        permalinkCount.classList.add('is-hidden');
+    const syncLiveViewerUrl = (opts) => {
+      if (destroyed || isRestoringFromPopstate) return;
+      if (state.modalItemId !== itemId) return;
+      const push = Boolean(opts && opts.push);
+      const debounceMs = (opts && opts.debounceMs) || 0;
+      const fromScroll = Boolean(opts && opts.fromScroll);
+      if (fromScroll && Date.now() < suppressUrlSyncUntil) return;
+      if (debounceMs > 0 && !push) {
+        clearTimeout(urlSyncTimer);
+        urlSyncTimer = setTimeout(() => {
+          urlSyncTimer = null;
+          if (destroyed || isRestoringFromPopstate || state.modalItemId !== itemId) return;
+          if (fromScroll && Date.now() < suppressUrlSyncUntil) return;
+          commitBrowserUrl(buildCurrentPermalinkQs(), { push: false, kind: 'doc' });
+        }, debounceMs);
+        return;
       }
+      clearTimeout(urlSyncTimer);
+      urlSyncTimer = null;
+      commitBrowserUrl(buildCurrentPermalinkQs(), { push, kind: 'doc' });
     };
 
     const syncBrowserPermalinkIfAnnotated = () => {
-      if (annotations.length > 0 || (deepLink && deepLink.itemId === itemId)) {
-        const url = buildCurrentPermalink();
-        const qIdx = location.protocol === 'file:' ? url.indexOf('#') : url.indexOf('?');
-        if (qIdx >= 0) replaceBrowserWithQs(url.slice(qIdx + 1));
-      }
+      syncLiveViewerUrl({ push: false });
     };
 
     // ---- Annotation SVG rendering & interaction (shared across Scan & OCR panes) ----
@@ -7206,7 +7370,6 @@
         annotHintEl.textContent = 'Pick a tool (B/U/A/T)';
       }
 
-      syncPermalinkBadge();
       syncThumbAnnotBadges();
     };
 
@@ -7945,6 +8108,7 @@
             window.removeEventListener('pointercancel', finishResize);
             el.classList.remove('is-resizing');
             suppressStageClickUntil = performance.now() + 350;
+            if (el.dataset.draft !== '1') syncLiveViewerUrl({ push: false });
           };
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', finishResize);
@@ -7960,6 +8124,7 @@
           } else {
             fitPlacedCharWinHeight(el, mark);
           }
+          if (el.dataset.draft !== '1') syncLiveViewerUrl({ push: false });
         });
       }
 
@@ -9026,11 +9191,12 @@
       () => {
         syncPaneScroll('scan');
         scheduleBridgeRender();
+        if (viewerMounted) syncLiveViewerUrl({ push: false, debounceMs: 260, fromScroll: true });
       },
       { passive: true }
     );
 
-    // ---- Fullscreen, Annotate Drawer, Overflow Menu & Permalink controls ----
+    // ---- Fullscreen, Annotate Drawer & Overflow Menu controls ----
 
     // Keep annotation strokes constant screen-pixel width across OCR split, Fullscreen & viewport resizes
     let surfaceResizeObserver = null;
@@ -9153,6 +9319,7 @@
       if (!viewerSection) return;
       viewerSection.classList.add('is-fullscreen');
       syncFsBtn();
+      if (viewerMounted) syncLiveViewerUrl({ push: false });
       if (useNativeApi && viewerSection.requestFullscreen) {
         viewerSection.requestFullscreen().catch(() => {
           // Fixed-viewport overlay fallback remains active seamlessly.
@@ -9164,6 +9331,7 @@
       if (!viewerSection) return;
       viewerSection.classList.remove('is-fullscreen');
       syncFsBtn();
+      if (viewerMounted && !destroyed) syncLiveViewerUrl({ push: false });
       if (document.fullscreenElement === viewerSection && document.exitFullscreen) {
         document.exitFullscreen().catch(() => {});
       }
@@ -9202,46 +9370,6 @@
       }
     }
 
-    let copyFlashTimer = null;
-    if (permalinkBtn) {
-      permalinkBtn.addEventListener('mousedown', (e) => {
-        // Keep active OCR text selection and Unicode popup intact when clicking Permalink
-        e.preventDefault();
-      });
-      permalinkBtn.addEventListener('click', async () => {
-        const url = buildCurrentPermalink();
-        const qIdx = location.protocol === 'file:' ? url.indexOf('#') : url.indexOf('?');
-        if (qIdx >= 0) replaceBrowserWithQs(url.slice(qIdx + 1));
-        await copyTextToClipboard(url);
-        permalinkBtn.classList.add('is-copied');
-        if (permalinkIco) permalinkIco.innerHTML = ICO_CHECK;
-        if (permalinkLabel) permalinkLabel.textContent = 'Copied';
-        clearTimeout(copyFlashTimer);
-        copyFlashTimer = setTimeout(() => {
-          permalinkBtn.classList.remove('is-copied');
-          if (permalinkIco) permalinkIco.innerHTML = ICO_LINK;
-          if (permalinkLabel) permalinkLabel.textContent = 'Permalink';
-        }, 1800);
-        const extras = [];
-        if (annotations.length > 0) {
-          extras.push(`${annotations.length} ${annotations.length === 1 ? 'annotation' : 'annotations'}`);
-        }
-        if (activeOcrCharSel) {
-          extras.push('OCR highlight');
-        } else if (getSelectedOcrLineIdx() >= 0) {
-          extras.push('line aligned');
-        }
-        if (url.length > 1800) {
-          extras.push(`long URL: ${url.length} chars`);
-        }
-        const note =
-          extras.length > 0
-            ? `Permalink copied · p. ${currentPageNum()} (${extras.join(', ')})`
-            : `Permalink copied · p. ${currentPageNum()}`;
-        showViewerToast(note);
-      });
-    }
-
     const onFsChange = () => {
       if (!viewerSection) return;
       if (document.fullscreenElement === viewerSection) {
@@ -9250,6 +9378,7 @@
         viewerSection.classList.remove('is-fullscreen');
       }
       syncFsBtn();
+      if (viewerMounted && !destroyed) syncLiveViewerUrl({ push: false });
     };
     document.addEventListener('fullscreenchange', onFsChange);
 
@@ -10136,9 +10265,29 @@
           }
         });
       }
+      if (viewerMounted) {
+        syncLiveViewerUrl({ push: false, debounceMs: 180 });
+      }
     };
 
-    const loadPage = (idx, isInitialMount = false) => {
+    const commitPageHistory = (historyMode) => {
+      if (historyMode === 'none') return;
+      suppressUrlSyncUntil = Date.now() + 350;
+      if (historyMode === 'coalesce') {
+        const now = Date.now();
+        const isRapidFlip =
+          currentHistoryIdx === lastPageFlipHistoryIdx && now - lastPageFlipMs <= 650;
+        syncLiveViewerUrl({ push: !isRapidFlip });
+        lastPageFlipHistoryIdx = currentHistoryIdx;
+        lastPageFlipMs = now;
+      } else {
+        lastPageFlipHistoryIdx = -1;
+        lastPageFlipMs = 0;
+        syncLiveViewerUrl({ push: true });
+      }
+    };
+
+    const loadPage = (idx, isInitialMount = false, historyMode = 'push') => {
       closeAnyTextEditor(true);
       selectedAnnotIdx = -1;
       if (!isInitialMount) {
@@ -10150,22 +10299,30 @@
       if (mode === 'pdf') {
         const maxIdx = totalPages > 0 ? totalPages - 1 : idx;
         const clampedIdx = Math.max(0, Math.min(maxIdx, idx));
+        const prevIdx = activeIdx;
         const pageChanged = clampedIdx !== displayedIdx;
         if (!isInitialMount && clampedIdx !== activeIdx) {
           browseDir = clampedIdx > activeIdx ? 1 : -1;
         }
         activeIdx = clampedIdx;
+        if (!isInitialMount && clampedIdx !== prevIdx) {
+          commitPageHistory(historyMode);
+        }
         if (!pdfUseNative) {
           renderPdfCanvasPage(clampedIdx, !isInitialMount && pageChanged);
         }
         return;
       }
       if (!hasIiif || idx < 0 || idx >= iiifTotal) return;
+      const prevIdx = activeIdx;
       const pageChanged = idx !== displayedIdx;
       if (!isInitialMount && idx !== activeIdx) {
         browseDir = idx > activeIdx ? 1 : -1;
       }
       activeIdx = idx;
+      if (!isInitialMount && idx !== prevIdx) {
+        commitPageHistory(historyMode);
+      }
       syncOcrPage();
       const pageObj = pageBases[idx];
       currentImgRes = desiredIiifRes(zoomPct);
@@ -10457,13 +10614,16 @@
         pdfLoadingNote.classList.add('is-hidden');
         surfaceEl.classList.remove('is-hidden');
         totalPages = iiifTotal;
-        loadPage(Math.min(activeIdx, Math.max(0, iiifTotal - 1)), isInitialMount);
+        loadPage(Math.min(activeIdx, Math.max(0, iiifTotal - 1)), isInitialMount, 'none');
       } else {
         if (pdfDoc) totalPages = pdfDoc.numPages;
-        loadPage(activeIdx, isInitialMount);
+        loadPage(activeIdx, isInitialMount, 'none');
       }
       // The OCR text pane belongs to the Pages (scan) view only
       syncOcrForMode();
+      if (!isInitialMount) {
+        syncLiveViewerUrl({ push: true });
+      }
     };
 
     container.querySelectorAll('[data-doc-mode]').forEach((btn) => {
@@ -10483,8 +10643,8 @@
       });
     }
 
-    prevBtn.addEventListener('click', () => loadPage(activeIdx - 1));
-    nextBtn.addEventListener('click', () => loadPage(activeIdx + 1));
+    prevBtn.addEventListener('click', () => loadPage(activeIdx - 1, false, 'coalesce'));
+    nextBtn.addEventListener('click', () => loadPage(activeIdx + 1, false, 'coalesce'));
     const commitPageInputJump = () => {
       const p = parseInt(pageInput.value, 10);
       if (!Number.isNaN(p) && totalPages > 0) {
@@ -10930,8 +11090,10 @@
     hideCharPopover = () => {
       clearTimeout(charPopTimer);
       charPopTimer = null;
+      const hadSel = Boolean(activeOcrCharSel);
       activeOcrCharSel = null;
       if (ocrCharPopoverEl) ocrCharPopoverEl.classList.add('is-hidden');
+      if (hadSel && viewerMounted && !destroyed) syncLiveViewerUrl({ push: false });
     };
 
     const extractOcrSelectionRange = (range) => {
@@ -11315,7 +11477,7 @@
     maybeApplyPendingDeepOcrState = () => {
       if (destroyed || viewportRestoreInFlight || pendingViewport) return;
       if (pendingDeepOcrLineIdx < 0 && !pendingDeepOcrSel) return;
-      const targetPage = (deepLink && deepLink.page) || 1;
+      const targetPage = (activeDeepLink && activeDeepLink.page) || 1;
       if (
         !ocrPaneOpen ||
         mode !== 'iiif' ||
@@ -12419,7 +12581,72 @@
         return true;
       },
       stepPage: (delta) => {
-        if (!pdfUseNative) loadPage(activeIdx + delta);
+        if (!pdfUseNative) loadPage(activeIdx + delta, false, 'coalesce');
+      },
+      applyDeepLinkState: (dl) => {
+        if (destroyed || !dl) return;
+        suppressUrlSyncUntil = Date.now() + 500;
+        clearTimeout(urlSyncTimer);
+        urlSyncTimer = null;
+        closeAnyTextEditor(true);
+        hideCharPopover();
+        selectedAnnotIdx = -1;
+
+        annotations.length = 0;
+        if (Array.isArray(dl.annotations)) {
+          dl.annotations.forEach((a) => annotations.push({ ...a }));
+        }
+        setAnnotDrawerOpen(annotations.length > 0);
+
+        const wantFs = Boolean(dl.fullscreen);
+        if (wantFs !== isViewerFullscreen()) {
+          if (wantFs) enterFullscreen(false);
+          else exitFullscreen();
+        }
+
+        const nextMode =
+          dl.viewMode === 'pdf' && hasPdf
+            ? 'pdf'
+            : hasIiif
+              ? 'iiif'
+              : hasPdf
+                ? 'pdf'
+                : mode;
+        const maxPages = nextMode === 'iiif' ? iiifTotal : totalPages || 99999;
+        const targetIdx = Math.max(0, Math.min(Math.max(0, maxPages - 1), (dl.page || 1) - 1));
+        const targetZoom = Math.max(
+          DOC_ZOOM_MIN,
+          Math.min(DOC_ZOOM_MAX, Number(dl.zoom) || 100)
+        );
+        pendingViewport = dl.viewport ? { ...dl.viewport } : null;
+        pendingDeepOcrLineIdx = Number.isInteger(dl.ocrLineIdx) ? dl.ocrLineIdx : -1;
+        pendingDeepOcrSel = dl.ocrSel ? { ...dl.ocrSel } : null;
+        activeDeepLink = dl;
+
+        if (nextMode !== mode) {
+          activeIdx = targetIdx;
+          if (targetZoom !== zoomPct) {
+            applyZoom(targetZoom, undefined, undefined, Boolean(pendingViewport));
+          }
+          activateMode(nextMode, true);
+        } else {
+          if (targetZoom !== zoomPct) {
+            applyZoom(targetZoom, undefined, undefined, Boolean(pendingViewport));
+          }
+          if (targetIdx !== activeIdx) {
+            loadPage(targetIdx, true, 'none');
+          } else if (pendingViewport) {
+            consumePendingViewportRestore(maybeApplyPendingDeepOcrState);
+          } else {
+            if (targetZoom === 100) {
+              suppressScrollSyncFor(200);
+              stageEl.scrollTop = 0;
+              stageEl.scrollLeft = 0;
+            }
+            maybeApplyPendingDeepOcrState();
+          }
+        }
+        renderAnnotations();
       },
       canStepPage: () =>
         !pdfUseNative && ((mode === 'iiif' && iiifTotal > 1) || (mode === 'pdf' && totalPages > 1)),
@@ -12479,7 +12706,7 @@
         document.removeEventListener('selectionchange', onSelectionChange);
         if (modalScrollEl) modalScrollEl.removeEventListener('scroll', onModalScroll);
         clearTimeout(fsToastTimer);
-        clearTimeout(copyFlashTimer);
+        clearTimeout(urlSyncTimer);
         clearTimeout(pdfCanvasRenderTimer);
         clearTimeout(ocrLoadingTimer);
         clearTimeout(charPopTimer);
@@ -12591,6 +12818,11 @@
     initOcrTextPane();
     activateMode(mode, true);
     renderAnnotations();
+    viewerMounted = true;
+    suppressUrlSyncUntil = Date.now() + 500;
+    if (!fromPopstate) {
+      syncLiveViewerUrl({ push: false });
+    }
     if (hasIiif && initialStripDeferred) {
       stripDeferTimer = setTimeout(flushDeferredStrip, 650);
     }
@@ -12894,9 +13126,9 @@
     container.querySelectorAll('[data-search-term]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const term = btn.dataset.searchTerm;
-        closeModal();
+        closeModal(false, { skipUrlUpdate: true });
         elQueryInput.value = term;
-        runRealtimeParse(term);
+        runRealtimeParse(term, { historyMode: 'push' });
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     });
@@ -12904,7 +13136,7 @@
       btn.addEventListener('click', () => {
         const cid = btn.dataset.filterCollection;
         if (!cid) return;
-        closeModal();
+        closeModal(false, { skipUrlUpdate: true });
         elQueryInput.value = '';
         state.query = '';
         elBtnClear.classList.remove('is-visible');
@@ -12960,7 +13192,7 @@
     }
   }
 
-  function openExternalTarget(parsed, deepLink) {
+  function openExternalTarget(parsed, deepLink, opts) {
     if (!parsed) return;
     if (!parsed.ok && parsed.unsupported === 'google_books') {
       if (openUrlDialogCtrl) openUrlDialogCtrl.open(parsed.originalUrl, true);
@@ -12968,21 +13200,21 @@
     }
     if (parsed.source === 'gpura') {
       if (parsed.sourceId && ITEMS_BY_ID.has(String(parsed.sourceId))) {
-        openItemModal(String(parsed.sourceId), deepLink);
+        openItemModal(String(parsed.sourceId), deepLink, opts);
         return;
       }
       if (parsed.slug && ITEMS_BY_SLUG.has(parsed.slug)) {
-        openItemModal(ITEMS_BY_SLUG.get(parsed.slug).id, deepLink);
+        openItemModal(ITEMS_BY_SLUG.get(parsed.slug).id, deepLink, opts);
         return;
       }
       showToast('Record not found in the local catalog.');
       return;
     }
     const item = createOrGetEphemeralItem(parsed);
-    if (item) openItemModal(item.id, deepLink);
+    if (item) openItemModal(item.id, deepLink, opts);
   }
 
-  function openItemModal(itemId, deepLink) {
+  function openItemModal(itemId, deepLink, opts = {}) {
     const it = getItemById(itemId);
     if (!it) return;
     hideCoverPeek();
@@ -13120,6 +13352,32 @@
       activeViewerControls = null;
     }
     const savedView = deepLink ? null : loadBookViewState(it.id);
+    if (!opts || !opts.fromPopstate) {
+      const initPage =
+        (deepLink && deepLink.page) ||
+        (savedView && savedView.page) ||
+        (deepLink && Array.isArray(deepLink.annotations) && deepLink.annotations.length > 0
+          ? deepLink.annotations[0].page
+          : 1);
+      const initZoom = (deepLink && deepLink.zoom) || (savedView && savedView.zoom) || 100;
+      const initMode =
+        (deepLink && deepLink.viewMode) || (savedView && savedView.mode) || 'iiif';
+      const initDocQs = buildDocumentPermalinkQs({
+        itemId: it.id,
+        mode: initMode === 'pdf' ? 'pdf' : 'iiif',
+        page: initPage,
+        zoomPct: initZoom,
+        viewport: (deepLink && deepLink.viewport) || (savedView && savedView.viewport) || null,
+        fullscreen: Boolean(deepLink && deepLink.fullscreen),
+        annotations: deepLink && Array.isArray(deepLink.annotations) ? deepLink.annotations : [],
+        ocrLineIdx:
+          deepLink && Number.isInteger(deepLink.ocrLineIdx) ? deepLink.ocrLineIdx : -1,
+        ocrSel: deepLink && deepLink.ocrSel ? deepLink.ocrSel : null,
+      });
+      commitBrowserUrl(initDocQs, { push: true, kind: 'doc' });
+    } else {
+      syncBackButtons();
+    }
     const openModalCard = elModalBackdrop ? elModalBackdrop.querySelector('.item-modal') : null;
     if (openModalCard) {
       const hasOcrDeepLink = Boolean(
@@ -13488,6 +13746,7 @@
             ocrProvider,
             deepLink,
             savedView,
+            fromPopstate: Boolean(opts && opts.fromPopstate),
           });
         },
         (err) => {
@@ -13542,6 +13801,7 @@
                 itemSlug: it.slug,
                 deepLink,
                 savedView,
+                fromPopstate: Boolean(opts && opts.fromPopstate),
               });
               updateSuggestButtonsErrorBadge(it.id);
             });
@@ -13609,6 +13869,7 @@
                 itemSlug: it.slug,
                 deepLink,
                 savedView,
+                fromPopstate: Boolean(opts && opts.fromPopstate),
               });
               updateSuggestButtonsErrorBadge(it.id);
             });
@@ -13623,6 +13884,7 @@
               itemSlug: it.slug,
               deepLink,
               savedView,
+              fromPopstate: Boolean(opts && opts.fromPopstate),
             });
             updateSuggestButtonsErrorBadge(it.id);
           } else {
@@ -14224,14 +14486,12 @@
                 <text x="306" y="24" text-anchor="middle" fill="#fff" font-family="var(--font-body)" font-size="9.5">OCR text</text>
                 <rect x="339" y="10" width="44" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
                 <text x="361" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">Find</text>
-                <rect x="388" y="10" width="62" height="20" rx="4" class="gsvg-surface" stroke="var(--saff)"/>
-                <text x="419" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">✎ Annotate</text>
-                <rect x="455" y="10" width="68" height="20" rx="4" class="gsvg-surface" stroke="var(--teal)"/>
-                <text x="489" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">🔗 Permalink</text>
-                <rect x="528" y="10" width="64" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
-                <text x="560" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">⛶ Fullscreen</text>
-                <rect x="597" y="10" width="26" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
-                <text x="610" y="24" text-anchor="middle" class="gsvg-body" font-size="10">⋯</text>
+                <rect x="388" y="10" width="66" height="20" rx="4" class="gsvg-surface" stroke="var(--saff)"/>
+                <text x="421" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">✎ Annotate</text>
+                <rect x="460" y="10" width="68" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="494" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">⛶ Fullscreen</text>
+                <rect x="534" y="10" width="26" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
+                <text x="547" y="24" text-anchor="middle" class="gsvg-body" font-size="10">⋯</text>
 
                 <!-- Side-by-side Scan | OCR split -->
                 <rect x="8" y="40" width="308" height="128" rx="5" class="gsvg-surface" stroke="var(--line-strong)"/>
@@ -14273,8 +14533,8 @@
                 <p class="guide-card-desc">For Gpura Corpus books, <strong>OCR text</strong> opens beside the scan with synchronized scrolling and a resizable split. Click <strong>Find</strong> to search across the entire book with optional <strong>മൊഴി</strong> Malayalam typing; the thumbnail carousel filters to matching pages with hit badges. Select short OCR text for a Unicode breakdown, then drag its <strong>⋮⋮</strong> grip or click <strong>Pin</strong> to save it as a card.</p>
               </div>
               <div class="guide-card">
-                <h4 class="guide-card-title">Ultra-Short Permalinks &amp; Reading Memory</h4>
-                <p class="guide-card-desc">Click <strong>Permalink</strong> in modal or Fullscreen to copy a compact <span class="guide-mono">?p=…</span> link restoring the exact page, zoom, viewport center, OCR line/selection, and all marks. Closing a book remembers your exact reading position when you return.</p>
+                <h4 class="guide-card-title">Live Address Bar URLs &amp; Back History</h4>
+                <p class="guide-card-desc">Every search, filter, page turn, zoom, OCR selection, and annotation updates the browser URL live (<span class="guide-mono">?p=…</span>) so you can copy and share it directly from the address bar. Use the <strong>Back</strong> button or browser Back/Forward to step cleanly through previous views.</p>
               </div>
             </div>
 
@@ -14383,9 +14643,9 @@
         if (qBtn) {
           const q = qBtn.dataset.guideQuery || '';
           closeUserGuide(false);
-          closeModal(false);
+          closeModal(false, { skipUrlUpdate: true });
           elQueryInput.value = q;
-          runRealtimeParse(q);
+          runRealtimeParse(q, { historyMode: 'push' });
           elQueryInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
           elQueryInput.focus();
           return;
@@ -14424,7 +14684,7 @@
     );
   }
 
-  function closeModal(restoreFocus = true) {
+  function closeModal(restoreFocus = true, opts = {}) {
     closeSuggestCorrectionDialog(false);
     if (activeViewerControls) {
       activeViewerControls.cleanup();
@@ -14435,7 +14695,14 @@
     if (modalCard) modalCard.classList.remove('is-expanded');
     elModalBackdrop.classList.add('is-hidden');
     document.body.style.overflow = '';
-    updateUrlState();
+    if (!opts.skipUrlUpdate && !opts.fromPopstate) {
+      commitBrowserUrl(lastCatalogQs || buildStateParams().toString(), {
+        push: true,
+        kind: 'catalog',
+      });
+    } else {
+      syncBackButtons();
+    }
     popFocusScope('item-modal', restoreFocus);
   }
 
@@ -14899,7 +15166,7 @@
     elBtnClear.addEventListener('click', () => {
       searchMozhi.reset();
       elQueryInput.value = '';
-      runRealtimeParse('');
+      runRealtimeParse('', { historyMode: 'push' });
       elQueryInput.focus();
     });
 
@@ -14909,7 +15176,7 @@
         if (!btn) return;
         const q = btn.dataset.query || '';
         elQueryInput.value = q;
-        runRealtimeParse(q);
+        runRealtimeParse(q, { historyMode: 'push' });
       });
     }
 
@@ -15159,12 +15426,21 @@
       openItemModal(card.dataset.itemId);
     });
 
-    // Modal navigation, close & global keyboard shortcuts
-    elModalClose.addEventListener('click', closeModal);
+    // Modal navigation, back, close & global keyboard shortcuts
+    elModalClose.addEventListener('click', () => closeModal(true));
+    if (elModalBack) {
+      elModalBack.addEventListener('click', () => {
+        if (currentHistoryIdx > 0) {
+          history.back();
+        } else {
+          closeModal(true);
+        }
+      });
+    }
     if (elModalPrev) elModalPrev.addEventListener('click', () => stepModalItem(-1));
     if (elModalNext) elModalNext.addEventListener('click', () => stepModalItem(1));
     elModalBackdrop.addEventListener('click', (e) => {
-      if (e.target === elModalBackdrop) closeModal();
+      if (e.target === elModalBackdrop) closeModal(true);
     });
     const elModalScrollPane = elModalBackdrop.querySelector('.modal-scroll');
     const elModalBarHeader = elModalBackdrop.querySelector('.modal-bar');
@@ -15340,7 +15616,15 @@
       }
     });
 
-    // Topbar actions (Open URL, Guide, Share)
+    // Browser Back/Forward + in-app Back button
+    if (elBtnHistoryBack) {
+      elBtnHistoryBack.addEventListener('click', () => {
+        if (currentHistoryIdx > 0) history.back();
+      });
+    }
+    window.addEventListener('popstate', handlePopState);
+
+    // Topbar actions (Open URL, Guide, Theme)
     const elOpenUrlBackdrop = document.getElementById('open-url-backdrop');
     if (UrlDialog && elOpenUrlBackdrop) {
       openUrlDialogCtrl = UrlDialog.createOpenUrlDialog({
@@ -15357,12 +15641,6 @@
 
     const elBtnGuide = document.getElementById('btn-guide');
     if (elBtnGuide) elBtnGuide.addEventListener('click', openUserGuide);
-
-    document.getElementById('btn-share').addEventListener('click', async () => {
-      updateUrlState();
-      await copyTextToClipboard(buildShareableUrl());
-      showToast('Shareable link copied');
-    });
 
     // Light / Dark Theme toggle (syncs icon, label, aria-pressed, and mobile theme-color)
     const elBtnTheme = document.getElementById('btn-theme');
@@ -15477,12 +15755,20 @@
     elBtnClear.classList.toggle('is-visible', Boolean(state.query.trim()));
     executeFilter(false);
 
+    // Tag initial history entry (idx = 0) and keep address bar synced from first paint
+    lastCatalogQs = buildStateParams().toString();
+    if (pendingDeepLink) {
+      commitBrowserUrl(readCurrentUrlQs(), { push: false, kind: 'doc', force: true });
+    } else {
+      commitBrowserUrl(lastCatalogQs, { push: false, kind: 'catalog', force: true });
+    }
+
     // Kick off capability check and async external catalog load BEFORE opening
     // any deep-linked viewer so both gpura and external/ad-hoc v5 links open cleanly.
     await Promise.all([detectCapabilities(), loadExternalCatalogShard(extShardPromise)]);
     if (pendingDeepLink) {
       if (ITEMS_BY_ID.has(String(pendingDeepLink.itemId))) {
-        openItemModal(String(pendingDeepLink.itemId), pendingDeepLink);
+        openItemModal(String(pendingDeepLink.itemId), pendingDeepLink, { fromPopstate: true });
       } else if (pendingDeepLink.source && pendingDeepLink.source !== 'gpura' && pendingDeepLink.sourceId) {
         const ephem = createOrGetEphemeralItem({
           source: pendingDeepLink.source,
@@ -15490,7 +15776,7 @@
           manifestUrl: Sources.getDefaultManifestUrl(pendingDeepLink.source, pendingDeepLink.sourceId),
           pdfUrl: pendingDeepLink.source === 'pdf' ? pendingDeepLink.sourceId : '',
         });
-        if (ephem) openItemModal(ephem.id, pendingDeepLink);
+        if (ephem) openItemModal(ephem.id, pendingDeepLink, { fromPopstate: true });
       }
     }
     setTimeout(() => {
