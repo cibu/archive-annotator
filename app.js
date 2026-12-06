@@ -5469,10 +5469,17 @@
     rebuildModalNavList();
 
     const emptyQueryText = state.query.trim();
+    const iaFtsUrl = emptyQueryText
+      ? `https://archive.org/search?query=${encodeURIComponent(emptyQueryText)}&sin=TXT`
+      : '';
     const emptyWsFallbackHtml =
       emptyQueryText && ContentSearch
         ? `<div class="empty-ws-search-wrap">
-             <button type="button" class="btn-secondary" id="btn-empty-ws-search">Search “${escapeHtml(emptyQueryText)}” inside Malayalam Wikisource texts</button>
+             <div class="empty-ws-btn-row" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center">
+               <button type="button" class="btn-secondary" id="btn-empty-ws-search">Search “${escapeHtml(emptyQueryText)}” inside Malayalam Wikisource texts</button>
+               <a class="btn-secondary" href="${escapeHtml(iaFtsUrl)}" target="_blank" rel="noopener noreferrer" title="Search full book text across Internet Archive (paste any result URL into Open URL to read & annotate here)">Search inside Internet Archive texts ↗</a>
+             </div>
+             <div class="inside-search-status" style="white-space:normal;max-width:620px;line-height:1.45">Tip: the main bar searches titles, authors, and indexed Tables of Contents. To search full OCR text live inside Archive Annotator, narrow to a series or up to 80 volumes first and use <strong>Search inside volumes</strong>.</div>
              <div id="empty-ws-status" class="inside-search-status" aria-live="polite"></div>
              <div id="empty-ws-results" class="inside-search-results is-hidden" style="width:100%;max-width:760px;text-align:left"></div>
            </div>`
@@ -10370,7 +10377,7 @@
             const selLine = ocrLineById(ocrSelectedLineId);
             const selEl = ocrLineEl(ocrSelectedLineId);
             placeOcrBox(ocrSelectedBox, selLine);
-            if (selLine) scrollScanToOcrLine(selLine, selEl);
+            if (selLine) alignSearchMatchPair(selLine, selEl);
           } else if (resetScrollOnFinish) {
             suppressScrollSyncFor(200);
             stageEl.scrollTop = 0;
@@ -11295,6 +11302,45 @@
       runOcrScroll(nextScrollTop, !padsChanged && !instant);
     };
 
+    // Aligns BOTH panes for an automated search-hit jump (Find < >, filtered
+    // thumbnail click, or TOC/inside-search link): first brings the scan box into
+    // view when zoomed, then scrolls/pads the OCR pane so the matching OCR line
+    // sits horizontally level right across from the scan box (works on unzoomed
+    // 100% Fit pages and multi-column index pages where reading order wraps).
+    const alignSearchMatchPair = (line, el) => {
+      if (!line) return;
+      suppressScrollSyncFor(280);
+      if (line.bbox && ocrBoxesUsable()) {
+        const sRect = stageEl.getBoundingClientRect();
+        const pRect = surfaceEl.getBoundingClientRect();
+        if (pRect.width > 0 && pRect.height > 0) {
+          const [x, y, w, h] = line.bbox;
+          const lineTop = pRect.top - sRect.top + (y / ocrPageData.height) * pRect.height;
+          const lineBottom = lineTop + (h / ocrPageData.height) * pRect.height;
+          const lineCenterY = (lineTop + lineBottom) / 2;
+          const lineLeft = pRect.left - sRect.left + (x / ocrPageData.width) * pRect.width;
+          const lineRight = lineLeft + (w / ocrPageData.width) * pRect.width;
+          const maxStageScroll = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+          const marginY = Math.min(48, stageEl.clientHeight * 0.14);
+          if (maxStageScroll > 2 && (lineTop < marginY || lineBottom > stageEl.clientHeight - marginY)) {
+            const nextTop = Math.max(
+              0,
+              Math.min(maxStageScroll, Math.round(stageEl.scrollTop + lineCenterY - stageEl.clientHeight * 0.36))
+            );
+            markProgrammaticScroll('scan', nextTop, 200);
+            stageEl.scrollTop = nextTop;
+          }
+          if (lineLeft < 0 || lineRight > stageEl.clientWidth) {
+            stageEl.scrollLeft = Math.max(0, Math.round(stageEl.scrollLeft + lineLeft - 16));
+          }
+        }
+      }
+      if (el) {
+        alignOcrTextToScanLine(el, line, true);
+      }
+      scheduleBridgeRender();
+    };
+
     const setOcrHover = (id) => {
       const nextId = id || '';
       if (nextId === ocrHoverLineId) return;
@@ -11317,7 +11363,8 @@
       if (el) el.classList.add('is-selected');
       placeOcrBox(ocrSelectedBox, line);
       if (line) {
-        if (from === 'text') scrollScanToOcrLine(line, el);
+        if (from === 'search') alignSearchMatchPair(line, el);
+        else if (from === 'text') scrollScanToOcrLine(line, el);
         else if (el) alignOcrTextToScanLine(el, line);
       }
       syncBrowserPermalinkIfAnnotated();
@@ -11529,7 +11576,13 @@
       }
       const raw = sel.toString().replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
       const cps = Array.from(raw);
-      if (cps.length === 0 || cps.length > OCR_CHAR_POP_MAX) {
+      // Plain printable ASCII needs no Unicode codepoint breakdown; keep the
+      // inspector for Indic scripts, diacritics, and non-ASCII/control chars.
+      if (
+        cps.length === 0 ||
+        cps.length > OCR_CHAR_POP_MAX ||
+        /^[\x09\x0A\x0D\x20-\x7E]+$/.test(raw)
+      ) {
         hideCharPopover();
         return;
       }
@@ -12138,11 +12191,11 @@
         !(pendingDeepOcrSel && pendingDeepOcrSel.lineIdx >= 0)
       ) {
         if (ocrSelectedLineId !== hitInfo.firstLineId) {
-          selectOcrLine(hitInfo.firstLineId, 'text');
+          selectOcrLine(hitInfo.firstLineId, 'search');
         } else {
           const selEl = ocrLineEl(hitInfo.firstLineId);
           const selLn = ocrLineById(hitInfo.firstLineId);
-          if (selEl && selLn) scrollScanToOcrLine(selLn, selEl);
+          if (selEl && selLn) alignSearchMatchPair(selLn, selEl);
         }
       }
     };
@@ -12202,8 +12255,9 @@
       const shouldFocusSearchHit =
         Boolean(ocrSearchQuery) &&
         Boolean(searchHits.firstLineId) &&
-        pendingOcrSearchFocusCanvas === canvas;
-      if (shouldFocusSearchHit) pendingOcrSearchFocusCanvas = 0;
+        (pendingOcrSearchFocusCanvas === canvas ||
+          !(pendingOcrRestore && pendingOcrRestore.page === canvas));
+      if (pendingOcrSearchFocusCanvas === canvas) pendingOcrSearchFocusCanvas = 0;
       requestAnimationFrame(() => {
         if (!destroyed) {
           renderAnnotations();
@@ -12216,7 +12270,7 @@
             ocrSelectedLineId !== searchHits.firstLineId
           ) {
             if (displayedIdx + 1 !== canvas) pendingOcrSearchAlignCanvas = canvas;
-            selectOcrLine(searchHits.firstLineId, 'text');
+            selectOcrLine(searchHits.firstLineId, 'search');
           }
         }
       });
