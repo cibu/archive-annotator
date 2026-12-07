@@ -1996,7 +1996,11 @@
       ? P.encodeDocPermalinkAny(opts)
       : P.encodeDocPermalink(opts);
     if (!token) return buildStateParams().toString();
-    // Page rotation rides beside the packed token (rot=90|180|270) so every existing link stays valid.
+    // v6 tokens (`~` with tag 12..14) pack rotation inside and use bare `?~...` (no `p=` or `&rot=`).
+    if (P.isV6Permalink && P.isV6Permalink(token)) {
+      return token;
+    }
+    // Legacy v1-v5 tokens keep `?p=<token>` with optional `&rot=90|180|270`.
     const rot = ScanGeo.normalizeRotation(opts.rotation);
     return rot ? `p=${token}&rot=${rot}` : `p=${token}`;
   }
@@ -2087,16 +2091,51 @@
     commitBrowserUrl(qs, { push: false });
   }
 
-  function parseDocDeepLink(params) {
+  function extractBareCompactToken(rawQs) {
+    if (!rawQs || typeof rawQs !== 'string') return '';
+    const clean = rawQs.replace(/^[?#]/, '');
+    const head = clean.split('&')[0];
+    if (!head || head.includes('=')) return '';
+    let decoded = head;
+    try {
+      decoded = decodeURIComponent(head);
+    } catch (_) {}
+    return decoded.startsWith('~') ? decoded : '';
+  }
+
+  function resolveCatalogDeepLink(dl) {
+    if (!dl || dl.itemId || !dl.catalogId) return dl;
+    const resolvedKey = P.resolveCatalogShortId ? P.resolveCatalogShortId(dl.catalogId) : '';
+    if (!resolvedKey || !Sources) return dl;
+    const parsed = Sources.parseItemKey(resolvedKey);
+    if (!parsed) return dl;
+    return Object.assign({}, dl, {
+      itemId: Sources.makeItemKey(parsed.source, parsed.sourceId),
+      source: parsed.source,
+      sourceId: parsed.sourceId,
+    });
+  }
+
+  function parseDocDeepLink(params, rawQs) {
+    const rotParam = params ? ScanGeo.normalizeRotation(parseInt(params.get('rot') || '0', 10)) : 0;
+    const bareTok = extractBareCompactToken(rawQs);
+    if (bareTok && P.decodeDocPermalinkAny) {
+      const compact = P.decodeDocPermalinkAny(bareTok);
+      if (compact) {
+        const rotation = compact.rotation ? ScanGeo.normalizeRotation(compact.rotation) : rotParam;
+        return resolveCatalogDeepLink(Object.assign(compact, { rotation }));
+      }
+    }
     if (!params) return null;
-    // Quarter-turn rotation of the linked page (0 when absent).
-    const rotation = ScanGeo.normalizeRotation(parseInt(params.get('rot') || '0', 10));
     if (params.has('p')) {
       const rawP = params.get('p');
       const compact = P.decodeDocPermalinkAny
         ? P.decodeDocPermalinkAny(rawP)
         : P.decodeDocPermalink(rawP);
-      if (compact) return Object.assign(compact, { rotation });
+      if (compact) {
+        const rotation = compact.rotation ? ScanGeo.normalizeRotation(compact.rotation) : rotParam;
+        return resolveCatalogDeepLink(Object.assign(compact, { rotation }));
+      }
     }
     if (!params.has('item')) return null;
     const rawItem = String(params.get('item') || '').trim();
@@ -2121,7 +2160,7 @@
       viewport,
       fullscreen,
       annotations,
-      rotation,
+      rotation: rotParam,
     };
   }
 
@@ -2150,7 +2189,7 @@
     lastTypingHistoryMs = 0;
 
     const params = new URLSearchParams(rawQs);
-    const docLink = parseDocDeepLink(params);
+    const docLink = parseDocDeepLink(params, rawQs);
 
     isRestoringFromPopstate = true;
     try {
@@ -15765,6 +15804,11 @@
       const initZoom = (deepLink && deepLink.zoom) || (savedView && savedView.zoom) || 100;
       const initMode =
         (deepLink && deepLink.viewMode) || (savedView && savedView.mode) || 'iiif';
+      const initRotation = ScanGeo.normalizeRotation(
+        (deepLink && deepLink.rotation) ||
+          (savedView && savedView.rot && savedView.rot[String(initPage)]) ||
+          0
+      );
       const initDocQs = buildDocumentPermalinkQs({
         itemId: it.id,
         mode: initMode === 'pdf' ? 'pdf' : 'iiif',
@@ -15772,6 +15816,7 @@
         zoomPct: initZoom,
         viewport: (deepLink && deepLink.viewport) || (savedView && savedView.viewport) || null,
         fullscreen: Boolean(deepLink && deepLink.fullscreen),
+        rotation: initRotation,
         annotations: deepLink && Array.isArray(deepLink.annotations) ? deepLink.annotations : [],
         ocrLineIdx:
           deepLink && Number.isInteger(deepLink.ocrLineIdx) ? deepLink.ocrLineIdx : -1,
@@ -17071,7 +17116,7 @@
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Live Address Bar URLs &amp; Back History</h4>
-                <p class="guide-card-desc">Every search, filter, page turn, zoom, OCR selection, and annotation updates the browser URL live (<span class="guide-mono">?p=…</span>) so you can copy and share it directly from the address bar. Use the <strong>Back</strong> button or browser Back/Forward to step cleanly through previous views.</p>
+                <p class="guide-card-desc">Every search, filter, page turn, zoom, OCR selection, and annotation updates the browser URL live (<span class="guide-mono">?~…</span>) so you can copy and share it directly from the address bar. Use the <strong>Back</strong> button or browser Back/Forward to step cleanly through previous views.</p>
               </div>
             </div>
 
@@ -17110,7 +17155,7 @@
 
             <div class="guide-offline-note">
               <div>
-                <strong>Open &amp; annotate any archive URL:</strong> Paste an Internet Archive, Wikisource, British Library EAP, Wellcome Collection, Bavarian State Library (BSB), Tübingen OpenDigi, IIIF manifest, or CORS PDF link into the search bar or <strong>Open URL</strong> dialog to annotate and share compact <code>?p=~...</code> permalinks.
+                <strong>Open &amp; annotate any archive URL:</strong> Paste an Internet Archive, Wikisource, British Library EAP, Wellcome Collection, Bavarian State Library (BSB), Tübingen OpenDigi, IIIF manifest, or CORS PDF link into the search bar or <strong>Open URL</strong> dialog to annotate and share compact <code>?~...</code> permalinks.
               </div>
               <div class="guide-offline-actions">
                 <button type="button" class="btn-primary-link guide-download-btn" id="guide-open-url-btn">
@@ -17408,6 +17453,12 @@
             r.ok ? r.json() : null
           );
       const rows = Array.isArray(data && data.items) ? data.items : [];
+      if (P.registerCatalogShortIds) {
+        if (rows.length) P.registerCatalogShortIds(rows);
+        if (data && data.retiredCids && typeof data.retiredCids === 'object') {
+          P.registerCatalogShortIds(data.retiredCids);
+        }
+      }
       const ocrUpdated = data && data.gpuraOcr ? applyGpuraOcrSummary(data.gpuraOcr) : false;
       if (!rows.length && !ocrUpdated) return false;
       if (rows.length) appendExternalRows(rows);
@@ -18492,7 +18543,7 @@
     const hasHashState = URL_STATE_KEYS.some((k) => hashParams.has(k));
     const hasUrlState = hasSearchState || hasHashState;
     const pendingDeepLink =
-      parseDocDeepLink(searchParams) || parseDocDeepLink(hashParams);
+      parseDocDeepLink(searchParams, location.search) || parseDocDeepLink(hashParams, location.hash);
 
     let restored = false;
     if (hasUrlState) {
@@ -18566,16 +18617,17 @@
       loadTocIndexShard(tocShardPromise),
     ]);
     if (pendingDeepLink) {
-      if (ITEMS_BY_ID.has(String(pendingDeepLink.itemId))) {
-        openItemModal(String(pendingDeepLink.itemId), pendingDeepLink, { fromPopstate: true });
-      } else if (pendingDeepLink.source && pendingDeepLink.source !== 'gpura' && pendingDeepLink.sourceId) {
+      const resolvedDeepLink = resolveCatalogDeepLink(pendingDeepLink);
+      if (resolvedDeepLink && resolvedDeepLink.itemId && ITEMS_BY_ID.has(String(resolvedDeepLink.itemId))) {
+        openItemModal(String(resolvedDeepLink.itemId), resolvedDeepLink, { fromPopstate: true });
+      } else if (resolvedDeepLink && resolvedDeepLink.source && resolvedDeepLink.source !== 'gpura' && resolvedDeepLink.sourceId) {
         const ephem = createOrGetEphemeralItem({
-          source: pendingDeepLink.source,
-          sourceId: pendingDeepLink.sourceId,
-          manifestUrl: Sources.getDefaultManifestUrl(pendingDeepLink.source, pendingDeepLink.sourceId),
-          pdfUrl: pendingDeepLink.source === 'pdf' ? pendingDeepLink.sourceId : '',
+          source: resolvedDeepLink.source,
+          sourceId: resolvedDeepLink.sourceId,
+          manifestUrl: Sources.getDefaultManifestUrl(resolvedDeepLink.source, resolvedDeepLink.sourceId),
+          pdfUrl: resolvedDeepLink.source === 'pdf' ? resolvedDeepLink.sourceId : '',
         });
-        if (ephem) openItemModal(ephem.id, pendingDeepLink, { fromPopstate: true });
+        if (ephem) openItemModal(ephem.id, resolvedDeepLink, { fromPopstate: true });
       }
     }
     setTimeout(() => {

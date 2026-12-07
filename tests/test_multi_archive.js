@@ -304,8 +304,8 @@ check('parseHocrHtml extracts scan dimensions and [x,y,w,h] line boxes', () => {
   assert.equal(pg.lines[0].text, 'Tohfut-ul-mujahideen');
 });
 
-// 5. Permalink v5 codec & 100% backward compatibility with v1-v4 gpura links
-check('v5 permalink round-trips IA, Wikisource, EAP, BSB, Tuebingen, generic IIIF with annotations', () => {
+// 5. Permalink v5 & v6 codecs and 100% backward compatibility with v1-v5 links
+check('v5 and v6 permalinks round-trip IA, Wikisource, EAP, BSB, Tuebingen, generic IIIF with annotations', () => {
   const opts = {
     itemId: 'ia:in.ernet.dli.2015.367520',
     page: 42,
@@ -321,17 +321,28 @@ check('v5 permalink round-trips IA, Wikisource, EAP, BSB, Tuebingen, generic III
       { page: 42, type: 't', x1: 300, y1: 500, color: 'k', text: 'എൻ്റെ', chars: true },
     ],
   };
+  // Frozen v5 codec still decodes bit-for-bit losslessly
+  const tok5 = PermV5.encodeV5Permalink(opts, Sources);
+  assert.ok(tok5.startsWith('~') && !PermV5.isV6Permalink(tok5), 'v5 token must start with ~ and not be v6');
+  const dec5 = PermV5.decodeDocPermalinkAny(tok5, { sources: Sources, parser: P });
+  assert.equal(dec5.version, 5);
+  assert.equal(dec5.itemId, 'ia:in.ernet.dli.2015.367520');
+  assert.deepEqual(dec5.viewport, { vx: 512, vy: 340 });
+  assert.equal(dec5.zoom, 165);
+
+  // Unified encoder emits tighter v6 token
   const tok = PermV5.encodeDocPermalinkAny(opts, { sources: Sources, parser: P });
-  assert.ok(tok.startsWith('~'), 'v5 token must start with ~');
-  assert.ok(tok.length < 180, `expected compact v5 token, got ${tok.length}`);
+  assert.ok(tok.startsWith('~') && PermV5.isV6Permalink(tok), 'unified external token must be v6');
+  assert.ok(tok.length < tok5.length, `expected v6 (${tok.length}) shorter than v5 (${tok5.length})`);
   const dec = PermV5.decodeDocPermalinkAny(tok, { sources: Sources, parser: P });
+  assert.equal(dec.version, 6);
   assert.equal(dec.itemId, 'ia:in.ernet.dli.2015.367520');
   assert.equal(dec.source, 'ia');
   assert.equal(dec.sourceId, 'in.ernet.dli.2015.367520');
   assert.equal(dec.page, 42);
   assert.equal(dec.zoom, 165);
   assert.equal(dec.fullscreen, true);
-  assert.deepEqual(dec.viewport, { vx: 512, vy: 340 });
+  assert.ok(Math.abs(dec.viewport.vx - 512) <= 2 && Math.abs(dec.viewport.vy - 340) <= 2, 'viewport within 0.2%');
   assert.equal(dec.ocrLineIdx, 3);
   assert.deepEqual(dec.ocrSel, { lineIdx: 3, start: 2, end: 9 });
   assert.equal(dec.annotations.length, 3);
@@ -342,18 +353,34 @@ check('v5 permalink round-trips IA, Wikisource, EAP, BSB, Tuebingen, generic III
   assert.equal(dec.annotations[2].chars, true);
 });
 
-check('legacy gpura numeric permalinks stay on v1/v3/v4 and decode cleanly through unified codec', () => {
+check('gpura numeric permalinks pick the shortest of legacy v1-v4 vs compact v6 and decode cleanly', () => {
+  // Plain unrotated single-box Granthappura link stays compact and round-trips cleanly
   const gpTok = PermV5.encodeDocPermalinkAny(
     { itemId: '15039', page: 12, zoom: 125, annotations: [{ page: 12, type: 'b', x1: 10, y1: 20, x2: 200, y2: 150, color: 's' }] },
     { sources: Sources, parser: P }
   );
-  assert.ok(!gpTok.startsWith('~'), 'gpura must keep legacy v1-v4 encoding');
   const dec = PermV5.decodeDocPermalinkAny(gpTok, { sources: Sources, parser: P });
   assert.equal(dec.itemId, '15039');
   assert.equal(dec.source, 'gpura');
   assert.equal(dec.page, 12);
   assert.equal(dec.zoom, 125);
   assert.equal(dec.annotations.length, 1);
+
+  // Rotated + Malayalam-annotated Granthappura link switches to v6 and packs rotation inside
+  const gpRotTok = PermV5.encodeDocPermalinkAny(
+    {
+      itemId: '15039',
+      page: 12,
+      rotation: 90,
+      annotations: [{ page: 12, type: 't', x1: 120, y1: 220, color: 'r', text: 'ഇതേതാ അക്ഷരം?' }],
+    },
+    { sources: Sources, parser: P }
+  );
+  assert.ok(PermV5.isV6Permalink(gpRotTok), 'rotated Malayalam-annotated gpura link must use compact v6');
+  const decRot = PermV5.decodeDocPermalinkAny(gpRotTok, { sources: Sources, parser: P });
+  assert.equal(decRot.itemId, '15039');
+  assert.equal(decRot.rotation, 90);
+  assert.equal(decRot.annotations[0].text, 'ഇതേതാ അക്ഷരം?');
 });
 
 // 6. TAS cross-archive series coalescing
@@ -941,7 +968,111 @@ check('Viewer keeps the turn on a child of the page surface and carries it in th
   const order = ['id="iiif-zoom-img"', 'id="doc-iiif-tile-layer"', 'id="doc-pdf-canvas"', 'class="doc-ocr-layer"', 'id="doc-annot-svg"'].map((t) => app.indexOf(t));
   assert.ok(iRot > 0 && order[0] > iRot, 'page layers must follow the rotator opening tag');
   assert.deepEqual(order.slice().sort((a, b) => a - b), order, 'page layers must keep their paint order');
-  assert.ok(app.includes('`p=${token}&rot=${rot}`'), 'rotation rides beside the packed permalink token');
+  assert.ok(app.includes('`p=${token}&rot=${rot}`'), 'legacy links keep rotation beside the packed token');
+  assert.ok(app.includes('extractBareCompactToken'), 'app decodes bare ?~ v6 tokens');
+});
+
+check('v6 permalink codec shrinks rotated annotated external URLs and stays 100% backward compatible with v5', () => {
+  const extPath = path.join(__dirname, '..', 'data', 'external_catalog.json');
+  const ext = JSON.parse(fs.readFileSync(extPath, 'utf8'));
+  PermV5.registerCatalogShortIds(ext.items);
+
+  // Real-world published v5 token with 3 annotations (box + Malayalam note + curved arrow)
+  const legacyV5 = '~ASaW4uZ292LmlnbmNhLjIzMjkwyg1HNDNOICVvRmjweEgNxRkPSY9JfEELK5tvYQR_BIzdCm4nJA';
+  const decLegacy = PermV5.decodeDocPermalinkAny(legacyV5, { sources: Sources, parser: P });
+  assert.equal(decLegacy.version, 5);
+  assert.equal(decLegacy.itemId, 'ia:in.gov.ignca.23290');
+  assert.equal(decLegacy.page, 60);
+  assert.equal(decLegacy.annotations.length, 3);
+  assert.equal(decLegacy.annotations[1].text, 'ഇതേതാ അക്ഷരം?');
+
+  // Re-encode with rotation=90 using v6 Catalog Short ID + bare ?~
+  const v6Tok = PermV5.encodeDocPermalinkAny({ ...decLegacy, rotation: 90 }, { sources: Sources, parser: P });
+  assert.ok(PermV5.isV6Permalink(v6Tok), 'must emit v6 token');
+  // Legacy query was `?p=` + 77 + `&rot=90` = 87 chars; v6 query `?` + tok must be <= 46 chars (>47% savings)
+  assert.ok(v6Tok.length + 1 <= 46, `expected <=46 query chars, got ${v6Tok.length + 1}`);
+  const decV6 = PermV5.decodeDocPermalinkAny(v6Tok, { sources: Sources, parser: P });
+  assert.equal(decV6.version, 6);
+  assert.equal(decV6.itemId, 'ia:in.gov.ignca.23290');
+  assert.equal(decV6.page, 60);
+  assert.equal(decV6.rotation, 90);
+  assert.ok(Math.abs(decV6.zoom - 335) <= 10);
+  assert.ok(Math.abs(decV6.viewport.vx - 268) <= 2 && Math.abs(decV6.viewport.vy - 846) <= 2);
+  assert.deepEqual(decV6.annotations, decLegacy.annotations);
+
+  // Stateless fallback also compresses >45% without relying on catalog IDs
+  const statTok = PermV5.encodeV6Permalink({ ...decLegacy, rotation: 90, stateless: true }, { sources: Sources });
+  assert.ok(statTok.length + 1 <= 48, `expected <=48 stateless query chars, got ${statTok.length + 1}`);
+  const decStat = PermV5.decodeDocPermalinkAny(statTok, { sources: Sources, parser: P });
+  assert.equal(decStat.itemId, 'ia:in.gov.ignca.23290');
+  assert.equal(decStat.rotation, 90);
+  assert.deepEqual(decStat.annotations, decLegacy.annotations);
+});
+
+check('external_short_ids.json and external_catalog.json cid registry are consistent and round-trip all items', () => {
+  const ext = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'external_catalog.json'), 'utf8'));
+  const reg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'external_short_ids.json'), 'utf8'));
+  assert.ok(Array.isArray(reg.keys) && reg.keys.length >= ext.items.length, 'registry must cover all items');
+  PermV5.registerCatalogShortIds(ext.items);
+
+  const seenCids = new Set();
+  for (const it of ext.items) {
+    assert.ok(Number.isInteger(it.cid) && it.cid >= 1, `missing valid cid on ${it.source}:${it.sourceId}`);
+    assert.ok(!seenCids.has(it.cid), `duplicate cid ${it.cid}`);
+    seenCids.add(it.cid);
+    assert.equal(reg.keys[it.cid - 1], `${it.source}:${it.sourceId}`, `registry mismatch for cid ${it.cid}`);
+  }
+
+  // Round-trip every catalog item in both catalog-ID and stateless modes (rotation + page)
+  for (let i = 0; i < ext.items.length; i++) {
+    const it = ext.items[i];
+    const key = `${it.source}:${it.sourceId}`;
+    const rot = (i % 4) * 90;
+    const tokC = PermV5.encodeV6Permalink({ itemId: key, page: (i % 40) + 1, rotation: rot }, { sources: Sources });
+    const decC = PermV5.decodeDocPermalinkAny(tokC, { sources: Sources, parser: P });
+    assert.equal(decC.itemId, key);
+    assert.equal(decC.page, (i % 40) + 1);
+    assert.equal(decC.rotation, rot);
+
+    const tokS = PermV5.encodeV6Permalink({ itemId: key, page: 3, rotation: rot, stateless: true }, { sources: Sources });
+    const decS = PermV5.decodeDocPermalinkAny(tokS, { sources: Sources, parser: P });
+    assert.equal(decS.itemId, key);
+    assert.equal(decS.page, 3);
+    assert.equal(decS.rotation, rot);
+  }
+});
+
+check('v6 Malayalam, English, mixed, and non-Latin text codecs round-trip losslessly and reject corrupt tokens', () => {
+  const texts = [
+    'ഇതേതാ അക്ഷരം?',
+    'വട്ടെഴുത്ത് ലിപി · ൻെറ ൻ്റ ർ ൽ ൾ ൺ ൿ',
+    'Compare with Plate 60, line 4 (Huzur Plates)\nNote: check "scale .5" & \'date\'!',
+    'Mixed മലയാളം + English 2026 @#$%^&*~`[]{}|<>',
+    'தமிழ் எழுத்துக்கள் · देवनागरी · 🔍📜',
+    'A',
+    '!',
+  ];
+  for (const text of texts) {
+    const tok = PermV5.encodeV6Permalink(
+      {
+        itemId: 'ia:in.gov.ignca.23290',
+        page: 2,
+        annotations: [
+          { page: 2, type: 't', x1: 120, y1: 340, color: 't', text, chars: text.length < 8 },
+          { page: 2, type: 'u', x1: 120, y1: 350, x2: 180, y2: 350, color: 't', c: -18, ct: 12 },
+        ],
+      },
+      { sources: Sources }
+    );
+    const dec = PermV5.decodeDocPermalinkAny(tok, { sources: Sources, parser: P });
+    assert.equal(dec.annotations[0].text, text, `text round-trip failed for ${text}`);
+    assert.equal(dec.annotations[1].c, -18);
+    assert.equal(dec.annotations[1].ct, 12);
+  }
+  // Corrupt / truncated tokens must return null cleanly
+  assert.equal(PermV5.decodeDocPermalinkAny('~', { sources: Sources, parser: P }), null);
+  assert.equal(PermV5.decodeDocPermalinkAny('~w2h8', { sources: Sources, parser: P }), null);
+  assert.equal(PermV5.decodeDocPermalinkAny('~zzzzzzzz', { sources: Sources, parser: P }), null);
 });
 
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

@@ -72,6 +72,7 @@ UA = "ArchiveAnnotatorSync/1.0 (+https://cibu.github.io/archive-annotator/)"
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GPURA_CATALOG_PATH = os.path.join(APP_DIR, "catalog_data.js")
 OUTPUT_PATH = os.path.join(APP_DIR, "data", "external_catalog.json")
+SHORT_IDS_PATH = os.path.join(APP_DIR, "data", "external_short_ids.json")
 NATIVE_TITLES_CACHE_PATH = os.path.join(APP_DIR, "data", "native_titles_cache.json")
 MAX_EXTERNAL_ROWS = 12000
 
@@ -2573,7 +2574,66 @@ def apply_native_titles(items: list[dict]) -> int:
   return updated
 
 
+def assign_catalog_short_ids(items: list[dict]) -> dict[str, str]:
+  """Assigns immutable 1-based catalog short IDs (`cid`) via an append-only registry.
+
+  Never renumbers or reuses previously assigned IDs so published v6 `?~...`
+  permalinks remain valid even if the catalog is re-sorted or items are pruned.
+  Returns a map of any retired `str(cid) -> "source:sourceId"` keys no longer
+  present in `items`.
+  """
+  keys: list[str] = []
+  if os.path.exists(SHORT_IDS_PATH):
+    with open(SHORT_IDS_PATH, encoding="utf-8") as f:
+      raw = json.load(f)
+    if isinstance(raw, dict) and isinstance(raw.get("keys"), list):
+      keys = [str(k) for k in raw["keys"]]
+
+  key_to_cid: dict[str, int] = {}
+  for idx, k in enumerate(keys, start=1):
+    if k and k not in key_to_cid:
+      key_to_cid[k] = idx
+
+  active_keys: set[str] = set()
+  added = 0
+  for it in items:
+    key = f"{it['source']}:{it['sourceId']}"
+    active_keys.add(key)
+    cid = key_to_cid.get(key)
+    if cid is None:
+      keys.append(key)
+      cid = len(keys)
+      key_to_cid[key] = cid
+      added += 1
+    it["cid"] = cid
+
+  os.makedirs(os.path.dirname(SHORT_IDS_PATH), exist_ok=True)
+  with open(SHORT_IDS_PATH, "w", encoding="utf-8") as f:
+    json.dump({"version": 1, "keys": keys}, f, ensure_ascii=False, separators=(",", ":"))
+
+  retired = {str(cid): k for k, cid in key_to_cid.items() if k not in active_keys}
+  print(f"  [short-ids] {len(items)} active ({added} new, {len(retired)} retired) in {SHORT_IDS_PATH}")
+  return retired
+
+
 def main() -> None:
+  if "--assign-short-ids" in sys.argv:
+    if not os.path.exists(OUTPUT_PATH):
+      raise SystemExit(f"Missing {OUTPUT_PATH}")
+    with open(OUTPUT_PATH, encoding="utf-8") as f:
+      payload = json.load(f)
+    items = payload.get("items", [])
+    retired = assign_catalog_short_ids(items)
+    if retired:
+      payload["retiredCids"] = retired
+    else:
+      payload.pop("retiredCids", None)
+    with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
+      json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+    size_kb = os.path.getsize(OUTPUT_PATH) / 1024.0
+    print(f"Updated {OUTPUT_PATH} ({size_kb:.1f} KB) with immutable catalog short IDs.")
+    return
+
   apply_seeds_only = "--apply-seeds" in sys.argv
   apply_native_only = "--apply-native-titles" in sys.argv
   enabled_sources: set[str] | None = None
@@ -2671,6 +2731,8 @@ def main() -> None:
 
   gpura_ocr = existing_gpura_ocr if (apply_seeds_only or apply_native_only) and existing_gpura_ocr else (fetch_gpura_ocr_summary() or existing_gpura_ocr)
 
+  retired_cids = assign_catalog_short_ids(validated)
+
   os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
   payload = {
       "syncedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
@@ -2679,6 +2741,8 @@ def main() -> None:
       "items": validated,
       "gpuraOcr": gpura_ocr,
   }
+  if retired_cids:
+    payload["retiredCids"] = retired_cids
   with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
     json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
 
