@@ -1079,4 +1079,144 @@ assert.equal(blankF.seriesLabel, '');
   assert.equal(P.removeKeywordFromQuery('Royalty Royal', 'Royal'), 'Royalty');
 }
 
-console.log(`All ${cases.length + 186} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);
+// computePinchWheelZoom: smooth trackpad pinch + discrete wheel + zero-delta no-op
+{
+  const z0 = P.computePinchWheelZoom(100, 100, 0, 0);
+  assert.equal(z0.changed, false);
+  assert.equal(z0.nextPct, 100);
+
+  // Fractional trackpad pinch in accumulates smoothly without jumping 16% on tiny jitter
+  let zf = 100;
+  let zp = 100;
+  for (let i = 0; i < 4; i++) {
+    const r = P.computePinchWheelZoom(zf, zp, -2.5, 0);
+    zf = r.nextFloat;
+    zp = r.nextPct;
+  }
+  assert.equal(zp, 115);
+
+  // Trackpad pinch out shrinks smoothly
+  const zOut = P.computePinchWheelZoom(575, 575, 10, 0);
+  assert.equal(zOut.changed, true);
+  assert.ok(zOut.nextPct < 575 && zOut.nextPct >= 500, `expected smooth pinch out, got ${zOut.nextPct}`);
+
+  // Coarse Ctrl+mouse wheel notch steps cleanly via 1.16x factor
+  const wIn = P.computePinchWheelZoom(100, 100, -100, 0);
+  assert.equal(wIn.nextPct, 115);
+  const wOut = P.computePinchWheelZoom(575, 575, 100, 0);
+  assert.equal(wOut.nextPct, 500);
+
+  // Clamps cleanly to [50, 2000]
+  assert.equal(P.computePinchWheelZoom(50, 50, 100, 0).nextPct, 50);
+  assert.equal(P.computePinchWheelZoom(2000, 2000, -100, 0).nextPct, 2000);
+}
+
+// cleanGarbledOcrLine & cleanGarbledOcrPage: bilingual 1786 dictionary, TAS Cyrillic salad, clean prose/Indic/Cyrillic
+{
+  const latCtx = P.analyzeOcrPageScripts(['Siege, royal liege', 'Sieve', 'To Sift', 'Siftings']);
+
+  // Mixed English + garbled Tamil-as-ASCII lines keep English headwords and drop symbol soup
+  assert.equal(P.cleanGarbledOcrLine('Sieve , if £?|jj CK> £$£>L_» *', latCtx).text, 'Sieve');
+  assert.equal(
+    P.cleanGarbledOcrLine('To Sift, if oo.oS uj LjQ- ft $ .40 Qj $ 05 (j?rr uj ^', latCtx).text,
+    'To Sift'
+  );
+  assert.equal(P.cleanGarbledOcrLine('Siftings, ftOO 00 $&i_US-OK)U 5 *Tcwr*', latCtx).text, 'Siftings');
+  assert.equal(
+    P.cleanGarbledOcrLine("Siege, royal liege,' (TT S : Ttf d’JTLO .", latCtx).text,
+    'Siege, royal liege'
+  );
+  assert.equal(P.cleanGarbledOcrLine('Sign , 145 SM_lunrcrvrLO •', latCtx).text, 'Sign');
+  assert.equal(P.cleanGarbledOcrLine('Sigh,. 0 ^', latCtx).text, 'Sigh.');
+
+  // Wholly unreadable garbled lines are dropped
+  assert.equal(P.cleanGarbledOcrLine('ryrr uj &.£ 0 ®xi, tJ^v5ft■', latCtx).keep, false);
+  assert.equal(P.cleanGarbledOcrLine('<w/, .^/rFrajeg^^^^croGs^j ovf ojrr', latCtx).keep, false);
+  assert.equal(P.cleanGarbledOcrLine('osr .', latCtx).keep, false);
+  assert.equal(P.cleanGarbledOcrLine('®ij*t r LJff^hfiDOJ .', latCtx).keep, false);
+  assert.equal(
+    P.cleanGarbledOcrLine('1. Gar gr em gris; Oswa rha m ura Bu ЭС ar ap [ux] Qaarar®', latCtx).keep,
+    false
+  );
+  assert.equal(
+    P.cleanGarbledOcrLine('ыў бет ber ri өл) ощ Lotg-& air шт (BGT 5 5 ao MENOS', latCtx).keep,
+    false
+  );
+
+  // Clean English, ALL-CAPS headings, IAST diacritics, index number lists, and minor OCR typos are untouched
+  assert.equal(
+    P.cleanGarbledOcrLine('DUTCH LANGUAGE, FRENCH LANGUAGE.', latCtx).text,
+    'DUTCH LANGUAGE, FRENCH LANGUAGE.'
+  );
+  assert.equal(
+    P.cleanGarbledOcrLine('Tiruvalla or Tiruvallavā, vi., 31, 165.', latCtx).text,
+    'Tiruvalla or Tiruvallavā, vi., 31, 165.'
+  );
+  assert.equal(
+    P.cleanGarbledOcrLine('TiruttopdT§vara, te , 112 n.', latCtx).text,
+    'TiruttopdT§vara, te , 112 n.'
+  );
+  assert.equal(P.cleanGarbledOcrLine('45, 46, 50, 52. . • •', latCtx).text, '45, 46, 50, 52.');
+  assert.equal(P.cleanGarbledOcrLine("no, 114. '■", latCtx).text, 'no, 114.');
+
+  // Genuine Malayalam, Tamil, Sanskrit, and Russian Cyrillic pages remain 100% intact
+  const mlLines = [
+    'സർ ഐസക് ന്യൂട്ടൻ',
+    'ഭൂഗുരുത്വാകർഷണ നിയമം ആവിഷ്കരിച്ച മഹാനായ ശാസ്ത്രജ്ഞനാണ് ന്യൂട്ടൻ.',
+  ];
+  const mlPage = {
+    width: 1000,
+    height: 1400,
+    regions: [{ type: 'paragraph', handwritten: false, lines: mlLines.map((t, i) => ({ id: `m${i}`, text: t, bbox: [10, i * 40, 800, 30], src: 'ia-ocr', uncertain: false })) }],
+    lines: mlLines.map((t, i) => ({ id: `m${i}`, text: t, bbox: [10, i * 40, 800, 30], src: 'ia-ocr', uncertain: false })),
+    sourceCounts: { 'ia-ocr': 2 },
+    uncertainCount: 0,
+    unplaced: 0,
+  };
+  const mlRes = P.cleanGarbledOcrPage(mlPage);
+  assert.equal(mlRes.hiddenLines, 0);
+  assert.equal(mlRes.trimmedLines, 0);
+  assert.deepEqual(mlRes.page.lines.map((l) => l.text), mlLines);
+
+  const ruLines = [
+    'Институт востоковедения Российской академии наук',
+    'Древние надписи Малабарского побережья Индии и их значение для истории.',
+  ];
+  const ruCtx = P.analyzeOcrPageScripts(ruLines);
+  assert.equal(ruCtx.pageIsCyrillic, true);
+  assert.equal(P.cleanGarbledOcrLine(ruLines[0], ruCtx).text, ruLines[0]);
+  assert.equal(P.cleanGarbledOcrLine(ruLines[1], ruCtx).text, ruLines[1]);
+
+  // cleanGarbledOcrPage preserves original line id and bbox without mutating raw page
+  const dictRaw = {
+    width: 4093,
+    height: 5215,
+    regions: [
+      {
+        type: 'paragraph',
+        handwritten: false,
+        lines: [
+          { id: 'ia_p224_l15', text: 'Sieve , if £?|jj CK> £$£>L_» *', bbox: [408, 764, 721, 83], src: 'ia-ocr', uncertain: false },
+          { id: 'ia_p224_l17', text: 'ryrr uj &.£ 0 ®xi, tJ^v5ft■', bbox: [473, 911, 1012, 72], src: 'ia-ocr', uncertain: false },
+        ],
+      },
+    ],
+    lines: [
+      { id: 'ia_p224_l15', text: 'Sieve , if £?|jj CK> £$£>L_» *', bbox: [408, 764, 721, 83], src: 'ia-ocr', uncertain: false },
+      { id: 'ia_p224_l17', text: 'ryrr uj &.£ 0 ®xi, tJ^v5ft■', bbox: [473, 911, 1012, 72], src: 'ia-ocr', uncertain: false },
+    ],
+    sourceCounts: { 'ia-ocr': 2 },
+    uncertainCount: 0,
+    unplaced: 0,
+  };
+  const dictRes = P.cleanGarbledOcrPage(dictRaw);
+  assert.equal(dictRes.hiddenLines, 1);
+  assert.equal(dictRes.trimmedLines, 1);
+  assert.equal(dictRes.page.lines.length, 1);
+  assert.equal(dictRes.page.lines[0].id, 'ia_p224_l15');
+  assert.deepEqual(dictRes.page.lines[0].bbox, [408, 764, 721, 83]);
+  assert.equal(dictRes.page.lines[0].text, 'Sieve');
+  assert.equal(dictRaw.lines[0].text, 'Sieve , if £?|jj CK> £$£>L_» *');
+}
+
+console.log(`All ${cases.length + 216} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, pinch-zoom, garbled-OCR, prefetch, and Unicode assertions passed!`);

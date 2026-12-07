@@ -3465,11 +3465,642 @@
     return next;
   }
 
+  /**
+   * Computes the next scan zoom percentage for a wheel or trackpad pinch gesture.
+   *
+   * Chrome/Firefox emit trackpad pinch gestures as `wheel` events with
+   * `ctrlKey === true` and small fractional `deltaY` values (sometimes `0` at
+   * gesture boundaries). A floating-point accumulator (`curZoomFloat`) lets
+   * sub-step deltas accumulate smoothly before snapping to 5% increments, while
+   * discrete mouse wheel notches (`|dy| >= 45` or non-pixel `deltaMode`) step by
+   * a crisp 1.16x factor.
+   *
+   * Examples:
+   *   computePinchWheelZoom(100, 100, 0, 0)       -> { nextFloat: 100, nextPct: 100, changed: false }
+   *   computePinchWheelZoom(100, 100, -4, 0)      -> { nextFloat: ~104.9, nextPct: 105, changed: true }
+   *   computePinchWheelZoom(575, 575, 100, 0)     -> { nextFloat: 500, nextPct: 500, changed: true }
+   */
+  function computePinchWheelZoom(
+    curZoomFloat,
+    curZoomPct,
+    deltaY,
+    deltaMode = 0,
+    minZoom = 50,
+    maxZoom = 2000
+  ) {
+    const basePct = Number.isFinite(curZoomPct) ? curZoomPct : 100;
+    const baseFloat = Number.isFinite(curZoomFloat) ? curZoomFloat : basePct;
+    const rawDy = Number(deltaY) || 0;
+    if (rawDy === 0) {
+      return { nextFloat: baseFloat, nextPct: basePct, changed: false };
+    }
+    const dy = deltaMode === 1 ? rawDy * 16 : deltaMode === 2 ? rawDy * 100 : rawDy;
+    const isDiscreteWheel = deltaMode !== 0 || Math.abs(dy) >= 45;
+
+    let nextFloat;
+    let nextPct;
+    if (isDiscreteWheel) {
+      const dir = dy < 0 ? 1 : -1;
+      const raw = dir > 0 ? basePct * 1.16 : basePct / 1.16;
+      const step = raw > 1000 ? 50 : raw > 400 ? 25 : raw > 200 ? 10 : 5;
+      nextPct = Math.max(minZoom, Math.min(maxZoom, Math.round(raw / step) * step));
+      if (nextPct === basePct) {
+        const minBump = basePct >= 1000 ? 50 : basePct >= 400 ? 25 : basePct >= 200 ? 10 : 5;
+        nextPct = Math.max(minZoom, Math.min(maxZoom, basePct + (dir > 0 ? minBump : -minBump)));
+      }
+      nextFloat = nextPct;
+    } else {
+      const clampedDy = Math.max(-120, Math.min(120, dy));
+      nextFloat = Math.max(minZoom, Math.min(maxZoom, baseFloat * Math.exp(-clampedDy * 0.012)));
+      nextPct = Math.max(minZoom, Math.min(maxZoom, Math.round(nextFloat / 5) * 5));
+    }
+    return { nextFloat, nextPct, changed: nextPct !== basePct };
+  }
+
+  // -------------------------------------------------------------------------
+  // Auto-OCR Garbled-Text Cleaner (hides unreadable symbol/script-salad noise
+  // produced when an English-only OCR engine scans non-Latin metal type, while
+  // preserving valid English/European/IAST, Indic, Arabic, Greek, CJK, and
+  // genuine Cyrillic text untouched)
+  // -------------------------------------------------------------------------
+
+  const OCR_LATIN_LETTER_G = /[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/g;
+  const OCR_LATIN_VOWEL_RE =
+    /[aeiouAEIOU\u00C0-\u00C6\u00C8-\u00CF\u00D2-\u00D6\u00D8-\u00DC\u00E0-\u00E6\u00E8-\u00EF\u00F2-\u00F6\u00F8-\u00FC\u0100-\u0105\u0112-\u011B\u0128-\u0131\u014C-\u0153\u0168-\u0173]/;
+  const OCR_LATIN_VOWEL_Y_RE =
+    /[aeiouyAEIOUY\u00C0-\u00C6\u00C8-\u00CF\u00D2-\u00D6\u00D8-\u00DD\u00E0-\u00E6\u00E8-\u00EF\u00F2-\u00F6\u00F8-\u00FD\u00FF\u0100-\u0105\u0112-\u011B\u0128-\u0131\u014C-\u0153\u0168-\u0173\u0178]/;
+  const OCR_CYRILLIC_G = /[\u0400-\u04FF]/g;
+  // Genuine Indic letters (excluding standalone Indic digits like Devanagari 0966-096F)
+  const OCR_INDIC_LETTER_G =
+    /[\u0904-\u0939\u0958-\u0961\u0985-\u09B9\u0A05-\u0A39\u0A85-\u0AB9\u0B05-\u0B39\u0B85-\u0BB9\u0C05-\u0C39\u0C85-\u0CB9\u0D05-\u0D3A\u0D7A-\u0D7F\u0D85-\u0DC6]/g;
+  const OCR_INDIC_DIGIT_G =
+    /[\u0966-\u096F\u09E6-\u09EF\u0BE6-\u0BEF\u0C66-\u0C6F\u0CE6-\u0CEF\u0D66-\u0D6F]/g;
+  const OCR_OTHER_SCRIPT_G =
+    /[\u0370-\u03FF\u0590-\u05FF\u0600-\u06FF\u1F00-\u1FFF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/g;
+  const OCR_HARD_NOISE_SYM_G = /[\^~\\|<>_{}@#$£¥¤©®§¶■□♦◆▲▼•«»±×÷¬µ€™]/g;
+  const OCR_NORMAL_EDGE_PUNCT_RE = /^[(\[{"'‘’“”`.,;:!?—–\-]+|[)\]}"'‘’“”`.,;:!?—–\-]+$/g;
+  const OCR_PURE_PUNCT_RE = /^[.,;:!?'"‘’“”`()\[\]{}<>\-–—\/\\|^~_*•♦■#&$£¥©®§¶«»=+°%™]+$/;
+  const OCR_PURE_NUM_RE = /^[(\[{"'‘’“”«.]*\d{1,5}(?:[.,:/\-–—]\d{1,5})*[)\]}"'‘’“”».,;:!?n]*$/i;
+  const OCR_CURRENCY_PCT_RE = /^[(\[]*(?:[£$€¥]\d[\d,.]*|\d[\d,.]*%)[.,;:!?)}\]]*$/;
+  const OCR_ROMAN_RE =
+    /^[(\[{"']*(?:M{0,3})(?:CM|CD|D?C{0,3})(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})[)\]}"'.,;:]*$/i;
+  const OCR_COMMON_SHORT_WORDS = new Set([
+    'a', 'i', 'o', 'am', 'an', 'as', 'at', 'be', 'by', 'do', 'go', 'he', 'if', 'in', 'is', 'it',
+    'me', 'my', 'no', 'of', 'oh', 'on', 'or', 'ox', 'so', 'to', 'up', 'us', 'we',
+    'de', 'la', 'le', 'du', 'et', 'en', 'un', 'au', 'ou', 'el', 'al', 'di', 'da', 'il', 'si',
+    'se', 'te', 'su', 'st', 'dr', 'mr', 'ms', 'pp', 'vi', 'cf', 'id', 'vs', 'ad', 'bc', 's', 'n', 'p', 'm',
+  ]);
+  const OCR_COMMON_ABBREV_RE =
+    /^(?:Mr|Mrs|Ms|Dr|Drs|St|Rev|Hon|Gen|Col|Capt|Lt|Prof|Vol|Vols|No|Nos|Ch|Pt|Pp|P|S|Fig|Pl|Art|Sec|App|Cf|Sq|Tr|Ed|Trans|Jan|Feb|Mar|Apr|Aug|Sept|Oct|Nov|Dec|vi|te|di|m|n|s|a|e|i)\.?$/i;
+  const OCR_ABBYY_SHORT_NOISE_RE =
+    /^(?:osr|ovf|ovr|ovt|ojrr|orr|owr|oyr|awr|cwr|twr|nwr|jrr|trr|mrr|wvr|crv|ftt|lju|ljo|loo|ujlo|ljdodd)$/i;
+
+  function analyzeOcrPageScripts(lineTexts) {
+    let latin = 0;
+    let cyrillic = 0;
+    let indic = 0;
+    let other = 0;
+    const list = Array.isArray(lineTexts) ? lineTexts : [];
+    for (let i = 0; i < list.length; i++) {
+      const s = String(list[i] || '');
+      const lm = s.match(OCR_LATIN_LETTER_G);
+      const cm = s.match(OCR_CYRILLIC_G);
+      const im = s.match(OCR_INDIC_LETTER_G);
+      const om = s.match(OCR_OTHER_SCRIPT_G);
+      if (lm) latin += lm.length;
+      if (cm) cyrillic += cm.length;
+      if (im) indic += im.length;
+      if (om) other += om.length;
+    }
+    const total = latin + cyrillic + indic + other || 1;
+    return {
+      latin,
+      cyrillic,
+      indic,
+      other,
+      pageIsCyrillic: cyrillic >= 30 && cyrillic / total >= 0.25,
+      pageIsIndic: indic >= 15 && indic / total >= 0.06,
+    };
+  }
+
+  function classifyOcrToken(tok, ctx) {
+    if (!tok) return { kind: 'weak', score: 1, hardSyms: 0 };
+    if (OCR_PURE_PUNCT_RE.test(tok)) {
+      const hard = (tok.match(OCR_HARD_NOISE_SYM_G) || []).length;
+      const star = (tok.match(/[*?\/\\]/g) || []).length;
+      if (hard > 0 || star > 0) return { kind: 'sym-noise', score: 2, hardSyms: hard + star };
+      return { kind: 'punct', score: 0, hardSyms: 0 };
+    }
+    if (OCR_PURE_NUM_RE.test(tok) || OCR_CURRENCY_PCT_RE.test(tok)) {
+      return { kind: 'num', score: 0, hardSyms: 0 };
+    }
+
+    const indicLetters = (tok.match(OCR_INDIC_LETTER_G) || []).length;
+    const indicDigits = (tok.match(OCR_INDIC_DIGIT_G) || []).length;
+    const cyrLetters = (tok.match(OCR_CYRILLIC_G) || []).length;
+    const latLetters = (tok.match(OCR_LATIN_LETTER_G) || []).length;
+    const otherLetters = (tok.match(OCR_OTHER_SCRIPT_G) || []).length;
+    const hardSyms = (tok.match(OCR_HARD_NOISE_SYM_G) || []).length;
+
+    // Genuine Indic / Arabic / Greek / CJK words are always protected.
+    if ((indicLetters >= 2 || otherLetters >= 2) && hardSyms === 0 && cyrLetters === 0) {
+      return { kind: 'strong', score: 0, hardSyms: 0 };
+    }
+    if (ctx && ctx.pageIsCyrillic && cyrLetters >= 2 && hardSyms === 0) {
+      return { kind: 'strong', score: 0, hardSyms: 0 };
+    }
+
+    const core = tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '');
+    if (!core) return { kind: 'punct', score: 0, hardSyms: 0 };
+
+    // Benign page/section numbers & Roman numerals with minor OCR I/l glitches ("No-—9.", "XXll", "I27n.")
+    if (/^(?:No[-—–]+\d+|I\d{1,4}n|[A-Za-z]{1,3}-\d{1,3}|[IVXLCDM]{2,}l{1,3})$/i.test(core)) {
+      return { kind: 'num', score: 0, hardSyms: 0 };
+    }
+
+    let score = 0;
+
+    if (!(ctx && ctx.pageIsCyrillic) && cyrLetters > 0) score += cyrLetters >= 2 ? 3 : 2;
+    if (!(ctx && ctx.pageIsIndic) && indicDigits > 0) score += 2;
+    const scriptsPresent =
+      (latLetters > 0 ? 1 : 0) + (cyrLetters > 0 ? 1 : 0) + (indicLetters + indicDigits > 0 ? 1 : 0);
+    if (scriptsPresent >= 2) score += 3;
+
+    const digits = (core.match(/\d/g) || []).length;
+    const innerJunk = (core.match(/[()\[\]{}<>\/\\|^~_*•♦■#&$£¥©®§¶«»=+?!:;,%@™]/g) || []).length;
+    const pureLat = core.replace(/[^A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/g, '');
+
+    // Evaluate internal case flips before symbol reprieve so tokens like "LJff^hfiDOJ" stay flagged.
+    let badCase = 0;
+    if (latLetters >= 3) {
+      if (/^[a-z]{1,2}['’][A-Z]{2,}$/.test(core)) badCase += 3;
+      const segs = core.split(/[-'’]/);
+      for (let s = 0; s < segs.length; s++) {
+        const letters = segs[s].replace(/[^A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/g, '');
+        if (letters.length < 3) continue;
+        if (/[a-z\u00E0-\u00FF][A-Z\u00C0-\u00DF]{2,}/.test(letters)) badCase += 3;
+        let flips = 0;
+        for (let i = 1; i < letters.length - 1; i++) {
+          const curU = letters[i] !== letters[i].toLowerCase();
+          const nxtU = letters[i + 1] !== letters[i + 1].toLowerCase();
+          if (curU !== nxtU) flips++;
+        }
+        const loToHi = (letters.match(/[a-z\u00E0-\u00FF][A-Z\u00C0-\u00DF]/g) || []).length;
+        if (flips >= 2 || loToHi >= 2) {
+          // Single accidental uppercase letter inside a long clean lowercase word ("daSami", "TirukkalukkuQram", "TiruttopdT§vara")
+          if (
+            !(
+              loToHi === 1 &&
+              letters.length >= 5 &&
+              digits === 0 &&
+              hardSyms <= 1 &&
+              innerJunk <= 1 &&
+              (hardSyms === 0 || letters.length >= 8)
+            )
+          ) {
+            badCase += 3;
+          }
+        } else if (loToHi === 1 && letters.length <= 4) {
+          badCase += 2;
+        }
+      }
+      score += badCase;
+    }
+
+    if (hardSyms >= 2) {
+      score += 4;
+    } else if (hardSyms === 1) {
+      // Long readable IAST/transliteration word with 1 diacritic-to-symbol OCR typo ("TiruttopdT§vara", "Tiruva^ja")
+      if (
+        latLetters >= 6 &&
+        digits === 0 &&
+        badCase === 0 &&
+        innerJunk <= 1 &&
+        !/[<>|{}\\_@#$£¥©®■♦•]/.test(core)
+      ) {
+        return { kind: 'strong', score: 0, hardSyms: 0 };
+      }
+      score += 3;
+    }
+
+    if (innerJunk >= 2) {
+      score += 4;
+    } else if (innerJunk === 1) {
+      if (latLetters < 5) score += 2;
+      else if (/[\\|^~_*•♦■#&$£¥©®§¶«»=+?!:;@<>]/.test(core)) score += 3;
+    }
+
+    if (digits > 0 && latLetters > 0) {
+      const benignNumWord = /^(?:\d{1,4}(?:st|nd|rd|th|n|a|b|c|d)|[A-Za-z]{1,3}[-—–]?\d{1,4})$/i.test(core);
+      if (!benignNumWord) score += 2;
+    }
+
+    if (pureLat.length >= 3 && !OCR_ROMAN_RE.test(core) && !OCR_COMMON_ABBREV_RE.test(core)) {
+      const hasStrictVowel = OCR_LATIN_VOWEL_RE.test(pureLat);
+      const hasY = /[yY]/.test(pureLat);
+      if (!hasStrictVowel && !hasY) {
+        if (!tok.endsWith('.') || pureLat.length >= 4) score += 2;
+      } else if (!hasStrictVowel && hasY && /(.)\1/.test(pureLat)) {
+        score += 2;
+      }
+      if (/([A-Za-z])\1\1/i.test(pureLat) && !/^I{3}$/i.test(pureLat)) score += 2;
+      if (pureLat.length >= 5 && pureLat === pureLat.toUpperCase() && !OCR_ROMAN_RE.test(pureLat)) {
+        if (/[BCDFGHJKLMNPQRSTVWXZ]{5,}/.test(pureLat)) score += 2;
+      }
+    }
+
+    if (
+      /^[(\[{][A-Z]{2,3}$/.test(tok) ||
+      /^[A-Z]{1,2}[)\]}]$/.test(tok) ||
+      /^\[[a-z]{1,2}\]$/.test(tok)
+    ) {
+      score += 2;
+    }
+
+    if (score === 0 && pureLat.length <= 2 && digits === 0 && !OCR_COMMON_ABBREV_RE.test(core)) {
+      const low = pureLat.toLowerCase();
+      if (pureLat.length === 2 && /[a-z][A-Z]/.test(pureLat)) {
+        return { kind: 'garble', score: 2, hardSyms };
+      }
+      if (!OCR_COMMON_SHORT_WORDS.has(low) && !OCR_ROMAN_RE.test(core)) {
+        return { kind: 'weak', score: 1, hardSyms };
+      }
+    }
+
+    if (score >= 2) return { kind: 'garble', score, hardSyms };
+    if (score === 1) return { kind: 'weak', score: 1, hardSyms };
+    if (OCR_ABBYY_SHORT_NOISE_RE.test(pureLat)) return { kind: 'weak', score: 1, hardSyms: 0 };
+
+    const isStrongWord = pureLat.length >= 3 && OCR_LATIN_VOWEL_Y_RE.test(pureLat);
+    return { kind: isStrongWord ? 'strong' : 'clean', score: 0, hardSyms: 0 };
+  }
+
+  /**
+   * Filters garbled auto-OCR noise from a single line, either dropping a wholly
+   * unreadable line or trimming garbled non-Latin-as-ASCII tails/heads on
+   * bilingual dictionary lines.
+   *
+   * Examples:
+   *   cleanGarbledOcrLine('Sieve , if £?|jj CK> £$£>L_» *')           -> { keep: true, text: 'Sieve', trimmed: true }
+   *   cleanGarbledOcrLine('To Sift, if oo.oS uj LjQ- ft $ .40 Qj $')  -> { keep: true, text: 'To Sift', trimmed: true }
+   *   cleanGarbledOcrLine('<w/, .^/rFrajeg^^^^croGs^j ovf ojrr')      -> { keep: false, text: '', trimmed: false }
+   *   cleanGarbledOcrLine('Tiruvalla or Tiruvallavā, vi., 31, 165.')  -> { keep: true, text: 'Tiruvalla or Tiruvallavā, vi., 31, 165.', trimmed: false }
+   */
+  function cleanGarbledOcrLine(rawLine, ctx) {
+    const trimmedRaw = String(rawLine || '').trim();
+    const tokens = trimmedRaw.split(/\s+/).filter(Boolean);
+    if (!tokens.length) return { keep: false, text: '', trimmed: false };
+
+    const info = tokens.map((t) => ({ tok: t, ...classifyOcrToken(t, ctx) }));
+    const n = info.length;
+    const isGarble = (x) => x.kind === 'garble' || x.kind === 'sym-noise';
+
+    let garbleCount = 0;
+    let strongCount = 0;
+    let weakCount = 0;
+    let numCount = 0;
+    let nonPunctCount = 0;
+    let firstGarble = null;
+    for (let i = 0; i < n; i++) {
+      if (isGarble(info[i])) {
+        garbleCount++;
+        if (!firstGarble) firstGarble = info[i];
+      }
+      if (info[i].kind === 'strong') strongCount++;
+      if (info[i].kind === 'weak') weakCount++;
+      if (info[i].kind === 'num') numCount++;
+      if (info[i].kind !== 'punct') nonPunctCount++;
+    }
+    if (!nonPunctCount) nonPunctCount = 1;
+
+    // Fast path: 0 garbled tokens
+    if (garbleCount === 0) {
+      if (strongCount === 0) {
+        const onlyPageRef = info.every(
+          (x) =>
+            x.kind === 'num' ||
+            x.kind === 'punct' ||
+            /^(?:n|p|pp|ch|no|vol|ii|iii|iv|v|vi|vii|viii|ix|x)\.?$/i.test(
+              x.tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '')
+            )
+        );
+        if (onlyPageRef && numCount >= 1) return { keep: true, text: trimmedRaw, trimmed: false };
+        if (weakCount >= 1) return { keep: false, text: '', trimmed: false };
+        const hasMultiLetterWord = info.some(
+          (x) => (x.tok.match(OCR_LATIN_LETTER_G) || []).length >= 2
+        );
+        if (!hasMultiLetterWord && n >= 2) return { keep: false, text: '', trimmed: false };
+      }
+      return { keep: true, text: trimmedRaw, trimmed: false };
+    }
+
+    // Protective fast paths for clean index number lists and clean prose with 1 minor OCR typo
+    if (
+      numCount >= 3 &&
+      garbleCount <= 1 &&
+      weakCount <= 1 &&
+      firstGarble &&
+      firstGarble.kind !== 'sym-noise'
+    ) {
+      return { keep: true, text: trimmedRaw, trimmed: false };
+    }
+    if (strongCount >= 4 && garbleCount / nonPunctCount <= 0.22 && weakCount <= 2) {
+      let s = 0;
+      let e = n;
+      while (s < e && info[s].kind === 'sym-noise') s++;
+      while (e > s && info[e - 1].kind === 'sym-noise') e--;
+      const out = info
+        .slice(s, e)
+        .map((x) => x.tok)
+        .join(' ')
+        .trim();
+      return { keep: true, text: out, trimmed: s > 0 || e < n };
+    }
+    // Single isolated Cyrillic-for-Latin typo in short clean prose (e.g. "be removed бо.”")
+    if (
+      garbleCount === 1 &&
+      strongCount >= 1 &&
+      weakCount === 0 &&
+      firstGarble &&
+      firstGarble.kind !== 'sym-noise' &&
+      firstGarble.hardSyms === 0 &&
+      firstGarble.score <= 3
+    ) {
+      return { keep: true, text: trimmedRaw, trimmed: false };
+    }
+
+    // Build garble mask and bridge tiny gaps between garbled tokens
+    const badMask = info.map(isGarble);
+    for (let pass = 0; pass < 4; pass++) {
+      for (let i = 1; i < n - 1; i++) {
+        if (!badMask[i] && badMask[i - 1] && badMask[i + 1]) {
+          const coreLen = info[i].tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length;
+          if (info[i].kind !== 'strong' || coreLen <= 3) {
+            badMask[i] = true;
+          }
+        }
+      }
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < n; i++) {
+        if (badMask[i]) continue;
+        const prevBad = i > 0 && badMask[i - 1];
+        const nextBad = i + 1 < n && badMask[i + 1];
+        if (!prevBad && !nextBad) continue;
+        const k = info[i].kind;
+        const coreLen = info[i].tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length;
+        if (k === 'weak' || k === 'punct') {
+          badMask[i] = true;
+        } else if ((k === 'num' || (k === 'clean' && coreLen <= 1)) && prevBad && numCount < 3) {
+          badMask[i] = true;
+        }
+      }
+    }
+
+    let end = n;
+    while (end > 0 && badMask[end - 1]) end--;
+    const tailTrimmed = end < n;
+    let tailGarbleCount = 0;
+    let tailHasRealGarble = false;
+    for (let i = end; i < n; i++) {
+      if (isGarble(info[i])) tailGarbleCount++;
+      if (info[i].kind === 'garble') tailHasRealGarble = true;
+    }
+    // Absorb a stray 1-2 char token or noise number right after a dictionary headword delimiter
+    // (e.g. "Sieve , if £?|jj...", "To Sift, if oo.oS...", "Sign , 145 SM_...", "Sigh,. 0 ^")
+    // without eating index page numbers like "no, 114. '■".
+    if (tailTrimmed && tailGarbleCount >= 1 && end >= 2) {
+      const prev = info[end - 1];
+      const beforePrev = info[end - 2];
+      const prevCoreLen = prev.tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length;
+      const afterDelim =
+        beforePrev.tok.endsWith(',') ||
+        beforePrev.tok.endsWith(';') ||
+        beforePrev.tok.endsWith(',.') ||
+        beforePrev.kind === 'punct';
+      const isStrayZero = prev.kind === 'num' && prev.tok === '0';
+      if (
+        afterDelim &&
+        ((prev.kind === 'num' && numCount <= 2 && (tailHasRealGarble || isStrayZero)) ||
+          (tailGarbleCount >= 2 && prev.kind === 'clean' && prevCoreLen <= 2))
+      ) {
+        end--;
+        while (end > 0 && info[end - 1].kind === 'punct') end--;
+      }
+    }
+
+    let start = 0;
+    while (start < end && badMask[start]) start++;
+    const headTrimmed = start > 0;
+
+    let kept = info.slice(start, end);
+    let internalBadCount = 0;
+    for (let i = start; i < end; i++) {
+      if (badMask[i]) internalBadCount++;
+    }
+    let carvedIsland = false;
+    if (internalBadCount >= 2) {
+      let bestSpan = [];
+      let bestScore = -1;
+      let cur = [];
+      let curStart = start;
+      let bestStart = start;
+      const flush = () => {
+        const st = cur.filter((x) => x.kind === 'strong').length;
+        const normChars = cur
+          .filter((x) => x.kind === 'strong')
+          .reduce(
+            (sum, x) =>
+              sum +
+              x.tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length *
+                (x.tok === x.tok.toUpperCase() ? 0.5 : 1),
+            0
+          );
+        const spanScore = st * 10 + normChars;
+        if (st >= 1 && spanScore > bestScore) {
+          bestScore = spanScore;
+          bestSpan = cur;
+          bestStart = curStart;
+        }
+        cur = [];
+      };
+      for (let i = start; i < end; i++) {
+        if (badMask[i]) {
+          flush();
+          curStart = i + 1;
+        } else {
+          if (!cur.length) curStart = i;
+          cur.push(info[i]);
+        }
+      }
+      flush();
+      if (bestSpan.length) {
+        kept = bestSpan;
+        carvedIsland = bestStart > 0;
+      } else {
+        return { keep: false, text: '', trimmed: false };
+      }
+    }
+
+    if (!kept.length) return { keep: false, text: '', trimmed: false };
+
+    const keptStrong = kept.filter((x) => x.kind === 'strong').length;
+    const keptGarble = kept.filter(isGarble).length;
+    const keptWeak = kept.filter((x) => x.kind === 'weak').length;
+    const keptNums = kept.filter((x) => x.kind === 'num').length;
+    const keptNonPunct = kept.filter((x) => x.kind !== 'punct').length || 1;
+
+    // Preserve clean index number lists ("45, 46, 50, 52." / "no, 114.") after trimming trailing bullets
+    if (keptNums >= 1 && keptGarble === 0 && keptWeak === 0 && keptNonPunct >= 2) {
+      const onlyCleanAndNums = kept.every(
+        (x) => x.kind === 'num' || x.kind === 'clean' || x.kind === 'strong' || x.kind === 'punct'
+      );
+      if (onlyCleanAndNums && (keptNums >= 2 || garbleCount === 1)) {
+        const outText = kept
+          .map((x) => x.tok)
+          .join(' ')
+          .replace(/[\s•■♦^]+$/, '')
+          .trim();
+        return { keep: Boolean(outText), text: outText, trimmed: outText !== trimmedRaw };
+      }
+    }
+
+    if (keptGarble > 0 && (keptGarble + keptWeak) / keptNonPunct >= 0.35) {
+      return { keep: false, text: '', trimmed: false };
+    }
+    if (keptStrong === 0) {
+      return { keep: false, text: '', trimmed: false };
+    }
+
+    const keptWords = kept.filter((x) => x.kind !== 'punct');
+    const keptTotalLetters = keptWords.reduce(
+      (sum, x) => sum + (x.tok.match(OCR_LATIN_LETTER_G) || []).length,
+      0
+    );
+    // Drop tiny isolated islands carved from the middle of dense garble (e.g., "ber", "see Har", "AOS")
+    if (carvedIsland && garbleCount >= 3 && keptWords.length <= 2 && keptTotalLetters <= 7) {
+      return { keep: false, text: '', trimmed: false };
+    }
+    // Drop a lone <=4-letter non-headword fragment ahead of dense garble ("Err pi- я", "ummy ga -४०१...")
+    if (garbleCount >= 2 && keptWords.length === 1 && keptTotalLetters <= 4) {
+      const origEndTok = end > 0 ? info[end - 1].tok : '';
+      const hasHeadwordDelim =
+        origEndTok.endsWith(',') ||
+        origEndTok.endsWith(';') ||
+        origEndTok.endsWith(',.') ||
+        (end < n && info[end].kind === 'punct');
+      if (!hasHeadwordDelim) return { keep: false, text: '', trimmed: false };
+    }
+
+    const nonFuncShort = keptWords.filter((x) => {
+      const c = x.tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '');
+      return c.length <= 2 && !OCR_COMMON_SHORT_WORDS.has(c.toLowerCase());
+    }).length;
+    const anyShort = keptWords.filter(
+      (x) => x.tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length <= 2
+    ).length;
+    const avgWordLen =
+      keptWords.reduce((sum, x) => sum + x.tok.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length, 0) /
+      (keptWords.length || 1);
+    const allKeptClean = keptGarble === 0 && keptWeak === 0;
+    const isCleanPhrase =
+      allKeptClean &&
+      nonFuncShort === 0 &&
+      keptStrong >= 1 &&
+      (keptWords.length <= 6 || avgWordLen >= 3.2);
+
+    if (garbleCount >= 2 && !isCleanPhrase) {
+      if (anyShort / (keptWords.length || 1) >= 0.4 || avgWordLen < 3.4 || (keptWeak >= 2 && keptStrong <= 3)) {
+        return { keep: false, text: '', trimmed: false };
+      }
+    }
+    if (garbleCount >= 2 && keptWords.length <= 2 && headTrimmed && tailTrimmed) {
+      if (keptTotalLetters < 8 || keptStrong < 2) {
+        const looksHeadword = /^[A-Z][a-z]{3,}/.test(keptWords[0].tok);
+        if (!looksHeadword) return { keep: false, text: '', trimmed: false };
+      }
+    }
+
+    let outText = kept.map((x) => x.tok).join(' ');
+    if (tailTrimmed || internalBadCount >= 2) {
+      outText = outText.replace(/[\s,;:\-–—>»|*^•■♦'‘’`]+$/, '').trim();
+    }
+    if (headTrimmed || internalBadCount >= 2) {
+      outText = outText.replace(/^[\s,;:\-–—<«|*^•■♦!'‘’`]+/, '').trim();
+    }
+    outText = outText.replace(/,\.$/, '.').trim();
+    if (!outText) return { keep: false, text: '', trimmed: false };
+
+    return { keep: true, text: outText, trimmed: outText !== trimmedRaw };
+  }
+
+  /**
+   * Returns a cleaned shallow copy of a normalized OCR page with unreadable
+   * garbled auto-OCR lines hidden and garbled non-Latin-as-ASCII tails trimmed.
+   * Preserves original line `id` and `bbox` on all surviving lines so scan-to-OCR
+   * alignment and Find highlighting remain intact.
+   */
+  function cleanGarbledOcrPage(page) {
+    if (!page || !Array.isArray(page.regions) || !Array.isArray(page.lines)) {
+      return { page, hiddenLines: 0, trimmedLines: 0, totalRawLines: 0 };
+    }
+    const ctx = analyzeOcrPageScripts(page.lines.map((l) => l.text));
+    const regions = [];
+    const lines = [];
+    const sourceCounts = {};
+    let uncertainCount = 0;
+    let hiddenLines = 0;
+    let trimmedLines = 0;
+
+    for (let r = 0; r < page.regions.length; r++) {
+      const reg = page.regions[r];
+      const regLines = [];
+      for (let i = 0; i < (reg.lines || []).length; i++) {
+        const ln = reg.lines[i];
+        const res = cleanGarbledOcrLine(ln.text, ctx);
+        if (!res.keep) {
+          hiddenLines++;
+          continue;
+        }
+        if (res.trimmed) trimmedLines++;
+        const nextLn = res.trimmed ? { ...ln, text: res.text, cleaned: true } : ln;
+        regLines.push(nextLn);
+        lines.push(nextLn);
+        const srcKey = nextLn.src || 'ocr';
+        sourceCounts[srcKey] = (sourceCounts[srcKey] || 0) + 1;
+        if (nextLn.uncertain) uncertainCount++;
+      }
+      if (regLines.length) {
+        regions.push({ ...reg, lines: regLines });
+      }
+    }
+
+    const cleanedPage = {
+      width: page.width,
+      height: page.height,
+      regions,
+      lines,
+      sourceCounts,
+      uncertainCount,
+      unplaced: page.unplaced || 0,
+    };
+    return {
+      page: cleanedPage,
+      hiddenLines,
+      trimmedLines,
+      totalRawLines: page.lines.length,
+    };
+  }
+
   return {
     indexOcrBookPages,
     normalizeOcrPage,
     findOcrLineAt,
     estimateOcrTypography,
+    computePinchWheelZoom,
+    analyzeOcrPageScripts,
+    cleanGarbledOcrLine,
+    cleanGarbledOcrPage,
     describeUnicodeChars,
     computePrefetchPlan,
     parseOcrTeiPages,

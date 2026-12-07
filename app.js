@@ -6956,8 +6956,12 @@
     let ocrBookLoading = false;
     let ocrBookError = null;
     let ocrPaneOpen = false;
-    let ocrPageData = null; // normalized text of the page the pane shows
+    let ocrPageData = null; // normalized text of the page the pane shows (cleaned for raw auto-OCR)
+    let ocrPageRawData = null; // unfiltered normalized OCR page for raw toggle & stable permalink indices
+    let ocrPageFilterStats = null; // { hiddenLines, trimmedLines, totalRawLines }
+    let ocrShowRaw = false; // toggled per viewer session via the subtle OCR filter bar
     let ocrPageCanvas = 0; // 1-based page number the pane currently describes
+    let zoomScrollRaf = 0;
     let ocrLoadSeq = 0;
     let ocrLoadingTimer = null;
     let ocrHoverLineId = '';
@@ -7205,6 +7209,7 @@
                       </div>
                     </div>
                   </div>
+                  <div class="doc-ocr-filter-bar is-hidden" id="doc-ocr-filter-bar"></div>
                 </div>
               </aside>
               <svg id="doc-bridge-annot-svg" class="doc-bridge-annot-svg" aria-label="Cross-pane annotations"></svg>
@@ -7287,6 +7292,7 @@
     const ocrCharPopoverEl = container.querySelector('#ocr-char-popover');
     const ocrHoverBox = container.querySelector('#doc-ocr-box-hover');
     const ocrSelectedBox = container.querySelector('#doc-ocr-box-selected');
+    const ocrFilterBarEl = container.querySelector('#doc-ocr-filter-bar');
 
     let pageLoaderTimer = null;
     const showPageLoader = (msg, immediate = false) => {
@@ -7444,11 +7450,12 @@
     };
 
     const getSelectedOcrLineIdx = () => {
-      if (!ocrPaneOpen || !ocrPageData || !ocrSelectedLineId || ocrPageCanvas !== currentPageNum()) {
+      const refPage = ocrPageRawData || ocrPageData;
+      if (!ocrPaneOpen || !refPage || !ocrSelectedLineId || ocrPageCanvas !== currentPageNum()) {
         return -1;
       }
-      for (let i = 0; i < ocrPageData.lines.length; i++) {
-        if (ocrPageData.lines[i].id === ocrSelectedLineId) return i;
+      for (let i = 0; i < refPage.lines.length; i++) {
+        if (refPage.lines[i].id === ocrSelectedLineId) return i;
       }
       return -1;
     };
@@ -10957,7 +10964,13 @@
       }
 
       if (!preservePending) {
-        requestAnimationFrame(() => {
+        if (zoomScrollRaf) {
+          cancelAnimationFrame(zoomScrollRaf);
+          zoomScrollRaf = 0;
+        }
+        suppressScrollSyncFor(140);
+        const applyScrollAnchor = () => {
+          if (destroyed || !stageEl) return;
           if (zoomPct > 100) {
             stageEl.scrollLeft = Math.max(0, relX * stageEl.scrollWidth - vxOff);
             stageEl.scrollTop = Math.max(0, relY * stageEl.scrollHeight - vyOff);
@@ -10965,6 +10978,12 @@
             stageEl.scrollLeft = 0;
             stageEl.scrollTop = 0;
           }
+        };
+        // Update synchronously so rapid 60Hz/120Hz trackpad pinch frames read exact scroll coords
+        applyScrollAnchor();
+        zoomScrollRaf = requestAnimationFrame(() => {
+          zoomScrollRaf = 0;
+          applyScrollAnchor();
         });
       }
       if (viewerMounted) {
@@ -11387,25 +11406,167 @@
       applyZoom(target, rx, ry);
     });
 
-    // Ctrl/Meta + scroll wheel smoothly zooms anchored right under the pointer
-    stageEl.addEventListener(
+    // Universal scan pinch-zoom & Ctrl/Meta + scroll wheel:
+    // Listen in capture phase on stageRowEl and hit-test geometrically against
+    // stageEl's viewport rect so zooming works literally anywhere over the scan
+    // (over OCR lines, hover/selected boxes, SVG/bridge annotations, or margins)
+    // and is never dropped or hijacked by browser page zoom.
+    const isClientPointInScan = (clientX, clientY) => {
+      if (destroyed || !stageEl || (mode === 'pdf' && pdfUseNative)) return false;
+      const r = stageEl.getBoundingClientRect();
+      return (
+        r.width > 0 &&
+        r.height > 0 &&
+        clientX >= r.left &&
+        clientX <= r.right &&
+        clientY >= r.top &&
+        clientY <= r.bottom
+      );
+    };
+
+    const zoomScanAtClientPoint = (nextPct, clientX, clientY) => {
+      const rect = stageEl.getBoundingClientRect();
+      const ptrX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      const ptrY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+      const rx = (stageEl.scrollLeft + ptrX) / Math.max(1, stageEl.scrollWidth);
+      const ry = (stageEl.scrollTop + ptrY) / Math.max(1, stageEl.scrollHeight);
+      applyZoom(nextPct, rx, ry, false, ptrX, ptrY);
+    };
+
+    let pinchZoomFloat = zoomPct;
+    let lastPinchWheelMs = 0;
+    let dragState = null;
+    let touchPinchState = null;
+    let safariGestureStartZoom = null;
+
+    const endDrag = () => {
+      if (!dragState) return;
+      dragState = null;
+      stageEl.classList.remove('is-dragging');
+    };
+
+    const pinchHostEl = stageRowEl || stageEl;
+    pinchHostEl.addEventListener(
       'wheel',
       (e) => {
-        if (!e.ctrlKey && !e.metaKey) return;
+        if (!isClientPointInScan(e.clientX, e.clientY)) return;
+        if (!e.ctrlKey && !e.metaKey) {
+          handoffScrollSyncTo('scan');
+          return;
+        }
         e.preventDefault();
-        const rect = stageEl.getBoundingClientRect();
-        const ptrX = e.clientX - rect.left;
-        const ptrY = e.clientY - rect.top;
-        const rx = (stageEl.scrollLeft + ptrX) / Math.max(1, stageEl.scrollWidth);
-        const ry = (stageEl.scrollTop + ptrY) / Math.max(1, stageEl.scrollHeight);
-        applyZoom(stepZoomPct(zoomPct, e.deltaY < 0 ? 1 : -1, 1.16), rx, ry, false, ptrX, ptrY);
+        e.stopPropagation();
+        const now = performance.now();
+        if (now - lastPinchWheelMs > 220 || Math.abs(pinchZoomFloat - zoomPct) > 25) {
+          pinchZoomFloat = zoomPct;
+        }
+        lastPinchWheelMs = now;
+        const step = P.computePinchWheelZoom(
+          pinchZoomFloat,
+          zoomPct,
+          e.deltaY,
+          e.deltaMode,
+          DOC_ZOOM_MIN,
+          DOC_ZOOM_MAX
+        );
+        pinchZoomFloat = step.nextFloat;
+        if (step.changed) {
+          zoomScanAtClientPoint(step.nextPct, e.clientX, e.clientY);
+        }
       },
-      { passive: false }
+      { passive: false, capture: true }
+    );
+
+    // Two-finger touchscreen pinch anywhere on the scan
+    pinchHostEl.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.touches.length !== 2) return;
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        if (!isClientPointInScan(midX, midY)) return;
+        endDrag();
+        const startDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        if (startDist < 8) return;
+        touchPinchState = { startDist, startZoom: zoomPct };
+      },
+      { passive: false, capture: true }
+    );
+    pinchHostEl.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!touchPinchState || e.touches.length !== 2) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+        const nextPct = Math.max(
+          DOC_ZOOM_MIN,
+          Math.min(DOC_ZOOM_MAX, Math.round((touchPinchState.startZoom * (dist / touchPinchState.startDist)) / 5) * 5)
+        );
+        if (nextPct !== zoomPct) {
+          pinchZoomFloat = nextPct;
+          zoomScanAtClientPoint(nextPct, midX, midY);
+        }
+      },
+      { passive: false, capture: true }
+    );
+    const endTouchPinch = (e) => {
+      if (touchPinchState && (!e || !e.touches || e.touches.length < 2)) {
+        touchPinchState = null;
+      }
+    };
+    pinchHostEl.addEventListener('touchend', endTouchPinch, { passive: true, capture: true });
+    pinchHostEl.addEventListener('touchcancel', endTouchPinch, { passive: true, capture: true });
+
+    // Safari macOS trackpad gesture pinch anywhere on the scan
+    pinchHostEl.addEventListener(
+      'gesturestart',
+      (e) => {
+        if (!isClientPointInScan(e.clientX, e.clientY)) return;
+        e.preventDefault();
+        safariGestureStartZoom = zoomPct;
+      },
+      { passive: false, capture: true }
+    );
+    pinchHostEl.addEventListener(
+      'gesturechange',
+      (e) => {
+        if (safariGestureStartZoom === null) return;
+        e.preventDefault();
+        const scale = Number(e.scale) || 1;
+        const nextPct = Math.max(
+          DOC_ZOOM_MIN,
+          Math.min(DOC_ZOOM_MAX, Math.round((safariGestureStartZoom * scale) / 5) * 5)
+        );
+        if (nextPct !== zoomPct) {
+          pinchZoomFloat = nextPct;
+          zoomScanAtClientPoint(nextPct, e.clientX, e.clientY);
+        }
+      },
+      { passive: false, capture: true }
+    );
+    pinchHostEl.addEventListener(
+      'gestureend',
+      (e) => {
+        if (safariGestureStartZoom === null) return;
+        e.preventDefault();
+        safariGestureStartZoom = null;
+      },
+      { passive: false, capture: true }
     );
 
     // Click-and-drag panning when zoomed beyond 100% (Pan mode only)
-    let dragState = null;
     stageEl.addEventListener('pointerdown', (e) => {
+      if (touchPinchState || (e.pointerType === 'touch' && !e.isPrimary)) {
+        endDrag();
+        return;
+      }
       if (e.target.closest('.doc-char-win')) return;
       if (activeTool !== 'pan') return;
       if (selectedAnnotIdx >= 0 && !e.target.closest('.annot-mark, .doc-char-win')) {
@@ -11425,15 +11586,10 @@
       stageEl.setPointerCapture(e.pointerId);
     });
     stageEl.addEventListener('pointermove', (e) => {
-      if (!dragState) return;
+      if (!dragState || touchPinchState) return;
       stageEl.scrollLeft = dragState.scrollLeft - (e.clientX - dragState.startX);
       stageEl.scrollTop = dragState.scrollTop - (e.clientY - dragState.startY);
     });
-    const endDrag = () => {
-      if (!dragState) return;
-      dragState = null;
-      stageEl.classList.remove('is-dragging');
-    };
     stageEl.addEventListener('pointerup', endDrag);
     stageEl.addEventListener('pointercancel', endDrag);
 
@@ -11569,7 +11725,8 @@
     // Scale OCR font size and line pitch so printed OCR lines visually match the
     // rendered scan text across modal widths, divider resizes, and zoom levels.
     syncOcrFontSize = () => {
-      if (!ocrPaneOpen || !ocrPageData || !ocrBoxesUsable()) {
+      const typoPage = ocrPageRawData || ocrPageData;
+      if (!ocrPaneOpen || !typoPage || !ocrBoxesUsable()) {
         ocrBodyEl.style.removeProperty('--ocr-font-size');
         ocrBodyEl.style.removeProperty('--ocr-line-height');
         return;
@@ -11577,7 +11734,7 @@
       const pRect = surfaceEl.getBoundingClientRect();
       if (pRect.width < 40 || pRect.height < 40) return;
       const stacked = !ocrIsSideBySide();
-      const typo = P.estimateOcrTypography(ocrPageData, pRect.width, pRect.height, {
+      const typo = P.estimateOcrTypography(typoPage, pRect.width, pRect.height, {
         minFontPx: stacked ? 12 : 11,
         maxFontPx: stacked ? 24 : 34,
       });
@@ -11848,9 +12005,10 @@
       const endLineEl = findLineEl(range.endContainer);
       if (!startLineEl || startLineEl !== endLineEl) return null;
       const lineId = startLineEl.dataset.line || '';
+      const refPage = ocrPageRawData || ocrPageData;
       let lineIdx = -1;
-      for (let i = 0; i < ocrPageData.lines.length; i++) {
-        if (ocrPageData.lines[i].id === lineId) {
+      for (let i = 0; i < refPage.lines.length; i++) {
+        if (refPage.lines[i].id === lineId) {
           lineIdx = i;
           break;
         }
@@ -12196,7 +12354,6 @@
     };
     stageEl.addEventListener('scrollend', () => clearProgrammaticIfTarget('scan'), { passive: true });
     ocrScrollEl.addEventListener('scrollend', () => clearProgrammaticIfTarget('ocr'), { passive: true });
-    stageEl.addEventListener('wheel', () => handoffScrollSyncTo('scan'), { passive: true });
     stageEl.addEventListener('pointerdown', () => handoffScrollSyncTo('scan'), { passive: true });
     stageEl.addEventListener('touchstart', () => handoffScrollSyncTo('scan'), { passive: true });
     ocrScrollEl.addEventListener('wheel', () => handoffScrollSyncTo('ocr'), { passive: true });
@@ -12251,29 +12408,33 @@
             }
           }
           syncOcrFontSize();
-          const alignIdx =
-            lineIdx >= 0 && ocrPageData.lines[lineIdx]
-              ? lineIdx
-              : selSpec && selSpec.lineIdx >= 0 && ocrPageData.lines[selSpec.lineIdx]
-                ? selSpec.lineIdx
-                : -1;
-          if (lineIdx >= 0 && ocrPageData.lines[lineIdx]) {
-            const line = ocrPageData.lines[lineIdx];
-            const el = ocrLineEl(line.id);
-            ocrSelectedLineId = line.id;
+          const resolveDeepLine = (idx) => {
+            if (idx < 0) return null;
+            const ref = ocrPageRawData || ocrPageData;
+            const rawLn = ref && ref.lines[idx] ? ref.lines[idx] : null;
+            if (rawLn) {
+              const matched = ocrLineById(rawLn.id);
+              if (matched) return matched;
+            }
+            return ocrPageData.lines[idx] || null;
+          };
+          const deepLine = resolveDeepLine(lineIdx);
+          const deepSelLine = selSpec ? resolveDeepLine(selSpec.lineIdx) : null;
+          const alignLine = deepLine || deepSelLine;
+          if (deepLine) {
+            const el = ocrLineEl(deepLine.id);
+            ocrSelectedLineId = deepLine.id;
             if (el) el.classList.add('is-selected');
-            placeOcrBox(ocrSelectedBox, line);
-            if (el) alignOcrTextToScanLine(el, line, true);
-          } else if (alignIdx >= 0) {
-            const line = ocrPageData.lines[alignIdx];
-            const el = ocrLineEl(line.id);
-            if (el) alignOcrTextToScanLine(el, line, true);
+            placeOcrBox(ocrSelectedBox, deepLine);
+            if (el) alignOcrTextToScanLine(el, deepLine, true);
+          } else if (alignLine) {
+            const el = ocrLineEl(alignLine.id);
+            if (el) alignOcrTextToScanLine(el, alignLine, true);
           }
           renderAnnotations();
 
-          if (selSpec && ocrPageData.lines[selSpec.lineIdx]) {
-            const selLine = ocrPageData.lines[selSpec.lineIdx];
-            const selEl = ocrLineEl(selLine.id);
+          if (selSpec && deepSelLine) {
+            const selEl = ocrLineEl(deepSelLine.id);
             requestAnimationFrame(() => {
               if (destroyed || !ocrPaneOpen || ocrPageCanvas !== targetPage) return;
               if (selEl && selectTextRangeInLine(selEl, selSpec.start, selSpec.end)) {
@@ -12521,6 +12682,45 @@
       });
     }
 
+    const isAutoOcrProvider = () =>
+      Boolean(
+        activeOcrProvider &&
+          (activeOcrProvider.trustTier === 'auto' || activeOcrProvider.trustTier === 'ocr')
+      );
+
+    const syncOcrFilterBar = () => {
+      if (!ocrFilterBarEl) return;
+      const stats = ocrPageFilterStats;
+      if (!stats || (stats.hiddenLines === 0 && stats.trimmedLines === 0)) {
+        ocrFilterBarEl.classList.add('is-hidden');
+        ocrFilterBarEl.innerHTML = '';
+        return;
+      }
+      const parts = [];
+      if (stats.hiddenLines > 0) {
+        parts.push(
+          `${stats.hiddenLines} unreadable ${stats.hiddenLines === 1 ? 'line' : 'lines'} hidden`
+        );
+      }
+      if (stats.trimmedLines > 0) {
+        parts.push(
+          `${stats.trimmedLines} ${stats.trimmedLines === 1 ? 'line' : 'lines'} cleaned`
+        );
+      }
+      const msg = ocrShowRaw
+        ? `Showing raw auto-OCR (${stats.hiddenLines + stats.trimmedLines} garbled)`
+        : `Auto-OCR: ${parts.join(', ')}`;
+      const btnLabel = ocrShowRaw ? 'Hide garbled' : 'Show raw OCR';
+      const tip = ocrShowRaw
+        ? 'Hide unreadable auto-OCR symbol noise again'
+        : 'Show raw auto-OCR text (including unreadable non-Latin glyphs misread as symbols)';
+      ocrFilterBarEl.innerHTML = `
+        <span class="doc-ocr-filter-msg" title="${escapeHtml(tip)}">${escapeHtml(msg)}</span>
+        <button type="button" class="doc-ocr-filter-btn" data-ocr-action="toggle-raw" title="${escapeHtml(tip)}">${escapeHtml(btnLabel)}</button>
+      `;
+      ocrFilterBarEl.classList.remove('is-hidden');
+    };
+
     // While new text loads, the previous page's text stays (dimmed) so the pane
     // does not flicker. A slow load replaces it with a note instead.
     const showOcrLoading = () => {
@@ -12532,6 +12732,9 @@
         () => {
           if (destroyed || !ocrPaneEl.classList.contains('is-loading')) return;
           ocrPageData = null;
+          ocrPageRawData = null;
+          ocrPageFilterStats = null;
+          syncOcrFilterBar();
           clearOcrLineState();
           setOcrAlignPads(0, 0);
           syncOcrFontSize();
@@ -12564,6 +12767,19 @@
 
     const applyOcrSearchHighlightsToPage = (autoFocusFirst = false) => {
       if (!ocrPageData || !ocrLinesEl) return;
+      // If a query matches only in raw auto-OCR lines (not in the cleaned subset),
+      // temporarily surface the raw page so Find never lands on zero highlights.
+      if (ocrSearchQuery && ocrPageRawData && ocrPageData !== ocrPageRawData && !ocrShowRaw) {
+        const cleanHit = P.findOcrLineMatchRanges(ocrPageData.lines, ocrSearchQuery);
+        if (cleanHit.hitCount === 0) {
+          const rawHit = P.findOcrLineMatchRanges(ocrPageRawData.lines, ocrSearchQuery);
+          if (rawHit.hitCount > 0) {
+            ocrShowRaw = true;
+            renderOcrPage(ocrPageRawData, ocrPageCanvas, { preserveSelection: true });
+            return;
+          }
+        }
+      }
       const hitInfo = ocrSearchQuery
         ? P.findOcrLineMatchRanges(ocrPageData.lines, ocrSearchQuery)
         : { byLineId: new Map(), firstLineId: '', hitCount: 0 };
@@ -12595,13 +12811,43 @@
       }
     };
 
-    const renderOcrPage = (data, canvas) => {
+    const renderOcrPage = (rawData, canvas, opts = {}) => {
+      const prevSelectedId = opts.preserveSelection ? ocrSelectedLineId : '';
+      const prevScrollTop = opts.preserveScroll ? ocrScrollEl.scrollTop : 0;
       endOcrLoading();
       hideCharPopover();
       clearOcrLineState();
-      setOcrAlignPads(0, 0);
-      ocrPageData = data;
+      if (!opts.preserveScroll) setOcrAlignPads(0, 0);
+
+      ocrPageRawData = rawData;
       ocrPageCanvas = canvas;
+      let data = rawData;
+      ocrPageFilterStats = null;
+
+      if (isAutoOcrProvider() && P.cleanGarbledOcrPage && rawData && rawData.lines.length > 0) {
+        const cleaned = P.cleanGarbledOcrPage(rawData);
+        ocrPageFilterStats = {
+          hiddenLines: cleaned.hiddenLines,
+          trimmedLines: cleaned.trimmedLines,
+          totalRawLines: cleaned.totalRawLines,
+        };
+        if (!ocrShowRaw) {
+          // If an active search query only matches inside raw text, fall back to raw so Find hits stay highlighted
+          const searchOnlyInRaw =
+            Boolean(ocrSearchQuery) &&
+            P.findOcrLineMatchRanges(cleaned.page.lines, ocrSearchQuery).hitCount === 0 &&
+            P.findOcrLineMatchRanges(rawData.lines, ocrSearchQuery).hitCount > 0;
+          if (searchOnlyInRaw) {
+            ocrShowRaw = true;
+            data = rawData;
+          } else {
+            data = cleaned.page;
+          }
+        }
+      }
+
+      ocrPageData = data;
+      syncOcrFilterBar();
       clearRetrievalError({ itemId, source: OCR_ERROR_SOURCE });
       const searchHits = ocrSearchQuery
         ? P.findOcrLineMatchRanges(data.lines, ocrSearchQuery)
@@ -12626,13 +12872,34 @@
         }
         html += '</div>';
       }
-      ocrLinesEl.innerHTML =
-        html || `<div class="doc-ocr-note"><p>No text lines on page ${canvas}.</p></div>`;
+      if (!html && ocrPageFilterStats && ocrPageFilterStats.hiddenLines > 0 && !ocrShowRaw) {
+        ocrLinesEl.innerHTML = `
+          <div class="doc-ocr-note">
+            <p class="doc-ocr-note-lead">No readable auto-OCR text on page ${canvas}.</p>
+            <p>The upstream OCR text for this page (${ocrPageFilterStats.hiddenLines} ${ocrPageFilterStats.hiddenLines === 1 ? 'line' : 'lines'}) appears garbled, usually because non-Latin print was read by an English-only OCR engine.</p>
+            <p class="doc-ocr-note-actions">
+              <button type="button" class="doc-tool-btn" data-ocr-action="toggle-raw">Show raw OCR</button>
+            </p>
+          </div>
+        `;
+      } else {
+        ocrLinesEl.innerHTML =
+          html || `<div class="doc-ocr-note"><p>No text lines on page ${canvas}.</p></div>`;
+      }
       suppressScrollSyncFor(200);
-      ocrScrollEl.scrollTop = 0;
+      ocrScrollEl.scrollTop = opts.preserveScroll ? prevScrollTop : 0;
       ocrCopyBtn.disabled = data.lines.length === 0;
       syncOcrFontSize();
-      if (pendingOcrRestore && pendingOcrRestore.page === canvas) {
+      if (prevSelectedId) {
+        const restoredLine = ocrLineById(prevSelectedId);
+        const restoredEl = ocrLineEl(prevSelectedId);
+        if (restoredLine && restoredEl) {
+          ocrSelectedLineId = prevSelectedId;
+          restoredEl.classList.add('is-selected');
+          placeOcrBox(ocrSelectedBox, restoredLine);
+        }
+      }
+      if (!opts.preserveScroll && pendingOcrRestore && pendingOcrRestore.page === canvas) {
         const restore = pendingOcrRestore;
         const scanReady = displayedIdx + 1 === canvas;
         if (scanReady) pendingOcrRestore = null;
@@ -12648,6 +12915,7 @@
         });
       }
       const shouldFocusSearchHit =
+        !opts.preserveSelection &&
         Boolean(ocrSearchQuery) &&
         Boolean(searchHits.firstLineId) &&
         (pendingOcrSearchFocusCanvas === canvas ||
@@ -12678,6 +12946,9 @@
       clearOcrLineState();
       setOcrAlignPads(0, 0);
       ocrPageData = null;
+      ocrPageRawData = null;
+      ocrPageFilterStats = null;
+      syncOcrFilterBar();
       ocrPageCanvas = canvas;
       ocrCopyBtn.disabled = true;
       clearRetrievalError({ itemId, source: OCR_ERROR_SOURCE });
@@ -12720,6 +12991,9 @@
       clearOcrLineState();
       setOcrAlignPads(0, 0);
       ocrPageData = null;
+      ocrPageRawData = null;
+      ocrPageFilterStats = null;
+      syncOcrFilterBar();
       ocrPageCanvas = canvas;
       ocrCopyBtn.disabled = true;
       syncOcrFontSize();
@@ -13261,6 +13535,12 @@
         } else if (actionBtn.dataset.ocrAction === 'copy-error') {
           await copyTextToClipboard(ocrErrorLine);
           showViewerToast('Error message copied');
+        } else if (actionBtn.dataset.ocrAction === 'toggle-raw' && ocrPageRawData) {
+          ocrShowRaw = !ocrShowRaw;
+          renderOcrPage(ocrPageRawData, ocrPageCanvas, {
+            preserveSelection: true,
+            preserveScroll: true,
+          });
         }
         return;
       }
@@ -13270,6 +13550,17 @@
       if (window.getSelection && String(window.getSelection())) return;
       selectOcrLine(lineEl.dataset.line, 'text');
     });
+    if (ocrFilterBarEl) {
+      ocrFilterBarEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-ocr-action="toggle-raw"]');
+        if (!btn || !ocrPageRawData) return;
+        ocrShowRaw = !ocrShowRaw;
+        renderOcrPage(ocrPageRawData, ocrPageCanvas, {
+          preserveSelection: true,
+          preserveScroll: true,
+        });
+      });
+    }
     ocrBodyEl.addEventListener('mouseover', (e) => {
       if (activeTool !== 'pan') return;
       const lineEl = e.target.closest('.ocr-line');
@@ -13507,6 +13798,10 @@
         if (ocrHoverRaf) {
           cancelAnimationFrame(ocrHoverRaf);
           ocrHoverRaf = 0;
+        }
+        if (zoomScrollRaf) {
+          cancelAnimationFrame(zoomScrollRaf);
+          zoomScrollRaf = 0;
         }
         if (bridgeScrollRaf) {
           cancelAnimationFrame(bridgeScrollRaf);
