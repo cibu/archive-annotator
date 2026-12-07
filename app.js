@@ -4,6 +4,8 @@
   const P = window.GpuraParser;
   const Sources = window.ArchiveSources;
   const Iiif = window.ArchiveIiif;
+  const ScanFilters = window.ArchiveScanFilters;
+  const ScanGeo = window.ArchiveScanGeometry;
   const DocProviders = window.ArchiveDocuments;
   const OcrProviders = window.ArchiveOcr;
   const ContentSearch = window.ArchiveContentSearch;
@@ -819,6 +821,55 @@
     } catch (_) {
       return null;
     }
+  }
+
+  // Remembers, per book, whether its masters are blown-up copies (pixel replication factor, see
+  // Iiif.estimatePixelReplication) so a revisit asks for the right image size straight away.
+  const STORAGE_KEY_MASTER_REPL = 'aa_master_repl_v1';
+  const MASTER_REPL_MAX = 300;
+
+  function readStoredMasterRepl(itemId) {
+    if (!itemId) return 0;
+    try {
+      const raw = safeReadStorage(STORAGE_KEY_MASTER_REPL);
+      const map = raw ? JSON.parse(raw) : null;
+      const k = map && typeof map === 'object' ? Number(map[String(itemId)]) : 0;
+      return Number.isInteger(k) && k >= 1 && k <= 8 ? k : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function writeStoredMasterRepl(itemId, factor) {
+    if (!itemId || !(factor >= 1)) return;
+    try {
+      const raw = safeReadStorage(STORAGE_KEY_MASTER_REPL);
+      const parsed = raw ? JSON.parse(raw) : {};
+      const map = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      delete map[String(itemId)];
+      map[String(itemId)] = factor; // re-insert so the newest entry is last
+      const keys = Object.keys(map);
+      for (let i = 0; i < keys.length - MASTER_REPL_MAX; i++) delete map[keys[i]];
+      safeWriteStorage(STORAGE_KEY_MASTER_REPL, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  // "Adjust scan" slider values (see src/viewer/scan_filters.js): one personal setting for every book.
+  const STORAGE_KEY_SCAN_ADJUST = 'aa_scan_adjust_v1';
+
+  function readStoredScanAdjust() {
+    try {
+      const raw = safeReadStorage(STORAGE_KEY_SCAN_ADJUST);
+      return ScanFilters.normalizeAdjust(raw ? JSON.parse(raw) : null);
+    } catch (_) {
+      return ScanFilters.defaultAdjust();
+    }
+  }
+
+  function writeStoredScanAdjust(adj) {
+    try {
+      safeWriteStorage(STORAGE_KEY_SCAN_ADJUST, JSON.stringify(ScanFilters.normalizeAdjust(adj)));
+    } catch (_) {}
   }
 
   function saveBookViewState(itemId, snap) {
@@ -1945,7 +1996,9 @@
       ? P.encodeDocPermalinkAny(opts)
       : P.encodeDocPermalink(opts);
     if (!token) return buildStateParams().toString();
-    return `p=${token}`;
+    // Page rotation rides beside the packed token (rot=90|180|270) so every existing link stays valid.
+    const rot = ScanGeo.normalizeRotation(opts.rotation);
+    return rot ? `p=${token}&rot=${rot}` : `p=${token}`;
   }
 
   function buildDocumentPermalink(opts) {
@@ -2036,12 +2089,14 @@
 
   function parseDocDeepLink(params) {
     if (!params) return null;
+    // Quarter-turn rotation of the linked page (0 when absent).
+    const rotation = ScanGeo.normalizeRotation(parseInt(params.get('rot') || '0', 10));
     if (params.has('p')) {
       const rawP = params.get('p');
       const compact = P.decodeDocPermalinkAny
         ? P.decodeDocPermalinkAny(rawP)
         : P.decodeDocPermalink(rawP);
-      if (compact) return compact;
+      if (compact) return Object.assign(compact, { rotation });
     }
     if (!params.has('item')) return null;
     const rawItem = String(params.get('item') || '').trim();
@@ -2066,6 +2121,7 @@
       viewport,
       fullscreen,
       annotations,
+      rotation,
     };
   }
 
@@ -7365,12 +7421,30 @@
       ? `(${iiifTotal.toLocaleString()} ${iiifTotal === 1 ? 'page' : 'pages'})`
       : '(PDF)';
 
+    // ---- Scan display adjustments ("Adjust" panel; see src/viewer/scan_filters.js) ----
+    let scanAdjust = readStoredScanAdjust();
+    const fmtAdjustVal = (ctrl, v) => (v > 0 && ctrl.min < 0 ? `+${v}` : v < 0 ? `\u2212${Math.abs(v)}` : String(v));
+    const adjustRowsHtml = ScanFilters.ADJUST_CONTROLS.map(
+      (c) => `
+        <label class="doc-adjust-row" title="${escapeHtml(c.hint)}">
+          <span class="doc-adjust-label">${c.label}</span>
+          <input type="range" class="doc-adjust-range" data-adjust-key="${c.key}" min="${c.min}" max="${c.max}" step="1" value="${scanAdjust[c.key]}" aria-label="${c.label}" />
+          <output class="doc-adjust-val" data-adjust-val="${c.key}">${fmtAdjustVal(c, scanAdjust[c.key])}</output>
+        </label>`
+    ).join('');
+
     const ICO_FIT_H =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h12M4.8 5.2 2 8l2.8 2.8M11.2 5.2 14 8l-2.8 2.8"/></svg>';
     const ICO_FIT_V =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M5.2 4.8 8 2l2.8 2.8M5.2 11.2 8 14l2.8-2.8"/></svg>';
     const ICO_ANNOT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z"/></svg>';
+    const ICO_ROT_LEFT =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8a6 6 0 1 0 6-6 6.5 6.5 0 0 0-4.49 1.83L2 5.33"/><path d="M2 2v3.33h3.33"/></svg>';
+    const ICO_ROT_RIGHT =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8a6 6 0 1 1-6-6c1.68 0 3.29.67 4.49 1.83L14 5.33"/><path d="M14 2v3.33h-3.33"/></svg>';
+    const ICO_ADJUST =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h5.5M11 4h3M2 8h1.5M7 8h7M2 12h6.5M12 12h2"/><circle cx="9.25" cy="4" r="1.6"/><circle cx="5.25" cy="8" r="1.6"/><circle cx="10.25" cy="12" r="1.6"/></svg>';
     const ICO_FS_ENTER =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
     const ICO_FS_EXIT =
@@ -7410,6 +7484,8 @@
                 <span class="doc-zoom-readout" id="doc-zoom-readout">${zoomPct}%</span>
                 <button type="button" class="modal-nav-btn" id="doc-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
                 <button type="button" class="doc-fit-btn" id="doc-zoom-fit" data-fit-mode="${fitMode || 'width'}" title="Fitted to width · click for vertical fit (0)" aria-label="Fit width active — click for vertical fit">${ICO_FIT_H}<span>Fit</span></button>
+                <button type="button" class="modal-nav-btn doc-rotate-btn" id="doc-rotate-left" title="Turn this page a quarter turn left (Shift+R)" aria-label="Turn page a quarter turn left">${ICO_ROT_LEFT}</button>
+                <button type="button" class="modal-nav-btn doc-rotate-btn" id="doc-rotate-right" title="Turn this page a quarter turn right (R)" aria-label="Turn page a quarter turn right">${ICO_ROT_RIGHT}</button>
               </div>
             </div>
 
@@ -7425,6 +7501,10 @@
                 </button>
               </div>
               <span class="doc-bar-sep doc-tools-sep" aria-hidden="true"></span>
+              <button type="button" class="doc-tool-btn doc-adjust-toggle" id="doc-adjust-toggle" aria-expanded="false" aria-controls="doc-adjust-pop" title="Adjust how the scan is shown: sharpening, contrast, exposure and more">
+                ${ICO_ADJUST}<span>Adjust</span>
+                <span class="doc-adjust-dot" id="doc-adjust-dot" aria-hidden="true"></span>
+              </button>
               <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Open annotation tools (Box, Underline, Arrow, Text, U+ Chars; shortcuts B/U/A/T/C)">
                 ${ICO_ANNOT}<span>Annotate</span>
                 <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
@@ -7499,6 +7579,17 @@
           <div class="doc-iiif-pane" id="doc-canvas-pane">
             <div class="doc-stage-row" id="doc-stage-row">
               <div class="doc-stage-wrap">
+                <div class="doc-adjust-pop is-hidden" id="doc-adjust-pop" role="dialog" aria-label="Adjust scan">
+                  <div class="doc-adjust-head">
+                    <span class="doc-adjust-title">Adjust scan</span>
+                    <button type="button" class="doc-adjust-close" id="doc-adjust-close" aria-label="Close scan adjustments" title="Close">×</button>
+                  </div>
+                  <div class="doc-adjust-rows">${adjustRowsHtml}</div>
+                  <div class="doc-adjust-foot">
+                    <button type="button" class="doc-tool-btn doc-adjust-compare" id="doc-adjust-compare" title="Press and hold to see the scan exactly as the archive serves it, with no adjustments">Hold for original</button>
+                    <button type="button" class="doc-tool-btn doc-adjust-reset" id="doc-adjust-reset" title="Put every slider back to its starting value">Reset</button>
+                  </div>
+                </div>
                 <div class="doc-page-loader is-hidden" id="doc-page-loader" role="status" aria-live="polite">
                   <span class="doc-spinner" aria-hidden="true"></span>
                   <span id="doc-page-loader-text">Loading page…</span>
@@ -7507,7 +7598,8 @@
                 <div class="iiif-zoom-stage" id="iiif-zoom-stage" title="Double-click to zoom, drag to pan when zoomed, Ctrl/⌘+scroll to zoom">
                   <div class="doc-stage-canvas" id="doc-stage-canvas">
                     <div class="doc-pdf-loading-note is-hidden" id="doc-pdf-loading-note">Loading annotatable PDF page…</div>
-                    <div class="doc-page-surface" id="doc-page-surface">
+                    <div class="doc-page-surface" id="doc-page-surface" data-rot="0">
+                      <div class="doc-page-rot" id="doc-page-rot">
                       <img id="iiif-zoom-img" class="iiif-zoom-img${mode === 'iiif' ? '' : ' is-hidden'}" src="" alt="" draggable="false" />
                       <div id="doc-iiif-tile-layer" class="doc-iiif-tile-layer" aria-hidden="true"></div>
                       <canvas id="doc-pdf-canvas" class="doc-pdf-canvas${mode === 'pdf' ? '' : ' is-hidden'}"></canvas>
@@ -7516,6 +7608,7 @@
                         <div class="doc-ocr-box is-selected" id="doc-ocr-box-selected"></div>
                       </div>
                       <svg id="doc-annot-svg" class="doc-annot-svg" viewBox="0 0 1000 1414" aria-label="Page annotations"></svg>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -7559,6 +7652,11 @@
     const moreBtn = container.querySelector('#doc-more-btn');
     const moreMenu = container.querySelector('#doc-more-menu');
     const stripToggleBtn = container.querySelector('#doc-strip-toggle-btn');
+    const rotateLeftBtn = container.querySelector('#doc-rotate-left');
+    const rotateRightBtn = container.querySelector('#doc-rotate-right');
+    const adjustToggleBtn = container.querySelector('#doc-adjust-toggle');
+    const adjustPopEl = container.querySelector('#doc-adjust-pop');
+    const adjustDotEl = container.querySelector('#doc-adjust-dot');
     const annotToggleBtn = container.querySelector('#doc-annot-toggle');
     const annotBadgeEl = container.querySelector('#doc-annot-badge');
     const annotBarEl = container.querySelector('#doc-annot-bar');
@@ -7711,6 +7809,162 @@
       }
     };
 
+    // ---- Page rotation (quarter turns, clockwise; see src/viewer/scan_geometry.js) ----
+    // Only the picture turns. Annotation and OCR coordinates stay in the page's own, unrotated
+    // space (0..1000 across, 0..1000 down), so every conversion between that space and the
+    // screen goes through the two helpers below. `rect` is the box the turned page occupies on
+    // screen, i.e. surfaceEl.getBoundingClientRect() (the surface itself is never transformed;
+    // the turn happens on its child #doc-page-rot).
+    const pageRotations = new Map(); // 0-based page index -> 90 | 180 | 270 (unturned pages are absent)
+    let pageRotation = 0; // rotation of the page now on screen
+    const isQuarterTurn = () => pageRotation === 90 || pageRotation === 270;
+    // Page point -> client point. Example: at 90 degrees the page's top-left (0, 0) maps to the
+    // top-right corner of `rect`.
+    const scanNormToRectPoint = (nx, ny, rect) => {
+      const p = ScanGeo.unitToView(pageRotation, nx / 1000, ny / 1000);
+      return { x: rect.left + p[0] * rect.width, y: rect.top + p[1] * rect.height };
+    };
+    // Client point -> page point (unclamped, may fall outside 0..1000 beyond the page edge).
+    const rectPointToScanNorm = (clientX, clientY, rect) => {
+      const p = ScanGeo.viewToUnit(
+        pageRotation,
+        (clientX - rect.left) / Math.max(1, rect.width),
+        (clientY - rect.top) / Math.max(1, rect.height)
+      );
+      return { nx: p[0] * 1000, ny: p[1] * 1000 };
+    };
+    // Rendered size (CSS px) of the page in its own, unrotated orientation.
+    const getPageRenderSize = () => {
+      const r = surfaceEl.getBoundingClientRect();
+      return isQuarterTurn() ? { w: r.height, h: r.width } : { w: r.width, h: r.height };
+    };
+
+    // Restore remembered turns: this reader's per-page turns for the book, then the linked page's.
+    if (savedView && savedView.rot && typeof savedView.rot === 'object') {
+      Object.keys(savedView.rot).forEach((pg) => {
+        const idx = Number(pg) - 1;
+        const deg = ScanGeo.normalizeRotation(savedView.rot[pg]);
+        if (deg && Number.isInteger(idx) && idx >= 0) pageRotations.set(idx, deg);
+      });
+    }
+    // A link always states how its own page is turned (no `rot` means upright).
+    const setLinkedPageRotation = (dl) => {
+      if (!dl || !dl.page) return;
+      const deg = ScanGeo.normalizeRotation(dl.rotation);
+      if (deg) pageRotations.set(dl.page - 1, deg);
+      else pageRotations.delete(dl.page - 1);
+    };
+    setLinkedPageRotation(deepLink);
+
+    // Mirrors the on-screen page's turn into the DOM: #doc-page-surface[data-rot] drives the CSS
+    // that turns #doc-page-rot and gives the surface the turned page's shape.
+    const syncRotationUi = () => {
+      surfaceEl.dataset.rot = String(pageRotation);
+      surfaceEl.style.setProperty('--page-aspect-h', String(Math.max(100, aspectH || 1414)));
+      const turned = pageRotation !== 0;
+      if (rotateLeftBtn) rotateLeftBtn.classList.toggle('is-rotated', turned);
+      if (rotateRightBtn) rotateRightBtn.classList.toggle('is-rotated', turned);
+    };
+
+    // Adopts the remembered turn of the page that has just been put on screen.
+    const adoptRotationForPage = (idx) => {
+      pageRotation = pageRotations.get(idx) || 0;
+      syncRotationUi();
+    };
+
+    // Turns the page on screen to `nextDeg`, keeping the same spot of the page in the middle of
+    // the view, and remembers the turn for that page.
+    const setDisplayedPageRotation = (nextDeg, syncUrl) => {
+      if (destroyed || pdfUseNative || displayedIdx < 0) return;
+      const next = ScanGeo.normalizeRotation(nextDeg);
+      if (next === pageRotation) return;
+      const center = getViewportCenterNorm();
+      closeAnyTextEditor(true);
+      pageRotation = next;
+      if (next) pageRotations.set(displayedIdx, next);
+      else pageRotations.delete(displayedIdx);
+      syncRotationUi();
+      pendingViewport = null;
+      if (fitMode === 'height') {
+        applyFitHeight();
+      } else {
+        renderAnnotations();
+        syncOcrFontSize();
+        if (mode === 'pdf' && pdfDoc) {
+          clearTimeout(pdfCanvasRenderTimer);
+          pdfCanvasRenderTimer = setTimeout(() => renderPdfCanvasPage(displayedIdx, false), 60);
+        }
+        suppressScrollSyncFor(200);
+        if (center) {
+          scrollToViewportNorm(center);
+        } else {
+          stageEl.scrollLeft = 0;
+          stageEl.scrollTop = 0;
+        }
+      }
+      scheduleScanFilterUpdate();
+      scheduleIiifTileUpdate(60);
+      if (syncUrl) syncLiveViewerUrl({ push: false });
+    };
+    const rotatePageBy = (deltaDeg) => setDisplayedPageRotation(ScanGeo.rotateBy(pageRotation, deltaDeg), true);
+
+    // ---- Scan display filters (sharpening, contrast and the other "Adjust" sliders) ----
+    // Two SVG filters live in index.html: one for the page image / PDF page, one for the
+    // deep-zoom tile layer. They are rebuilt whenever the sliders or the magnification change.
+    const scanFilterEls = [
+      document.getElementById('doc-scan-filter-base'),
+      document.getElementById('doc-scan-filter-tiles'),
+    ];
+    const scanFilterMarkup = ['', ''];
+    let scanCompareOriginal = false; // true while "Hold for original" is pressed
+    let scanFilterTimer = null;
+
+    // Device pixels per real scan pixel, for the page image (or PDF page) and for the tile layer.
+    // Above 1 the picture is being enlarged; sharpening then follows that scale (see sharpenPlan).
+    const scanMagnifications = () => {
+      const dpr = window.devicePixelRatio || 1;
+      const pageW = getPageRenderSize().w;
+      const pageObj = mode === 'iiif' && displayedIdx >= 0 && typeof pageBases[displayedIdx] === 'object' ? pageBases[displayedIdx] : null;
+      let baseRealW = mode === 'pdf' ? pdfCanvas.width || 0 : zoomImg.naturalWidth || 0;
+      const realW = pageObj ? pageRealWidth(pageObj) : 0;
+      if (realW > 0) baseRealW = Math.min(baseRealW, realW);
+      const nativeW = pageObj ? Number(pageObj.width) || 0 : 0;
+      const tileRealW =
+        nativeW > 0 && iiifTileState.scale > 0 ? nativeW / Math.max(iiifTileState.scale, pageReplFactor(pageObj)) : 0;
+      return {
+        dpr,
+        base: baseRealW > 0 && pageW > 0 ? (pageW * dpr) / baseRealW : 1,
+        tiles: tileRealW > 0 && pageW > 0 ? (pageW * dpr) / tileRealW : 1,
+      };
+    };
+
+    const applyScanFilters = () => {
+      scanFilterTimer = null;
+      if (destroyed) return;
+      const neutral = ScanFilters.isNeutralAdjust(scanAdjust);
+      if (viewerSection) {
+        if (neutral || scanCompareOriginal) viewerSection.dataset.scanFilter = 'off';
+        else delete viewerSection.dataset.scanFilter;
+      }
+      if (adjustDotEl) adjustDotEl.classList.toggle('is-on', !ScanFilters.isDefaultAdjust(scanAdjust));
+      if (neutral) return;
+      const m = scanMagnifications();
+      [m.base, m.tiles].forEach((magnification, i) => {
+        const markup = ScanFilters.primitivesToMarkup(
+          ScanFilters.buildScanFilterPrimitives(scanAdjust, { magnification, dpr: m.dpr })
+        );
+        if (scanFilterEls[i] && scanFilterMarkup[i] !== markup) {
+          scanFilterMarkup[i] = markup;
+          scanFilterEls[i].innerHTML = markup;
+        }
+      });
+    };
+    // Debounced: zooming and scrolling call this many times per second.
+    const scheduleScanFilterUpdate = (delayMs = 90) => {
+      if (scanFilterTimer) clearTimeout(scanFilterTimer);
+      scanFilterTimer = setTimeout(applyScanFilters, delayMs);
+    };
+
     // Captures the exact normalized (0..1000) page point currently centered in the stage viewport
     const getViewportCenterNorm = () => {
       if (pdfUseNative || displayedIdx < 0) return null;
@@ -7720,8 +7974,9 @@
       if (zoomPct === 100 && stageEl.scrollTop <= 2 && stageEl.scrollLeft <= 2) return null;
       const centerX = sRect.left + stageEl.clientWidth / 2;
       const centerY = sRect.top + stageEl.clientHeight / 2;
-      const vx = Math.max(0, Math.min(1000, Math.round(((centerX - pRect.left) / pRect.width) * 1000)));
-      const vy = Math.max(0, Math.min(1000, Math.round(((centerY - pRect.top) / pRect.height) * 1000)));
+      const pt = rectPointToScanNorm(centerX, centerY, pRect);
+      const vx = Math.max(0, Math.min(1000, Math.round(pt.nx)));
+      const vy = Math.max(0, Math.min(1000, Math.round(pt.ny)));
       return { vx, vy };
     };
 
@@ -7738,8 +7993,9 @@
         if (pRect.width < 40 || pRect.height < 40 || sRect.width < 40 || sRect.height < 40) {
           return false;
         }
-        const targetPageX = (vp.vx / 1000) * pRect.width;
-        const targetPageY = (vp.vy / 1000) * pRect.height;
+        const targetPt = scanNormToRectPoint(vp.vx, vp.vy, { left: 0, top: 0, width: pRect.width, height: pRect.height });
+        const targetPageX = targetPt.x;
+        const targetPageY = targetPt.y;
         const surfLeftInScroll = pRect.left - sRect.left + stageEl.scrollLeft;
         const surfTopInScroll = pRect.top - sRect.top + stageEl.scrollTop;
         stageEl.scrollLeft = Math.max(
@@ -7801,6 +8057,7 @@
         viewport: displayedIdx === activeIdx ? getViewportCenterNorm() : pendingViewport,
         fullscreen: isViewerFullscreen(),
         annotations,
+        rotation: pageRotations.get(activeIdx) || 0,
         ocrLineIdx: ocrReady ? getSelectedOcrLineIdx() : -1,
         ocrSel: ocrReady && activeOcrCharSel ? activeOcrCharSel : null,
       });
@@ -7839,7 +8096,9 @@
       const rect = targetSvg.getBoundingClientRect();
       const renderedW =
         rect && rect.width > 40
-          ? rect.width
+          ? targetSvg === annotSvg && isQuarterTurn()
+            ? rect.height
+            : rect.width
           : targetSvg === ocrAnnotSvg
             ? Math.max(240, (ocrPaneEl && ocrPaneEl.clientWidth) || 360)
             : Math.max(320, (stageEl.clientWidth || 780) - 24) * (zoomPct / 100);
@@ -7890,6 +8149,7 @@
       const surf = surfaceElForTarget(target);
       if (!surf) return { x: 0, y: 0 };
       const rect = surf.getBoundingClientRect();
+      if (target !== 'ocr') return scanNormToRectPoint(nx, ny, rect);
       return {
         x: rect.left + (nx / 1000) * rect.width,
         y: rect.top + (ny / 1000) * rect.height,
@@ -7900,6 +8160,13 @@
       const surf = surfaceElForTarget(target);
       if (!surf) return { nx: 0, ny: 0 };
       const rect = surf.getBoundingClientRect();
+      if (target !== 'ocr') {
+        const pt = rectPointToScanNorm(clientX, clientY, rect);
+        return {
+          nx: Math.max(0, Math.min(1000, Math.round(pt.nx))),
+          ny: Math.max(0, Math.min(1000, Math.round(pt.ny))),
+        };
+      }
       const nx = Math.max(
         0,
         Math.min(1000, Math.round(((clientX - rect.left) / Math.max(1, rect.width)) * 1000))
@@ -7986,7 +8253,9 @@
       };
     };
 
-    const renderGeometrySvg = (m, idx, isDraft, sx1, sy1, sx2, sy2, uPerPx, extraCls = '') => {
+    // `uprightDeg`: rotation of the surrounding page, so a text note drawn inside the turned scan
+    // layer is turned back about its anchor corner and reads upright.
+    const renderGeometrySvg = (m, idx, isDraft, sx1, sy1, sx2, sy2, uPerPx, extraCls = '', uprightDeg = 0) => {
       const colKey = m.color || 'r';
       const pal = ANNOT_PALETTE[colKey] || ANNOT_PALETTE.r;
       const isSel = !isDraft && idx === selectedAnnotIdx;
@@ -8077,7 +8346,9 @@
           )
           .join('');
         return `
-          <g class="${cls} annot-text-mark" ${dataAttr} data-anchor-x="${sx1.toFixed(2)}" data-anchor-y="${sy1.toFixed(2)}">
+          <g class="${cls} annot-text-mark" ${dataAttr} data-anchor-x="${sx1.toFixed(2)}" data-anchor-y="${sy1.toFixed(2)}"${
+            uprightDeg ? ` transform="rotate(${-uprightDeg} ${sx1.toFixed(2)} ${sy1.toFixed(2)})"` : ''
+          }>
             <rect class="annot-halo annot-text-bg annot-ink-stroke" x="${sx1.toFixed(1)}" y="${sy1.toFixed(1)}" width="${(80 * uPerPx).toFixed(1)}" height="${(24 * uPerPx).toFixed(1)}" rx="${rx}" fill="rgba(250, 247, 242, 0.94)" stroke="${pal.stroke}" stroke-width="${strokeW}" />
             <text class="annot-text-label annot-ink-fill" x="${sx1.toFixed(1)}" y="${sy1.toFixed(1)}" fill="${pal.stroke}" style="font-size:${fontSize}px">${tspans}</text>
           </g>
@@ -8137,12 +8408,12 @@
       `;
     };
 
-    const renderMarkSvg = (m, idx, isDraft, uPerPx, surfAspectH) => {
+    const renderMarkSvg = (m, idx, isDraft, uPerPx, surfAspectH, uprightDeg = 0) => {
       const sx1 = m.x1;
       const sy1 = (m.y1 * surfAspectH) / 1000;
       const sx2 = m.x2;
       const sy2 = (m.y2 * surfAspectH) / 1000;
-      return renderGeometrySvg(m, idx, isDraft, sx1, sy1, sx2, sy2, uPerPx);
+      return renderGeometrySvg(m, idx, isDraft, sx1, sy1, sx2, sy2, uPerPx, '', uprightDeg);
     };
 
     let bridgeScrollRaf = 0;
@@ -8217,10 +8488,13 @@
         return;
       }
       const toRowPt = (nx, ny, target) => {
-        const sr = target === 'ocr' ? ocrRect : scanRect;
+        if (target !== 'ocr') {
+          const p = scanNormToRectPoint(nx, ny, scanRect);
+          return { x: p.x - rowRect.left, y: p.y - rowRect.top };
+        }
         return {
-          x: sr.left - rowRect.left + (nx / 1000) * sr.width,
-          y: sr.top - rowRect.top + (ny / 1000) * sr.height,
+          x: ocrRect.left - rowRect.left + (nx / 1000) * ocrRect.width,
+          y: ocrRect.top - rowRect.top + (ny / 1000) * ocrRect.height,
         };
       };
       const scanVisLeft = stageRect.left - rowRect.left;
@@ -8327,14 +8601,14 @@
         if (ann.target === 'ocr') {
           if (ocrReady) ocrParts.push(renderMarkSvg(ann, i, false, ocrUPerPx, curOcrAspectH));
         } else {
-          scanParts.push(renderMarkSvg(ann, i, false, scanUPerPx, aspectH));
+          scanParts.push(renderMarkSvg(ann, i, false, scanUPerPx, aspectH, pageRotation));
         }
       }
       if (draftAnnot && draftAnnot.page === pg && !isBridgeRenderedMark(draftAnnot, ocrReady)) {
         if (draftAnnot.target === 'ocr') {
           if (ocrReady) ocrParts.push(renderMarkSvg(draftAnnot, -1, true, ocrUPerPx, curOcrAspectH));
         } else {
-          scanParts.push(renderMarkSvg(draftAnnot, -1, true, scanUPerPx, aspectH));
+          scanParts.push(renderMarkSvg(draftAnnot, -1, true, scanUPerPx, aspectH, pageRotation));
         }
       }
 
@@ -8411,6 +8685,7 @@
       const nextH = Math.max(100, Math.round((1000 * natH) / natW));
       if (nextH !== aspectH) {
         aspectH = nextH;
+        syncRotationUi();
         if (fitMode === 'height') {
           applyFitHeight();
         } else {
@@ -8455,6 +8730,10 @@
       const rowRect = stageRowEl.getBoundingClientRect();
       const sr = surf.getBoundingClientRect();
       if (rowRect.width < 20 || rowRect.height < 20 || sr.width < 20 || sr.height < 20) return null;
+      if (target !== 'ocr') {
+        const p = scanNormToRectPoint(nx, ny, sr);
+        return { x: p.x - rowRect.left, y: p.y - rowRect.top };
+      }
       return {
         x: sr.left - rowRect.left + (nx / 1000) * sr.width,
         y: sr.top - rowRect.top + (ny / 1000) * sr.height,
@@ -9364,7 +9643,10 @@
         }
         const sr = t1 === 'ocr' ? ocrRect : scanRect;
         if (isActiveEdit) {
-          const ax = sr.left - rowRect.left + (charEditState.anchorNormX / 1000) * sr.width;
+          const ax =
+            t1 === 'ocr'
+              ? sr.left - rowRect.left + (charEditState.anchorNormX / 1000) * sr.width
+              : scanNormToRectPoint(charEditState.anchorNormX, charEditState.anchorNormY || 0, sr).x - rowRect.left;
           const offPane =
             (t1 === 'scan' && (ax < scanVisLeft - 24 || ax > scanVisRight + 24)) ||
             (t1 === 'ocr' && (ax < ocrVisLeft - 24 || ax > ocrVisRight + 24));
@@ -9373,8 +9655,12 @@
           positionAnchoredEditWin(el, charEditState);
           return;
         }
-        const px = sr.left - rowRect.left + (ann.x1 / 1000) * sr.width;
-        const py = sr.top - rowRect.top + (ann.y1 / 1000) * sr.height;
+        const pinPt =
+          t1 === 'ocr'
+            ? { x: sr.left + (ann.x1 / 1000) * sr.width, y: sr.top + (ann.y1 / 1000) * sr.height }
+            : scanNormToRectPoint(ann.x1, ann.y1, sr);
+        const px = pinPt.x - rowRect.left;
+        const py = pinPt.y - rowRect.top;
         const w = el.offsetWidth || 268;
         const offPane =
           (t1 === 'scan' && (px + w < scanVisLeft - 8 || px > scanVisRight + 12)) ||
@@ -9825,10 +10111,16 @@
         const origT2 = getMarkTarget2(mark);
         const origP1 = targetNormToClient(mark.x1, mark.y1, origT1);
         const origP2 = targetNormToClient(mark.x2, mark.y2, origT2);
+        // A box corner is named by where it sits on screen (it is drawn in page space, so on a
+        // turned page the page's "nw" corner is no longer the top-left one).
+        const grabbedHandle =
+          mark.type === 'b' && /^(nw|ne|sw|se)$/.test(handleName)
+            ? (e.clientY < (origP1.y + origP2.y) / 2 ? 'n' : 's') + (e.clientX < (origP1.x + origP2.x) / 2 ? 'w' : 'e')
+            : handleName;
         markDragState = {
           mode: 'handle',
           captureKey,
-          handle: handleName,
+          handle: grabbedHandle,
           idx,
           pointerId: e.pointerId,
           startClientX: e.clientX,
@@ -9974,7 +10266,11 @@
           const snapFlat = mark.type === 'u' && !e.shiftKey && Math.abs(e.clientY - otherPt.y) < 14;
           const pt = resolvePanePoint(e.clientX, snapFlat ? otherPt.y : e.clientY, getMarkTarget1(mark));
           mark.x1 = pt.nx;
-          mark.y1 = snapFlat && pt.target === otherT ? mark.y2 : pt.ny;
+          mark.y1 = pt.ny;
+          if (snapFlat && pt.target === otherT) {
+            if (pt.target !== 'ocr' && isQuarterTurn()) mark.x1 = mark.x2;
+            else mark.y1 = mark.y2;
+          }
           normalizeSpanTargets(mark, pt.target, otherT);
         } else if (h === 'p2') {
           const otherT = getMarkTarget1(mark);
@@ -9982,7 +10278,11 @@
           const snapFlat = mark.type === 'u' && !e.shiftKey && Math.abs(e.clientY - otherPt.y) < 14;
           const pt = resolvePanePoint(e.clientX, snapFlat ? otherPt.y : e.clientY, getMarkTarget2(mark));
           mark.x2 = pt.nx;
-          mark.y2 = snapFlat && pt.target === otherT ? mark.y1 : pt.ny;
+          mark.y2 = pt.ny;
+          if (snapFlat && pt.target === otherT) {
+            if (pt.target !== 'ocr' && isQuarterTurn()) mark.x2 = mark.x1;
+            else mark.y2 = mark.y1;
+          }
           normalizeSpanTargets(mark, otherT, pt.target);
         } else if (h === 'mid' && (mark.type === 'a' || mark.type === 'u')) {
           const p1 = targetNormToClient(mark.x1, mark.y1, getMarkTarget1(mark));
@@ -10110,7 +10410,11 @@
         draftAnnot._startTarget
       );
       draftAnnot.x2 = pt.nx;
-      draftAnnot.y2 = snapFlat && pt.target === draftAnnot._startTarget ? draftAnnot.y1 : pt.ny;
+      draftAnnot.y2 = pt.ny;
+      if (snapFlat && pt.target === draftAnnot._startTarget) {
+        if (pt.target !== 'ocr' && isQuarterTurn()) draftAnnot.x2 = draftAnnot.x1;
+        else draftAnnot.y2 = draftAnnot.y1;
+      }
       normalizeSpanTargets(draftAnnot, draftAnnot._startTarget, pt.target);
       renderAnnotations();
       return true;
@@ -10199,13 +10503,13 @@
     if (stageRowEl) {
       stageRowEl.addEventListener('mousedown', (e) => {
         if (e.button !== 0 || activeTool === 'pan') return;
-        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle')) return;
+        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop')) return;
         e.preventDefault();
       });
       stageRowEl.addEventListener('pointerdown', (e) => {
         if (activeTool === 'pan') return;
         if (e.button !== 0 && e.pointerType === 'mouse') return;
-        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle')) return;
+        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop')) return;
         startNewMarkAtPoint(stageRowEl, 'row', e, 'scan');
       });
       stageRowEl.addEventListener('pointermove', (e) => {
@@ -10261,7 +10565,10 @@
             lastObservedStageW = stW;
             lastObservedStageH = stH;
           }
-          if (scanChanged) lastObservedSvgW = w;
+          if (scanChanged) {
+            lastObservedSvgW = w;
+            scheduleScanFilterUpdate();
+          }
           if (ocrChanged) {
             lastObservedOcrW = ow;
             lastObservedOcrH = oh;
@@ -10416,8 +10723,23 @@
 
     // ---- IIIF + PDF.js shared Zoom & Page engine ----
 
+    // Blown-up masters: some archives store a small scan enlarged k times, every real pixel
+    // repeated as a k x k block (e.g. IA in.gov.ignca.23290: 763px scan kept as a 4576px master).
+    // `pageObj.repl` is that factor once a page has been probed; until then pages borrow the
+    // factor of the last probed page of this book (`itemReplPrior`, 0 = nothing probed yet).
+    let itemReplPrior = readStoredMasterRepl(itemId);
+    const pageReplFactor = (pageObj) => (pageObj && pageObj.repl) || itemReplPrior || 1;
+    const pageRealWidth = (pageObj) => {
+      const nativeW = Number(pageObj && pageObj.width) || 0;
+      const k = pageReplFactor(pageObj);
+      return nativeW > 0 && k > 1 ? Math.max(1, Math.round(nativeW / k)) : 0;
+    };
+
     const iiifUrlForPage = (pageObj, targetW) =>
-      Iiif.buildPageImageUrl(pageObj, targetW, { isMobile: isMobileViewport() });
+      Iiif.buildPageImageUrl(pageObj, targetW, {
+        isMobile: isMobileViewport(),
+        realWidth: typeof pageObj === 'object' ? pageRealWidth(pageObj) : 0,
+      });
 
     const viewerErrorState = {
       minimized: false,
@@ -10643,6 +10965,7 @@
     const loadNativePdfIframe = async (reasonNote, errorDetail) => {
       pdfUseNative = true;
       if (viewerSection) viewerSection.classList.add('is-native-pdf');
+      setAdjustPanelOpen(false);
       canvasPane.classList.add('is-hidden');
       pdfFallbackPane.classList.remove('is-hidden');
       if (nativePdfSwitchBtn) {
@@ -10902,6 +11225,8 @@
         pdfCanvas.getContext('2d', { alpha: false }).drawImage(offCanvas, 0, 0);
         lastPdfRenderKey = renderKey;
         displayedIdx = safeIdx;
+        adoptRotationForPage(safeIdx);
+        scheduleScanFilterUpdate(0);
         pdfLoadingNote.classList.add('is-hidden');
         surfaceEl.classList.remove('is-hidden');
         hidePageLoader();
@@ -10952,7 +11277,9 @@
         const maxPxWByArea = Math.floor(Math.sqrt(16000000 / pageAspect));
         const maxPxWByHeight = Math.floor(4096 / pageAspect);
         const maxSafePxW = Math.max(1200, Math.min(4096, maxPxWByArea, maxPxWByHeight));
-        const desiredPxW = Math.min(maxSafePxW, Math.round(stageWidth * (zoomPct / 100) * dpr));
+        // On a quarter-turned page the stage width is filled by the page's height.
+        const turnFactor = ScanGeo.isQuarterTurn(pageRotations.get(safeIdx) || 0) ? 1 / pageAspect : 1;
+        const desiredPxW = Math.min(maxSafePxW, Math.round(stageWidth * (zoomPct / 100) * dpr * turnFactor));
         const renderKey = `${safeIdx}:${desiredPxW}`;
         if (!resetScrollOnFinish && renderKey === lastPdfRenderKey && displayedIdx === safeIdx) {
           hidePageLoader();
@@ -11241,25 +11568,137 @@
       if (iiifTileLayerEl) iiifTileLayerEl.innerHTML = '';
     };
 
+    // The image server's info.json is the authority on a page's pixel size. Sizes declared in a
+    // manifest are only a hint: Granthappura manifests, for one, say 2000 x 1500 for every page
+    // (a 4923 x 1376 palm leaf included), and tiles cut with a wrong size show the wrong part of
+    // the page. Returns the verified size, or null while it is still being fetched.
     const ensureIiifNativeDims = (pageObj) => {
       if (!pageObj || !pageObj.base) return null;
-      const w = Number(pageObj.width) || 0;
-      const h = Number(pageObj.height) || 0;
-      if (w >= 600 && h >= 300) return { w, h, tileSize: 1024 };
+      if (pageObj.dimsVerified) return { w: pageObj.width, h: pageObj.height, tileSize: 1024 };
       const cleanBase = String(pageObj.base).replace(/\/+$/, '');
-      if (iiifTileState.infoCache.has(cleanBase)) return null;
-      const p = fetch(`${cleanBase}/info.json`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((info) => {
-          if (!info || !Number(info.width) || !Number(info.height)) return null;
-          pageObj.width = Number(info.width);
-          pageObj.height = Number(info.height);
-          if (!destroyed && mode === 'iiif') scheduleIiifTileUpdate(0);
-          return { w: pageObj.width, h: pageObj.height, tileSize: 1024 };
-        })
-        .catch(() => null);
-      iiifTileState.infoCache.set(cleanBase, p);
+      if (!iiifTileState.infoCache.has(cleanBase)) {
+        const p = fetch(`${cleanBase}/info.json`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+          .then((info) => {
+            if (info && Number(info.width) >= 1 && Number(info.height) >= 1) {
+              pageObj.width = Number(info.width);
+              pageObj.height = Number(info.height);
+              pageObj.dimsVerified = true;
+            } else {
+              pageObj.dimsInfoMissing = true;
+            }
+            if (!destroyed && mode === 'iiif') {
+              probePageReplication(pageObj);
+              if (pageBases[displayedIdx] === pageObj) scheduleIiifTileUpdate(0);
+            }
+            return pageObj.dimsVerified ? { w: pageObj.width, h: pageObj.height, tileSize: 1024 } : null;
+          });
+        iiifTileState.infoCache.set(cleanBase, p);
+      }
+      // No info.json: accept the manifest size only if it has the same shape as the loaded image.
+      if (pageObj.dimsInfoMissing && pageBases[displayedIdx] === pageObj && zoomImg.naturalWidth > 0) {
+        const hintW = Number(pageObj.width) || 0;
+        const hintH = Number(pageObj.height) || 0;
+        pageObj.dimsInfoMissing = false;
+        if (hintW >= 600 && hintH >= 300) {
+          const shapeRatio = hintW / hintH / (zoomImg.naturalWidth / Math.max(1, zoomImg.naturalHeight));
+          if (Math.abs(shapeRatio - 1) < 0.02) {
+            pageObj.dimsVerified = true;
+            return { w: hintW, h: hintH, tileSize: 1024 };
+          }
+        }
+      }
       return null;
+    };
+
+    // Reads a small strip of the master as luminance values. Needs CORS on the image host;
+    // resolves with null when the pixels cannot be read.
+    const loadGrayStrip = (url) =>
+      new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.decoding = 'async';
+        img.onload = () => {
+          try {
+            const w = img.naturalWidth;
+            const h = img.naturalHeight;
+            const cv = document.createElement('canvas');
+            cv.width = w;
+            cv.height = h;
+            const ctx = cv.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0);
+            const rgba = ctx.getImageData(0, 0, w, h).data;
+            const gray = new Uint8ClampedArray(w * h);
+            for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
+              gray[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+            }
+            resolve({ gray, width: w, height: h });
+          } catch (_) {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = url;
+      });
+
+    // How long the first page of a book holds back deep-zoom tiles while its master is probed.
+    const REPL_GATE_MS = 5000;
+    // Pixel grid (replication factor) that the image now on screen was requested for.
+    let displayedReplAssumed = 1;
+
+    // Runs once the probe of a page has answered: swaps the base image if it was fetched for
+    // the wrong pixel grid, then re-plans the deep-zoom tiles.
+    const onPageReplKnown = (pageObj) => {
+      if (destroyed || mode !== 'iiif' || displayedIdx < 0 || pageBases[displayedIdx] !== pageObj) return;
+      if (pageObj.repl !== displayedReplAssumed) {
+        const res = currentImgRes === Infinity ? 'max' : currentImgRes;
+        loadIiifPageImage(displayedIdx, res, false, { silent: true });
+      }
+      scheduleIiifTileUpdate(0);
+    };
+
+    // Checks whether a page's master is a blown-up copy (see Iiif.estimatePixelReplication) by
+    // reading up to three thin strips of it. Sets `pageObj.repl` (1 = real scan) and resolves
+    // with it; resolves with 0 while the page's native size is still unknown.
+    const probePageReplication = (pageObj) => {
+      if (!pageObj || !pageObj.base) return Promise.resolve(1);
+      if (pageObj.repl) return Promise.resolve(pageObj.repl);
+      if (pageObj.replPromise) return pageObj.replPromise;
+      if (!pageObj.dimsVerified) return Promise.resolve(0);
+      const nativeW = Number(pageObj.width) || 0;
+      const nativeH = Number(pageObj.height) || 0;
+      const regions =
+        typeof Iiif.replicationProbeRegions === 'function' ? Iiif.replicationProbeRegions(nativeW, nativeH) : [];
+      if (!regions.length) {
+        pageObj.repl = 1;
+        return Promise.resolve(1);
+      }
+      const cleanBase = String(pageObj.base).replace(/\/+$/, '');
+      pageObj.replGateUntil = Date.now() + REPL_GATE_MS;
+      const run = async () => {
+        for (let i = 0; i < regions.length; i++) {
+          const r = regions[i];
+          const strip = await loadGrayStrip(`${cleanBase}/${r.x},${r.y},${r.w},${r.h}/${r.w},/0/default.jpg`);
+          if (!strip) return 0; // pixels not readable from this host, or the request failed
+          const est = Iiif.estimatePixelReplication(strip.gray, strip.width, strip.height);
+          if (est.confident) return est.factor;
+        }
+        return 0; // every strip was blank paper
+      };
+      pageObj.replPromise = run()
+        .catch(() => 0)
+        .then((k) => {
+          // No verdict (0): assume this page matches the rest of the book.
+          pageObj.repl = k > 0 ? k : itemReplPrior || 1;
+          if (k > 0 && k !== itemReplPrior) {
+            itemReplPrior = k;
+            writeStoredMasterRepl(itemId, k);
+          }
+          onPageReplKnown(pageObj);
+          return pageObj.repl;
+        });
+      return pageObj.replPromise;
     };
 
     const pruneOldScaleTiles = (targetScale) => {
@@ -11305,26 +11744,49 @@
       const dims = ensureIiifNativeDims(pageObj);
       if (!dims) return;
 
+      if (!pageObj.repl) {
+        probePageReplication(pageObj);
+        // First page of a book: hold tiles briefly until the probe says which pixel grid is real,
+        // so a blown-up master never flashes its pixel blocks. Later pages borrow the book's factor.
+        const gateLeft = (pageObj.replGateUntil || 0) - Date.now();
+        if (!pageObj.repl && !itemReplPrior && gateLeft > 0) {
+          scheduleIiifTileUpdate(gateLeft + 30);
+          return;
+        }
+      }
+
       const stageRect = stageEl.getBoundingClientRect();
       const surfRect = surfaceEl.getBoundingClientRect();
       if (surfRect.width <= 0 || surfRect.height <= 0 || stageRect.width <= 0 || stageRect.height <= 0) {
         return;
       }
 
-      const viewLeft = Math.max(0, stageRect.left - surfRect.left);
-      const viewTop = Math.max(0, stageRect.top - surfRect.top);
-      const viewRight = Math.min(surfRect.width, stageRect.right - surfRect.left);
-      const viewBottom = Math.min(surfRect.height, stageRect.bottom - surfRect.top);
+      // Visible part of the page, converted to the page's own (unrotated) pixel space.
+      const pageW = isQuarterTurn() ? surfRect.height : surfRect.width;
+      const pageH = isQuarterTurn() ? surfRect.width : surfRect.height;
+      const frac = (v) => Math.max(0, Math.min(1, v));
+      const vis = ScanGeo.viewRectToUnit(
+        pageRotation,
+        frac((stageRect.left - surfRect.left) / surfRect.width),
+        frac((stageRect.top - surfRect.top) / surfRect.height),
+        frac((stageRect.right - surfRect.left) / surfRect.width),
+        frac((stageRect.bottom - surfRect.top) / surfRect.height)
+      );
+      const viewLeft = vis.u0 * pageW;
+      const viewTop = vis.v0 * pageH;
+      const viewRight = vis.u1 * pageW;
+      const viewBottom = vis.v1 * pageH;
 
       const plan = Iiif.computeIiifTilePlan({
         base: pageObj.base,
         nativeW: dims.w,
         nativeH: dims.h,
         baseImgW: zoomImg.naturalWidth,
-        surfaceW: surfRect.width,
-        surfaceH: surfRect.height,
+        surfaceW: pageW,
+        surfaceH: pageH,
         dpr: window.devicePixelRatio || 1,
         tileSize: isMobileViewport() ? 512 : 1024,
+        minScale: pageReplFactor(pageObj),
         viewLeft,
         viewTop,
         viewRight,
@@ -11340,6 +11802,7 @@
         clearIiifTiles();
         iiifTileState.pageIdx = displayedIdx;
       }
+      if (iiifTileState.scale !== plan.scale) scheduleScanFilterUpdate();
       iiifTileState.scale = plan.scale;
 
       const wantedKeys = new Set(plan.tiles.map((t) => t.key));
@@ -11417,11 +11880,20 @@
       }
     };
 
-    const loadIiifPageImage = (idx, targetRes, resetScrollOnFinish) => {
+    // `opts.silent` marks a background swap of the base image (after the master probe answered):
+    // no loader badge, and a failed swap simply keeps the image already on screen.
+    const loadIiifPageImage = (idx, targetRes, resetScrollOnFinish, opts) => {
       const pageObj = pageBases[idx];
       if (!pageObj) return;
+      const silent = Boolean(opts && opts.silent);
       hideViewerError();
       const mySeq = ++iiifLoadSeq;
+      if (typeof pageObj === 'object') {
+        // Start the size check and the master probe now, alongside the image request.
+        ensureIiifNativeDims(pageObj);
+        probePageReplication(pageObj);
+      }
+      const replAtRequest = typeof pageObj === 'object' ? pageReplFactor(pageObj) : 1;
       const targetUrl = iiifUrlForPage(pageObj, targetRes);
       const maxUrl = iiifUrlForPage(pageObj, 'max');
       const pageSource = `Page ${idx + 1} scan`;
@@ -11435,6 +11907,17 @@
         if (zoomImg.src !== finalSrc) zoomImg.src = finalSrc;
         zoomImg.alt = `${itemTitle} — page ${idx + 1}`;
         displayedIdx = idx;
+        adoptRotationForPage(idx);
+        scheduleScanFilterUpdate(0);
+        displayedReplAssumed = replAtRequest;
+        if (typeof pageObj === 'object') {
+          if (!pageObj.repl) {
+            probePageReplication(pageObj);
+          } else if (pageObj.repl !== displayedReplAssumed) {
+            // The probe answered while this image was still on its way: swap it once it is shown.
+            setTimeout(() => onPageReplKnown(pageObj), 0);
+          }
+        }
         hidePageLoader();
         hideViewerError();
         clearRetrievalError({ itemId, source: pageSource });
@@ -11499,7 +11982,7 @@
       clearTimeout(iiifPrefetchTimer);
       iiifPrefetchTimer = null;
 
-      showPageLoader(isResUpgrade ? 'Sharpening scan…' : `Loading page ${idx + 1}…`);
+      if (!silent) showPageLoader(isResUpgrade ? 'Sharpening scan…' : `Loading page ${idx + 1}…`);
 
       // Reuse already-in-flight background prefetch promise if present, else start fresh
       fetchIiifImage(idx, targetRes, { lowPriority: false }).then(
@@ -11513,6 +11996,12 @@
           if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
           iiifLoadingActive = false;
           hidePageLoader();
+          if (silent) {
+            // The host would not serve the real-pixel-grid size: treat this page as a normal scan.
+            if (typeof pageObj === 'object') pageObj.repl = displayedReplAssumed;
+            scheduleIiifTileUpdate(0);
+            return;
+          }
           const failedUrl = targetUrl || maxUrl;
           const hasVisibleScan = Boolean(isResUpgrade && zoomImg.complete && zoomImg.naturalWidth > 0);
           const retryThisPage = () => loadIiifPageImage(idx, targetRes, resetScrollOnFinish);
@@ -11571,7 +12060,7 @@
       if (destroyed || !stageEl || !surfaceEl) return;
       const availW = Math.max(120, stageEl.clientWidth - 24);
       const availH = Math.max(140, stageEl.clientHeight - 24);
-      const aspect = Math.max(100, aspectH || 1414);
+      const aspect = Math.max(100, ScanGeo.viewAspectH(pageRotation, aspectH || 1414));
       // Size surface width in exact pixels so the full page height fits cleanly inside the stage
       const rawW = Math.floor((availH * 1000) / aspect);
       const targetW = Math.max(120, Math.min(availW, rawW));
@@ -11603,6 +12092,7 @@
           scheduleIiifTileUpdate(0);
         }
       });
+      scheduleScanFilterUpdate();
     };
 
     const toggleFitMode = () => {
@@ -11686,6 +12176,7 @@
           applyScrollAnchor();
         });
       }
+      scheduleScanFilterUpdate();
       if (viewerMounted) {
         syncLiveViewerUrl({ push: false, debounceMs: 180 });
       }
@@ -12016,6 +12507,7 @@
       hidePageLoader();
       mode = nextMode;
       clearIiifTiles();
+      scheduleScanFilterUpdate();
       pdfUseNative = false;
       if (viewerSection) viewerSection.classList.remove('is-native-pdf');
       container.querySelectorAll('[data-doc-mode]').forEach((b) => {
@@ -12089,6 +12581,96 @@
     zoomOutBtn.addEventListener('click', () => applyZoom(stepZoomPct(zoomPct, -1)));
     zoomInBtn.addEventListener('click', () => applyZoom(stepZoomPct(zoomPct, 1)));
     zoomFitBtn.addEventListener('click', toggleFitMode);
+    if (rotateLeftBtn) rotateLeftBtn.addEventListener('click', () => rotatePageBy(-90));
+    if (rotateRightBtn) rotateRightBtn.addEventListener('click', () => rotatePageBy(90));
+
+    // ---- "Adjust scan" panel: eight sliders that rewrite the scan display filters live ----
+    const syncAdjustPanel = () => {
+      if (!adjustPopEl) return;
+      adjustPopEl.querySelectorAll('[data-adjust-key]').forEach((inp) => {
+        const v = scanAdjust[inp.dataset.adjustKey];
+        if (Number(inp.value) !== v) inp.value = String(v);
+      });
+      adjustPopEl.querySelectorAll('[data-adjust-val]').forEach((out) => {
+        const ctrl = ScanFilters.CONTROL_BY_KEY[out.dataset.adjustVal];
+        out.textContent = fmtAdjustVal(ctrl, scanAdjust[ctrl.key]);
+        out.classList.toggle('is-changed', scanAdjust[ctrl.key] !== ctrl.def);
+      });
+      const resetBtn = adjustPopEl.querySelector('#doc-adjust-reset');
+      if (resetBtn) resetBtn.disabled = ScanFilters.isDefaultAdjust(scanAdjust);
+    };
+    let adjustSaveTimer = null;
+    const commitScanAdjust = (next) => {
+      scanAdjust = ScanFilters.normalizeAdjust(next);
+      syncAdjustPanel();
+      scheduleScanFilterUpdate(0);
+      clearTimeout(adjustSaveTimer);
+      adjustSaveTimer = setTimeout(() => writeStoredScanAdjust(scanAdjust), 250);
+    };
+    const isAdjustPanelOpen = () => Boolean(adjustPopEl && !adjustPopEl.classList.contains('is-hidden'));
+    const setAdjustPanelOpen = (open) => {
+      if (!adjustPopEl || !adjustToggleBtn) return;
+      const isOpen = Boolean(open) && !pdfUseNative;
+      adjustPopEl.classList.toggle('is-hidden', !isOpen);
+      adjustToggleBtn.classList.toggle('is-active', isOpen);
+      adjustToggleBtn.setAttribute('aria-expanded', String(isOpen));
+      if (!isOpen && scanCompareOriginal) {
+        scanCompareOriginal = false;
+        scheduleScanFilterUpdate(0);
+      }
+    };
+    if (adjustPopEl && adjustToggleBtn) {
+      adjustToggleBtn.addEventListener('click', () => setAdjustPanelOpen(!isAdjustPanelOpen()));
+      adjustPopEl.querySelector('#doc-adjust-close').addEventListener('click', () => setAdjustPanelOpen(false));
+      adjustPopEl.addEventListener('input', (e) => {
+        const inp = e.target.closest ? e.target.closest('[data-adjust-key]') : null;
+        if (inp) commitScanAdjust({ ...scanAdjust, [inp.dataset.adjustKey]: Number(inp.value) });
+      });
+      // Double-click a row to put that one slider back to its starting value.
+      adjustPopEl.addEventListener('dblclick', (e) => {
+        const row = e.target.closest ? e.target.closest('.doc-adjust-row') : null;
+        const inp = row ? row.querySelector('[data-adjust-key]') : null;
+        if (!inp) return;
+        e.preventDefault();
+        const ctrl = ScanFilters.CONTROL_BY_KEY[inp.dataset.adjustKey];
+        commitScanAdjust({ ...scanAdjust, [ctrl.key]: ctrl.def });
+      });
+      adjustPopEl.querySelector('#doc-adjust-reset').addEventListener('click', () => {
+        commitScanAdjust(ScanFilters.defaultAdjust());
+      });
+      // "Hold for original": while pressed, the scan is shown with no adjustments at all.
+      const compareBtn = adjustPopEl.querySelector('#doc-adjust-compare');
+      const setCompare = (on) => {
+        if (scanCompareOriginal === on) return;
+        scanCompareOriginal = on;
+        compareBtn.classList.toggle('is-active', on);
+        scheduleScanFilterUpdate(0);
+      };
+      compareBtn.addEventListener('pointerdown', (e) => {
+        try {
+          // Keeps "pointerup" coming to the button even if the pointer slides off it.
+          compareBtn.setPointerCapture(e.pointerId);
+        } catch (_) {}
+        setCompare(true);
+      });
+      ['pointerup', 'pointercancel', 'lostpointercapture', 'blur'].forEach((evt) => {
+        compareBtn.addEventListener(evt, () => setCompare(false));
+      });
+      compareBtn.addEventListener('keydown', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          setCompare(true);
+        }
+      });
+      compareBtn.addEventListener('keyup', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') setCompare(false);
+      });
+      syncAdjustPanel();
+    }
+    // The page image can finish decoding after its commit: re-measure the magnification then.
+    zoomImg.addEventListener('load', () => scheduleScanFilterUpdate(0));
+    syncRotationUi();
+    scheduleScanFilterUpdate(0);
 
     stageEl.addEventListener(
       'scroll',
@@ -12384,6 +12966,25 @@
       boxEl.classList.add('is-shown');
     };
 
+    // Client-space bounding box of an OCR line on the scan as it is shown now (the line's page
+    // box turns with the page). `pRect` is surfaceEl.getBoundingClientRect().
+    const ocrLineClientBox = (line, pRect) => {
+      const [x, y, w, h] = line.bbox;
+      const v = ScanGeo.unitRectToView(
+        pageRotation,
+        x / ocrPageData.width,
+        y / ocrPageData.height,
+        w / ocrPageData.width,
+        h / ocrPageData.height
+      );
+      return {
+        left: pRect.left + v.a0 * pRect.width,
+        right: pRect.left + v.a1 * pRect.width,
+        top: pRect.top + v.b0 * pRect.height,
+        bottom: pRect.top + v.b1 * pRect.height,
+      };
+    };
+
     const ocrLineById = (id) => {
       if (!id || !ocrPageData) return null;
       for (let i = 0; i < ocrPageData.lines.length; i++) {
@@ -12443,7 +13044,8 @@
       const pRect = surfaceEl.getBoundingClientRect();
       if (pRect.width < 40 || pRect.height < 40) return;
       const stacked = !ocrIsSideBySide();
-      const typo = P.estimateOcrTypography(typoPage, pRect.width, pRect.height, {
+      const pageSize = getPageRenderSize();
+      const typo = P.estimateOcrTypography(typoPage, pageSize.w, pageSize.h, {
         minFontPx: stacked ? 12 : 11,
         maxFontPx: stacked ? 24 : 34,
       });
@@ -12458,12 +13060,12 @@
       const sRect = stageEl.getBoundingClientRect();
       const pRect = surfaceEl.getBoundingClientRect();
       if (!pRect.width || !pRect.height) return;
-      const [x, y, w, h] = line.bbox;
-      const lineTop = pRect.top - sRect.top + (y / ocrPageData.height) * pRect.height;
-      const lineBottom = lineTop + (h / ocrPageData.height) * pRect.height;
+      const lineBox = ocrLineClientBox(line, pRect);
+      const lineTop = lineBox.top - sRect.top;
+      const lineBottom = lineBox.bottom - sRect.top;
       const lineCenterY = (lineTop + lineBottom) / 2;
-      const lineLeft = pRect.left - sRect.left + (x / ocrPageData.width) * pRect.width;
-      const lineRight = lineLeft + (w / ocrPageData.width) * pRect.width;
+      const lineLeft = lineBox.left - sRect.left;
+      const lineRight = lineBox.right - sRect.left;
       const maxStageScroll = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
       const target = {};
 
@@ -12531,7 +13133,8 @@
 
       const pRect = surfaceEl.getBoundingClientRect();
       if (!pRect.width || !pRect.height) return;
-      const scanCenterY = pRect.top + ((line.bbox[1] + line.bbox[3] / 2) / ocrPageData.height) * pRect.height;
+      const scanLineBox = ocrLineClientBox(line, pRect);
+      const scanCenterY = (scanLineBox.top + scanLineBox.bottom) / 2;
       const halfH = Math.min(eRect.height / 2, cRect.height / 3);
       const targetClientY = Math.max(
         cRect.top + halfH + 4,
@@ -12575,12 +13178,12 @@
         const sRect = stageEl.getBoundingClientRect();
         const pRect = surfaceEl.getBoundingClientRect();
         if (pRect.width > 0 && pRect.height > 0) {
-          const [x, y, w, h] = line.bbox;
-          const lineTop = pRect.top - sRect.top + (y / ocrPageData.height) * pRect.height;
-          const lineBottom = lineTop + (h / ocrPageData.height) * pRect.height;
+          const lineBox = ocrLineClientBox(line, pRect);
+          const lineTop = lineBox.top - sRect.top;
+          const lineBottom = lineBox.bottom - sRect.top;
           const lineCenterY = (lineTop + lineBottom) / 2;
-          const lineLeft = pRect.left - sRect.left + (x / ocrPageData.width) * pRect.width;
-          const lineRight = lineLeft + (w / ocrPageData.width) * pRect.width;
+          const lineLeft = lineBox.left - sRect.left;
+          const lineRight = lineBox.right - sRect.left;
           const maxStageScroll = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
           const marginY = Math.min(48, stageEl.clientHeight * 0.14);
           if (maxStageScroll > 2 && (lineTop < marginY || lineBottom > stageEl.clientHeight - marginY)) {
@@ -12635,11 +13238,8 @@
       if (!ocrBoxesUsable()) return null;
       const r = surfaceEl.getBoundingClientRect();
       if (!r.width || !r.height) return null;
-      return P.findOcrLineAt(
-        ocrPageData,
-        ((clientX - r.left) / r.width) * ocrPageData.width,
-        ((clientY - r.top) / r.height) * ocrPageData.height
-      );
+      const pt = rectPointToScanNorm(clientX, clientY, r);
+      return P.findOcrLineAt(ocrPageData, (pt.nx / 1000) * ocrPageData.width, (pt.ny / 1000) * ocrPageData.height);
     };
 
     const syncOcrToggle = () => {
@@ -12942,9 +13542,8 @@
           const cRect = ocrScrollEl.getBoundingClientRect();
           const eRect = selEl.getBoundingClientRect();
           if (!pRect.width || !pRect.height || !cRect.height) return;
-          const scanClientY =
-            pRect.top +
-            ((selLine.bbox[1] + selLine.bbox[3] / 2) / ocrPageData.height) * pRect.height;
+          const selLineBox = ocrLineClientBox(selLine, pRect);
+          const scanClientY = (selLineBox.top + selLineBox.bottom) / 2;
           const ocrClientY = eRect.top + eRect.height / 2;
           const naturalCenterY = ocrScrollEl.scrollTop + (ocrClientY - cRect.top) - ocrAlignPadTop;
           const naturalScrollH = Math.max(
@@ -13016,9 +13615,8 @@
         const pRect = surfaceEl.getBoundingClientRect();
         const eRect = selEl.getBoundingClientRect();
         if (!pRect.width || !pRect.height) return;
-        const scanClientY =
-          pRect.top +
-          ((selLine.bbox[1] + selLine.bbox[3] / 2) / ocrPageData.height) * pRect.height;
+        const selLineBox = ocrLineClientBox(selLine, pRect);
+        const scanClientY = (selLineBox.top + selLineBox.bottom) / 2;
         const ocrClientY = eRect.top + eRect.height / 2;
         const maxStageScroll = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
         const nextStageTop = Math.max(
@@ -14325,6 +14923,10 @@
         ocrAlignPadBottom,
         expanded: isExpanded(),
         modalScrollTop: modalScrollEl ? Math.round(modalScrollEl.scrollTop) : 0,
+        // Turned pages, by 1-based page number: { "60": 90 }
+        rot: pageRotations.size
+          ? Object.fromEntries(Array.from(pageRotations, ([idx, deg]) => [String(idx + 1), deg]))
+          : undefined,
       });
     };
     window.addEventListener('pagehide', persistBookView);
@@ -14398,6 +15000,10 @@
           DOC_ZOOM_MIN,
           Math.min(DOC_ZOOM_MAX, Number(dl.zoom) || 100)
         );
+        setLinkedPageRotation({ page: targetIdx + 1, rotation: dl.rotation });
+        if (nextMode === mode && targetIdx === displayedIdx) {
+          setDisplayedPageRotation(pageRotations.get(targetIdx) || 0, false);
+        }
         pendingViewport = dl.viewport ? { ...dl.viewport } : null;
         pendingDeepOcrLineIdx = Number.isInteger(dl.ocrLineIdx) ? dl.ocrLineIdx : -1;
         pendingDeepOcrSel = dl.ocrSel ? { ...dl.ocrSel } : null;
@@ -14436,11 +15042,20 @@
       resetZoom: () => {
         if (!pdfUseNative) toggleFitMode();
       },
+      rotateBy: (deltaDeg) => {
+        if (pdfUseNative) return false;
+        rotatePageBy(deltaDeg);
+        return true;
+      },
       undoAnnotation: undoPageAnnotation,
       deleteSelectedAnnotation,
       closeTextEditorIfOpen: () => {
         if (moreMenu && !moreMenu.classList.contains('is-hidden')) {
           setMoreMenuOpen(false);
+          return true;
+        }
+        if (isAdjustPanelOpen()) {
+          setAdjustPanelOpen(false);
           return true;
         }
         if (charEditState) {
@@ -14473,6 +15088,9 @@
       cleanup: () => {
         persistBookView();
         destroyed = true;
+        clearTimeout(scanFilterTimer);
+        clearTimeout(adjustSaveTimer);
+        writeStoredScanAdjust(scanAdjust);
         hideCharPopover();
         if (popDragCancel) popDragCancel();
         closeAnyTextEditor(true);
@@ -17701,6 +18319,10 @@
               activeViewerControls.toggleAnnotTool &&
               activeViewerControls.toggleAnnotTool(k)
             ) {
+              e.preventDefault();
+              return;
+            }
+            if (k === 'r' && activeViewerControls.rotateBy && activeViewerControls.rotateBy(e.shiftKey ? -90 : 90)) {
               e.preventDefault();
               return;
             }

@@ -429,18 +429,19 @@
   <!-- Toast Notification (locked position, opacity-toggled) -->
   <div id="toast" class="toast" aria-live="polite"></div>
 
-  <!-- Hidden GPU SVG filter for always-on scan clarity (sharpen + contrast; works cross-origin with zero CORS tainting).
-       Keep it cheap for browsers that render without a GPU:
-       - edgeMode must stay "none". The SVG default ("duplicate") makes Chrome re-filter the whole page image for
-         every raster tile, which stalls zooming for a long time.
-       - The contrast lift (slope 1.22, intercept -0.11) is a single feColorMatrix, which rasters faster than the
+  <!-- Scan display filters (works cross-origin with zero CORS tainting). The primitives below are
+       the default look (sharpening 45, contrast 22); app.js rewrites them from the "Adjust scan"
+       sliders via src/viewer/scan_filters.js, separately for the page image / PDF page and for
+       the deep-zoom tile layer because the two can be magnified by different amounts.
+       Keep the chain cheap for browsers that render without a GPU:
+       - feConvolveMatrix edgeMode must stay "none". The SVG default ("duplicate") makes Chrome
+         re-filter the whole page image for every raster tile, which stalls zooming.
+       - A linear contrast change is one feColorMatrix, which rasters faster than the
          equivalent feComponentTransfer. -->
   <svg class="doc-svg-defs" aria-hidden="true" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none">
     <defs>
-      <filter id="doc-enhance-filter" color-interpolation-filters="sRGB">
-        <feConvolveMatrix order="3" kernelMatrix="0 -0.45 0  -0.45 2.8 -0.45  0 -0.45 0" edgeMode="none" preserveAlpha="true" />
-        <feColorMatrix type="matrix" values="1.22 0 0 0 -0.11  0 1.22 0 0 -0.11  0 0 1.22 0 -0.11  0 0 0 1 0" />
-      </filter>
+      <filter id="doc-scan-filter-base" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"><feConvolveMatrix in="SourceGraphic" order="3" kernelMatrix="0 -0.45 0 -0.45 2.8 -0.45 0 -0.45 0" edgeMode="none" preserveAlpha="true" result="r1" /><feColorMatrix in="r1" type="matrix" values="1.22 0 0 0 -0.11 0 1.22 0 0 -0.11 0 0 1.22 0 -0.11 0 0 0 1 0" result="r2" /></filter>
+      <filter id="doc-scan-filter-tiles" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"><feConvolveMatrix in="SourceGraphic" order="3" kernelMatrix="0 -0.45 0 -0.45 2.8 -0.45 0 -0.45 0" edgeMode="none" preserveAlpha="true" result="r1" /><feColorMatrix in="r1" type="matrix" values="1.22 0 0 0 -0.11 0 1.22 0 0 -0.11 0 0 1.22 0 -0.11 0 0 0 1 0" result="r2" /></filter>
     </defs>
   </svg>
 
@@ -448,6 +449,8 @@
   <script src="query_parser.js"></script>
   <script src="src/sources/registry.js"></script>
   <script src="src/sources/iiif_parser.js"></script>
+  <script src="src/viewer/scan_geometry.js"></script>
+  <script src="src/viewer/scan_filters.js"></script>
   <script src="src/sources/document_providers.js"></script>
   <script src="src/sources/ocr_providers.js"></script>
   <script src="src/sources/content_search.js"></script>

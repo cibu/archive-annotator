@@ -401,6 +401,13 @@
    * Resolves the image URL for a normalized page object at `targetW` (`number`
    * or `'max'`). Enforces the mobile 2400px ceiling so 4000px+ IA/EAP canvases
    * cannot OOM phones, and respects IIIF Image v2 (`full`) vs v3 (`max`).
+   *
+   * `opts.realWidth` is the width of the scan's real pixel grid when the master
+   * is a blown-up copy (see `estimatePixelReplication`). Any request at or above
+   * it is served at exactly that width, so the server folds each repeated pixel
+   * block back into one pixel instead of sending the blocks.
+   * Example: a 4576px master that repeats every pixel 6x has `realWidth` 763;
+   * `targetW` 1100, 2400 and `'max'` all resolve to `/full/763,/0/default.jpg`.
    */
   function buildPageImageUrl(pageObj, targetW, opts) {
     if (!pageObj) return '';
@@ -414,6 +421,14 @@
 
     const nativeW = typeof pageObj === 'object' ? Number(pageObj.width || 0) : 0;
     const maxToken = (typeof pageObj === 'object' && pageObj.maxToken) || 'max';
+
+    const realW = Math.round(Number(opts && opts.realWidth) || 0);
+    if (realW > 0 && nativeW > 0 && realW < nativeW) {
+      const cap = isMobile ? Math.min(realW, MOBILE_MAX_FETCH_WIDTH) : realW;
+      if (targetW === 'max' || (Number(targetW) || 1100) >= cap) {
+        return `${base}/full/${cap},/0/default.jpg`;
+      }
+    }
 
     if (targetW === 'max') {
       if (isMobile && (!nativeW || nativeW > MOBILE_MAX_FETCH_WIDTH)) {
@@ -429,12 +444,134 @@
     return `${base}/full/${reqW},/0/default.jpg`;
   }
 
+  // Block sizes checked by estimatePixelReplication, largest first.
+  const REPLICATION_FACTORS = [8, 6, 5, 4, 3, 2];
+
+  /**
+   * Phase statistics of a 1D "how much do neighbouring pixels differ" profile for
+   * block size `k`. In a k-times blown-up image the differences sit on the block
+   * borders only, so one phase out of k is high and the rest are near zero.
+   * Returns `ratio` (quiet phases / loudest phase, near 0 for a blown-up image
+   * and near 1 for a real scan) and `line` (strength of the exact period-k
+   * rhythm, which is 0 for multiples of the true block size).
+   */
+  function replicationAxisStats(profile, k) {
+    const n = Math.floor(profile.length / k) * k;
+    if (n < k * 4) return { ratio: 1, line: 0 };
+    const phases = new Array(k).fill(0);
+    for (let i = 0; i < n; i++) phases[i % k] += profile[i];
+    const per = n / k;
+    let sum = 0;
+    let re = 0;
+    let im = 0;
+    for (let j = 0; j < k; j++) {
+      phases[j] /= per;
+      sum += phases[j];
+      const ang = (-2 * Math.PI * j) / k;
+      re += phases[j] * Math.cos(ang);
+      im += phases[j] * Math.sin(ang);
+    }
+    if (sum <= 0) return { ratio: 1, line: 0 };
+    const sorted = phases.slice().sort((a, b) => a - b);
+    const quietCount = Math.max(1, Math.floor(k / 2));
+    let quiet = 0;
+    for (let j = 0; j < quietCount; j++) quiet += sorted[j];
+    quiet /= quietCount;
+    const loud = sorted[k - 1];
+    return { ratio: loud > 0 ? quiet / loud : 1, line: Math.hypot(re, im) / sum };
+  }
+
+  /**
+   * Detects scan masters that are blown-up copies of a smaller image, where every
+   * real pixel was repeated as a k x k block before upload. Zooming into such a
+   * master shows hard squares ("pixelation") and no extra detail.
+   * Example: Internet Archive item `in.gov.ignca.23290` stores a 763px wide scan
+   * as a 4576 x 6353 "600 ppi" master, so this returns `factor: 6` for a strip of
+   * it, while real scans (Granthappura, British Library EAP) return `factor: 1`.
+   *
+   * `gray` holds `width * height` luminance values (0 to 255) of a strip cut from
+   * the master at 1:1. Both directions must show the same block size.
+   * Returns `{ factor, energy, confident }`: `energy` is the mean difference
+   * between neighbouring pixels, and `confident` is false when the strip is too
+   * blank to judge (the caller should then try another strip).
+   */
+  function estimatePixelReplication(gray, width, height, opts) {
+    const w = Math.round(Number(width) || 0);
+    const h = Math.round(Number(height) || 0);
+    const unknown = { factor: 1, energy: 0, confident: false };
+    if (!gray || w < 96 || h < 48 || gray.length < w * h) return unknown;
+    const minEnergy = (opts && opts.minEnergy) || 1.6;
+    const maxRatio = (opts && opts.maxRatio) || 0.45;
+    const minLine = (opts && opts.minLine) || 0.15;
+
+    const profX = new Float64Array(w - 1);
+    const profY = new Float64Array(h - 1);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w - 1; x++) {
+        profX[x] += Math.abs(gray[row + x + 1] - gray[row + x]);
+      }
+      if (y < h - 1) {
+        let acc = 0;
+        for (let x = 0; x < w; x++) acc += Math.abs(gray[row + w + x] - gray[row + x]);
+        profY[y] = acc / w;
+      }
+    }
+    let sumX = 0;
+    for (let x = 0; x < w - 1; x++) {
+      profX[x] /= h;
+      sumX += profX[x];
+    }
+    let sumY = 0;
+    for (let y = 0; y < h - 1; y++) sumY += profY[y];
+    const energy = (sumX / (w - 1) + sumY / (h - 1)) / 2;
+    if (energy < minEnergy) return { factor: 1, energy, confident: false };
+
+    const candidates = REPLICATION_FACTORS.map((k) => {
+      const sx = replicationAxisStats(profX, k);
+      const sy = replicationAxisStats(profY, k);
+      return { k, score: Math.max(sx.ratio, sy.ratio), line: Math.min(sx.line, sy.line) };
+    }).sort((a, b) => a.score - b.score);
+    for (let i = 0; i < candidates.length; i++) {
+      const c = candidates[i];
+      if (c.score < maxRatio && c.line >= minLine) return { factor: c.k, energy, confident: true };
+    }
+    return { factor: 1, energy, confident: true };
+  }
+
+  /**
+   * Up to three wide, thin 1:1 strips across a page (middle first) used to probe a
+   * master with `estimatePixelReplication`. Offsets are multiples of 24 so every
+   * candidate block grid lines up with the strip. Returns `[]` for masters too
+   * small to be worth probing.
+   * Example: a 4576 x 6353 page yields a 1536 x 192 strip at x=1512, y=3072.
+   */
+  function replicationProbeRegions(nativeW, nativeH) {
+    const w = Math.round(Number(nativeW) || 0);
+    const h = Math.round(Number(nativeH) || 0);
+    if (Math.max(w, h) < 1800 || w < 480 || h < 240) return [];
+    const stripW = Math.min(1536, Math.floor((w * 0.7) / 24) * 24);
+    const stripH = Math.min(192, Math.floor((h * 0.5) / 24) * 24);
+    if (stripW < 240 || stripH < 96) return [];
+    const x = Math.floor((w - stripW) / 2 / 24) * 24;
+    return [0.5, 0.3, 0.7].map((frac) => ({
+      x,
+      y: Math.max(0, Math.floor((h * frac - stripH / 2) / 24) * 24),
+      w: stripW,
+      h: stripH,
+    }));
+  }
+
   /**
    * Computes a viewport-clipped IIIF Image API region tile plan when the
    * displayed base image (`baseImgW`) is significantly lower resolution than
    * both the native master scan (`nativeW`) and the rendered CSS/HiDPI width
    * (`surfaceW * dpr`) — e.g. British Library EAP's 4272px+ palm-leaf masters
    * whose `/full/` endpoint is server-capped at 1200px wide.
+   *
+   * `opts.minScale` is the pixel replication factor of a blown-up master (see
+   * `estimatePixelReplication`): tiles are never requested finer than that, and
+   * no tiles are planned once the base image already holds every real pixel.
    *
    * Returns `{ active, scale, effectiveWidth, tiles }` where each tile has
    * exact IIIF region URL and percentage coordinates (`leftPct`, `topPct`,
@@ -453,16 +590,18 @@
       return empty;
     }
 
+    const minScale = Math.max(1, Math.round(Number(opts.minScale) || 1));
+    const realW = nativeW / minScale;
     const dpr = Math.max(1, Math.min(2, Number(opts.dpr) || 1));
-    const desiredPxW = Math.min(nativeW, Math.round(surfaceW * dpr));
-    // Only activate tiling when native master offers meaningful extra detail
+    const desiredPxW = Math.min(realW, Math.round(surfaceW * dpr));
+    // Only activate tiling when the master offers meaningful extra real detail
     // over the already-loaded base image AND the user's current zoom needs it.
-    if (nativeW <= baseImgW * 1.15 || desiredPxW <= baseImgW * 1.15) {
+    if (realW <= baseImgW * 1.15 || desiredPxW <= baseImgW * 1.15) {
       return empty;
     }
 
     const rawScale = nativeW / Math.max(1, desiredPxW);
-    const scale = rawScale >= 2 ? Math.pow(2, Math.floor(Math.log2(rawScale))) : 1;
+    const scale = Math.max(minScale, rawScale >= 2 ? Math.pow(2, Math.floor(Math.log2(rawScale))) : 1);
     const effectiveWidth = Math.round(nativeW / scale);
     if (effectiveWidth <= baseImgW * 1.12) {
       return empty;
@@ -531,6 +670,8 @@
     snapCommonsWidth,
     buildCommonsPageUrl,
     buildPageImageUrl,
+    estimatePixelReplication,
+    replicationProbeRegions,
     computeIiifTilePlan,
   };
 });

@@ -3802,6 +3802,49 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   box-shadow: var(--shadow-sm);
 }
 
+/* ---- Page rotation (quarter turns) ----
+   .doc-page-surface is never transformed: it is the box the turned page occupies, so layout,
+   scrolling and getBoundingClientRect() always describe what is on screen. The turn happens
+   on its only child, .doc-page-rot, which holds the page image, deep-zoom tiles, PDF canvas,
+   OCR boxes and annotation layer, all still in the page's own unrotated space. */
+.doc-page-rot {
+  position: relative;
+  display: block;
+  width: 100%;
+  line-height: 0;
+  transform-origin: 0 0;
+}
+
+/* A quarter turn swaps the page's width and height. The surface takes the turned shape from
+   --page-aspect-h (page height per 1000 units of page width, set by app.js); the rotator is laid
+   out as wide as the surface is tall and then turned into place.
+   Example: a portrait page with --page-aspect-h 1414 turned 90 degrees fills a surface 1.414
+   times wider than tall, and its rotator is 70.7% of the surface width before the turn. */
+.doc-page-surface[data-rot="90"],
+.doc-page-surface[data-rot="270"] {
+  aspect-ratio: var(--page-aspect-h, 1414) / 1000;
+}
+
+.doc-page-surface[data-rot="90"] > .doc-page-rot,
+.doc-page-surface[data-rot="270"] > .doc-page-rot {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(100000% / var(--page-aspect-h, 1414));
+}
+
+.doc-page-surface[data-rot="90"] > .doc-page-rot {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.doc-page-surface[data-rot="180"] > .doc-page-rot {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.doc-page-surface[data-rot="270"] > .doc-page-rot {
+  transform: rotate(270deg) translateX(-100%);
+}
+
 .doc-pdf-canvas {
   width: 100%;
   max-width: none;
@@ -4209,6 +4252,173 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .doc-stage-wrap {
   position: relative;
+}
+
+/* ---- "Adjust scan" panel: floats over the top-right of the scan so the effect of each slider
+   is visible while it is moved, and never shifts the layout ---- */
+.doc-adjust-toggle {
+  position: relative;
+}
+
+.doc-adjust-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--saff-d);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Shown while any slider differs from its starting value */
+.doc-adjust-dot.is-on {
+  opacity: 1;
+}
+
+.doc-adjust-toggle.is-active .doc-adjust-dot {
+  background: var(--on-accent);
+}
+
+.doc-adjust-pop {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 24;
+  width: 268px;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 20px);
+  overflow-y: auto;
+  padding: 9px 12px 10px;
+  background: var(--white);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  font-family: var(--font-body);
+  font-size: 12.5px;
+  line-height: 1.3;
+  user-select: none;
+}
+
+.doc-adjust-pop.is-hidden {
+  display: none;
+}
+
+.doc-adjust-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.doc-adjust-title {
+  font-family: var(--font-title);
+  font-weight: 600;
+  font-size: 13.5px;
+}
+
+.doc-adjust-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--soft);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.doc-adjust-close:hover {
+  background: var(--tint);
+  color: var(--ink);
+}
+
+.doc-adjust-rows {
+  display: grid;
+  gap: 4px;
+}
+
+/* Fixed label and value columns so nothing moves while a slider is dragged */
+.doc-adjust-row {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 4ch;
+  align-items: center;
+  gap: 8px;
+}
+
+.doc-adjust-label {
+  color: var(--soft);
+}
+
+.doc-adjust-range {
+  width: 100%;
+  min-width: 0;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--teal);
+  cursor: pointer;
+}
+
+.doc-adjust-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  text-align: right;
+  color: var(--mute);
+}
+
+.doc-adjust-val.is-changed {
+  color: var(--teal-d);
+}
+
+.doc-adjust-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.doc-adjust-compare {
+  user-select: none;
+  touch-action: none;
+}
+
+.doc-adjust-close:focus-visible,
+.doc-adjust-range:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: 2px;
+}
+
+.doc-viewer-section.is-native-pdf .doc-adjust-toggle,
+.doc-viewer-section.is-native-pdf .doc-adjust-pop {
+  display: none;
+}
+
+/* A turned page tints the rotate buttons so it is clear the turn belongs to this page */
+.iiif-zoom-bar .doc-rotate-btn.is-rotated {
+  background: var(--teal-l);
+  border-color: var(--teal-border);
+  color: var(--teal-d);
+}
+
+@media (max-width: 560px) {
+  .doc-adjust-pop {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+  }
+
+  .doc-adjust-range {
+    height: 26px;
+  }
 }
 
 /* =========================================================================
@@ -5392,22 +5602,43 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   scrollbar-color: var(--line-strong) transparent;
 }
 
-/* Always-on scan clarity: GPU unsharp-mask sharpening plus a gentle contrast lift
-   (#doc-enhance-filter in index.html). It is deterministic, so it never changes letter shapes.
-   On the tile overlay it is applied to the composited layer (never to individual tiles, which
-   would leave 1px seams), and only while the layer actually holds tiles. */
+/* Scan display filters: sharpening, contrast and the other "Adjust scan" settings, built by
+   src/viewer/scan_filters.js into two SVG filters (index.html). Every step is deterministic,
+   so letter shapes are never redrawn. The page image / PDF page and the deep-zoom tile layer
+   get separate filters because they can be magnified by different amounts. On the tile overlay
+   the filter sits on the composited layer (never on single tiles, which would leave 1px
+   seams), and only while the layer actually holds tiles. */
 .iiif-zoom-img,
-.doc-iiif-tile-layer:not(:empty),
 .doc-pdf-canvas {
-  filter: url(#doc-enhance-filter);
+  filter: url(#doc-scan-filter-base);
+}
+
+.doc-iiif-tile-layer:not(:empty) {
+  filter: url(#doc-scan-filter-tiles);
 }
 
 /* Dark mode adds archival scan glare attenuation on top (preserves true ink/stamp hues;
    excludes SVG/HTML annotations) */
 [data-theme="dark"] .iiif-zoom-img,
-[data-theme="dark"] .doc-iiif-tile-layer:not(:empty),
 [data-theme="dark"] .doc-pdf-canvas {
-  filter: url(#doc-enhance-filter) brightness(0.86) contrast(1.06) sepia(0.05);
+  filter: url(#doc-scan-filter-base) brightness(0.86) contrast(1.06) sepia(0.05);
+}
+
+[data-theme="dark"] .doc-iiif-tile-layer:not(:empty) {
+  filter: url(#doc-scan-filter-tiles) brightness(0.86) contrast(1.06) sepia(0.05);
+}
+
+/* Scan exactly as the archive serves it: every slider at zero, or "Hold for original" pressed */
+.doc-viewer-section[data-scan-filter="off"] .iiif-zoom-img,
+.doc-viewer-section[data-scan-filter="off"] .doc-pdf-canvas,
+.doc-viewer-section[data-scan-filter="off"] .doc-iiif-tile-layer:not(:empty) {
+  filter: none;
+}
+
+[data-theme="dark"] .doc-viewer-section[data-scan-filter="off"] .iiif-zoom-img,
+[data-theme="dark"] .doc-viewer-section[data-scan-filter="off"] .doc-pdf-canvas,
+[data-theme="dark"] .doc-viewer-section[data-scan-filter="off"] .doc-iiif-tile-layer:not(:empty) {
+  filter: brightness(0.84) contrast(1.06) sepia(0.06);
 }
 
 [data-theme="dark"] .iiif-thumb-img {

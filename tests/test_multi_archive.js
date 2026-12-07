@@ -5,6 +5,8 @@
  *   - src/sources/ocr_providers.js (IA UTF-8 byte-offset slicing, hOCR bbox parsing, Wikisource HTML extraction)
  *   - src/permalink_v5.js (v5 ?p=~... round-trips, zero collision with v1-v4 gpura links, Unicode/cross-pane annotations)
  *   - query_parser.js (TAS multi-archive series coalescing)
+ *   - src/viewer/scan_filters.js (Adjust scan sliders -> SVG filter primitives, scale-aware sharpening)
+ *   - src/viewer/scan_geometry.js (page rotation: page space <-> on-screen space)
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -16,6 +18,8 @@ const Ocr = require('../src/sources/ocr_providers.js');
 const PermV5 = require('../src/permalink_v5.js');
 const ContentSearch = require('../src/sources/content_search.js');
 const PagefindSearch = require('../src/sources/pagefind_search.js');
+const ScanFilters = require('../src/viewer/scan_filters.js');
+const ScanGeo = require('../src/viewer/scan_geometry.js');
 
 let passed = 0;
 function check(label, fn) {
@@ -675,16 +679,269 @@ check('Viewer layering keeps deep-zoom tiles below OCR boxes and annotation mark
   assert.ok(iOcr > iTiles && iAnnot > iOcr, 'OCR boxes and annotation SVG must follow the tile layer in the DOM');
 });
 
-check('Scan clarity filter is always applied and its SVG definition exists', () => {
+check('Scan display filters are always applied and start from the default look', () => {
   const css = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
-  assert.ok(/<filter id="doc-enhance-filter"/.test(html), 'index.html must define #doc-enhance-filter');
+  const defaultMarkup = ScanFilters.primitivesToMarkup(
+    ScanFilters.buildScanFilterPrimitives(ScanFilters.defaultAdjust(), { magnification: 1, dpr: 1 })
+  );
+  for (const id of ['doc-scan-filter-base', 'doc-scan-filter-tiles']) {
+    const m = html.match(new RegExp(`<filter id="${id}"[^>]*>(.*?)</filter>`, 's'));
+    assert.ok(m, `index.html must define #${id}`);
+    // The static markup is what shows before app.js runs: it must be the default look exactly.
+    assert.equal(m[1], defaultMarkup, `#${id} must ship with the default filter chain`);
+    assert.ok(css.includes(`filter: url(#${id})`), `style.css must apply #${id}`);
+  }
   // The SVG default edgeMode ("duplicate") stalls zooming for minutes on machines without a GPU.
-  assert.ok(/<feConvolveMatrix[^>]*edgeMode="none"/.test(html), 'clarity filter convolution must use edgeMode="none"');
-  assert.ok(css.includes('filter: url(#doc-enhance-filter)'), 'style.css must apply the clarity filter');
-  assert.ok(!css.includes('.is-enhanced'), 'clarity filter must not be gated behind a toggle class');
+  assert.ok(!/<feConvolveMatrix[^>]*edgeMode="duplicate"/.test(html), 'convolution must use edgeMode="none"');
+  assert.ok(!css.includes('.is-enhanced'), 'filters must not be gated behind a toggle class');
   assert.ok(!app.includes('doc-enhance-btn'), 'the Enhance toggle button must be gone');
+  assert.ok(html.indexOf('src/viewer/scan_filters.js') < html.indexOf('src="app.js"'), 'scan_filters.js loads before app.js');
+  assert.ok(html.indexOf('src/viewer/scan_geometry.js') < html.indexOf('src="app.js"'), 'scan_geometry.js loads before app.js');
+});
+
+// Deterministic pseudo-random generator so synthetic scans are identical on every run.
+function makeRng(seed) {
+  let x = seed >>> 0;
+  return () => {
+    x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+    return x / 4294967296;
+  };
+}
+
+// A synthetic "scan" strip: random ink blobs on paper with detail at every real pixel, optionally
+// stored blown up k times (every real pixel repeated as a k x k block, plus compression-like noise).
+function makeSyntheticStrip(width, height, k, seed) {
+  const rnd = makeRng(seed);
+  const rw = Math.ceil(width / k) + 2;
+  const rh = Math.ceil(height / k) + 2;
+  const real = new Float64Array(rw * rh);
+  for (let i = 0; i < real.length; i++) real[i] = rnd() < 0.35 ? 40 + rnd() * 40 : 190 + rnd() * 50;
+  const out = new Uint8ClampedArray(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      out[y * width + x] = real[Math.floor(y / k) * rw + Math.floor(x / k)] + (rnd() - 0.5) * 6;
+    }
+  }
+  return out;
+}
+
+check('estimatePixelReplication finds blown-up masters and leaves real scans alone', () => {
+  const W = 960;
+  const H = 192;
+  for (const k of [2, 3, 4, 6, 8]) {
+    const est = Iiif.estimatePixelReplication(makeSyntheticStrip(W, H, k, 100 + k), W, H);
+    assert.equal(est.factor, k, `a strip blown up ${k}x must be detected as ${k}, got ${est.factor}`);
+    assert.equal(est.confident, true);
+  }
+  const real = Iiif.estimatePixelReplication(makeSyntheticStrip(W, H, 1, 7), W, H);
+  assert.deepEqual([real.factor, real.confident], [1, true], 'a real scan has detail at every pixel');
+
+  // JPEG-style 8 x 8 block seams on top of a real scan must not be mistaken for an 8x blow-up.
+  const blocky = makeSyntheticStrip(W, H, 1, 11);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if ((Math.floor(x / 8) + Math.floor(y / 8)) % 2 === 0) blocky[y * W + x] += 7;
+    }
+  }
+  assert.equal(Iiif.estimatePixelReplication(blocky, W, H).factor, 1);
+
+  // Blank paper carries no evidence either way: the caller must try another strip.
+  const blank = new Uint8ClampedArray(W * H).fill(244);
+  const blankEst = Iiif.estimatePixelReplication(blank, W, H);
+  assert.deepEqual([blankEst.factor, blankEst.confident], [1, false]);
+  assert.deepEqual(Iiif.estimatePixelReplication(null, W, H), { factor: 1, energy: 0, confident: false });
+});
+
+check('replicationProbeRegions cuts thin 1:1 strips and skips small masters', () => {
+  // IA in.gov.ignca.23290 page 60: a 763px scan stored as a 4576 x 6353 master.
+  const regions = Iiif.replicationProbeRegions(4576, 6353);
+  assert.equal(regions.length, 3);
+  assert.deepEqual(regions[0], { x: 1512, y: 3072, w: 1536, h: 192 });
+  regions.forEach((r) => {
+    assert.ok(r.x % 24 === 0 && r.y % 24 === 0, 'offsets line up with every candidate block grid');
+    assert.ok(r.x + r.w <= 4576 && r.y + r.h <= 6353);
+  });
+  // Landscape palm leaf (Granthappura sisupala-vadham-glp page 3)
+  const leaf = Iiif.replicationProbeRegions(4923, 1376);
+  assert.equal(leaf.length, 3);
+  leaf.forEach((r) => assert.ok(r.y >= 0 && r.y + r.h <= 1376));
+  assert.deepEqual(Iiif.replicationProbeRegions(1200, 900), [], 'small masters are not probed');
+  assert.deepEqual(Iiif.replicationProbeRegions(0, 0), []);
+});
+
+check('buildPageImageUrl serves a blown-up master at its real pixel width', () => {
+  const page = { base: 'https://iiif.archive.org/image/iiif/3/x%2Fp0059.jp2', width: 4576, height: 6353 };
+  const real = { realWidth: 763 };
+  assert.ok(Iiif.buildPageImageUrl(page, 1100, real).endsWith('/full/763,/0/default.jpg'));
+  assert.ok(Iiif.buildPageImageUrl(page, 2400, real).endsWith('/full/763,/0/default.jpg'));
+  assert.ok(Iiif.buildPageImageUrl(page, 'max', real).endsWith('/full/763,/0/default.jpg'));
+  assert.ok(Iiif.buildPageImageUrl(page, 180, real).endsWith('/full/180,/0/default.jpg'), 'thumbnails stay small');
+  // Real scans (no realWidth) keep the existing behaviour.
+  assert.ok(Iiif.buildPageImageUrl(page, 1100).endsWith('/full/1100,/0/default.jpg'));
+  assert.ok(Iiif.buildPageImageUrl(page, 'max', { realWidth: 0 }).endsWith('/full/max/0/default.jpg'));
+  assert.ok(Iiif.buildPageImageUrl(page, 'max', { realWidth: 4576 }).endsWith('/full/max/0/default.jpg'));
+});
+
+check('computeIiifTilePlan never cuts tiles finer than a blown-up master really is', () => {
+  const base = 'https://example.org/iiif/p1';
+  const view = { viewLeft: 0, viewTop: 0, viewRight: 2000, viewBottom: 900 };
+  // 6x blow-up whose base image (763px) already holds every real pixel: no tiles at any zoom.
+  const none = Iiif.computeIiifTilePlan({
+    base, nativeW: 4576, nativeH: 6353, baseImgW: 763, surfaceW: 2059, surfaceH: 2859, dpr: 2, minScale: 6, ...view,
+  });
+  assert.equal(none.active, false);
+  // 2x blow-up of a 3000px scan shown on a 2000px wide HiDPI surface: tiles at scale 2, never 1.
+  const two = Iiif.computeIiifTilePlan({
+    base, nativeW: 6000, nativeH: 8000, baseImgW: 1100, surfaceW: 2000, surfaceH: 2667, dpr: 2, minScale: 2, ...view,
+  });
+  assert.equal(two.active, true);
+  assert.equal(two.scale, 2);
+  assert.ok(two.tiles[0].url.endsWith('/0,0,2048,2048/1024,/0/default.jpg'), two.tiles[0].url);
+  // Same page as a real scan (minScale 1) does go to scale 1.
+  const one = Iiif.computeIiifTilePlan({
+    base, nativeW: 6000, nativeH: 8000, baseImgW: 1100, surfaceW: 2000, surfaceH: 2667, dpr: 2, ...view,
+  });
+  assert.equal(one.scale, 1);
+});
+
+check('Adjust scan defaults reproduce the approved look and adapt sharpening to magnification', () => {
+  const def = ScanFilters.defaultAdjust();
+  assert.deepEqual(def, { clarity: 0, dehaze: 0, exposure: 0, contrast: 22, highlights: 0, shadows: 0, whites: 0, sharpen: 45 });
+  assert.equal(ScanFilters.isDefaultAdjust(def), true);
+  assert.equal(ScanFilters.isNeutralAdjust(def), false);
+  assert.deepEqual(ScanFilters.ADJUST_CONTROLS.map((c) => c.key), [
+    'clarity', 'dehaze', 'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'sharpen',
+  ]);
+
+  // Shown at its own resolution: the same two primitives the viewer shipped with.
+  const atNative = ScanFilters.buildScanFilterPrimitives(def, { magnification: 1, dpr: 2 });
+  assert.deepEqual(atNative.map((p) => p.tag), ['feConvolveMatrix', 'feColorMatrix']);
+  assert.equal(atNative[0].attrs.kernelMatrix, '0 -0.45 0 -0.45 2.8 -0.45 0 -0.45 0');
+  assert.equal(atNative[0].attrs.edgeMode, 'none', 'edgeMode "duplicate" stalls zooming without a GPU');
+  assert.equal(atNative[1].attrs.values, '1.22 0 0 0 -0.11 0 1.22 0 0 -0.11 0 0 1.22 0 -0.11 0 0 0 1 0');
+  const affine = ScanFilters.toneAffine(def);
+  assert.ok(Math.abs(affine.slope - 1.22) < 1e-9 && Math.abs(affine.intercept + 0.11) < 1e-9);
+
+  // Magnified 4x (one real pixel = 4 device pixels): unsharp mask with a 2 device px radius,
+  // i.e. 1 CSS px at device pixel ratio 2, instead of a 3x3 kernel tracing the enlargement grid.
+  const magnified = ScanFilters.buildScanFilterPrimitives(def, { magnification: 4, dpr: 2 });
+  assert.deepEqual(magnified.map((p) => p.tag), ['feGaussianBlur', 'feComposite', 'feColorMatrix']);
+  assert.equal(magnified[0].attrs.stdDeviation, '1');
+  assert.equal(magnified[1].attrs.operator, 'arithmetic');
+  assert.ok(Math.abs(Number(magnified[1].attrs.k2) + Number(magnified[1].attrs.k3) - 1) < 1e-6, 'unsharp mask keeps flat areas unchanged');
+  assert.equal(ScanFilters.sharpenPlan(def, 1.3).kind, 'conv');
+  assert.equal(ScanFilters.sharpenPlan(def, 1.4).kind, 'usm');
+  assert.equal(ScanFilters.sharpenPlan({ ...def, sharpen: 0 }, 4).kind, 'none');
+
+  // Every slider at zero: no filter at all, the scan is shown exactly as served.
+  const zero = ScanFilters.normalizeAdjust({ clarity: 0, dehaze: 0, exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, sharpen: 0 });
+  assert.equal(ScanFilters.isNeutralAdjust(zero), true);
+  assert.deepEqual(ScanFilters.buildScanFilterPrimitives(zero, { magnification: 1, dpr: 1 }), []);
+  assert.equal(ScanFilters.primitivesToMarkup([]), '');
+});
+
+check('Adjust scan sliders are clamped and every tone curve stays monotone', () => {
+  const wild = ScanFilters.normalizeAdjust({ clarity: 999, dehaze: -999, exposure: 'x', contrast: 12.6, sharpen: -5, bogus: 3 });
+  assert.deepEqual(wild, { clarity: 100, dehaze: -100, exposure: 0, contrast: 13, highlights: 0, shadows: 0, whites: 0, sharpen: 0 });
+
+  // Highlights / shadows / dehaze need a real curve: a 33-entry table from black to white.
+  const curved = ScanFilters.buildScanFilterPrimitives({ ...ScanFilters.defaultAdjust(), shadows: 60, highlights: -60 }, { magnification: 1, dpr: 1 });
+  const transfer = curved[curved.length - 1];
+  assert.equal(transfer.tag, 'feComponentTransfer');
+  assert.deepEqual(transfer.children.map((c) => c.tag), ['feFuncR', 'feFuncG', 'feFuncB']);
+  const table = transfer.children[0].attrs.tableValues.split(' ').map(Number);
+  assert.equal(table.length, 33);
+  const markup = ScanFilters.primitivesToMarkup(curved);
+  assert.ok(markup.includes('<feFuncR type="table"') && markup.includes('</feComponentTransfer>'));
+
+  // A tone curve must never make a lighter tone come out darker than a darker one.
+  const extremes = [-100, 0, 100];
+  for (const highlights of extremes) {
+    for (const shadows of extremes) {
+      for (const dehaze of extremes) {
+        for (const contrast of extremes) {
+          for (const exposure of [-100, 100]) {
+            const tone = ScanFilters.buildToneFunction({ clarity: 0, dehaze, exposure, contrast, highlights, shadows, whites: 0, sharpen: 0 });
+            let prev = -1;
+            for (let i = 0; i <= 64; i++) {
+              const v = tone(i / 64);
+              assert.ok(v >= 0 && v <= 1, 'tone stays within black..white');
+              assert.ok(v >= prev - 1e-9, `curve reversed at ${i}/64 for h=${highlights} s=${shadows} d=${dehaze} c=${contrast} e=${exposure}`);
+              prev = v;
+            }
+          }
+        }
+      }
+    }
+  }
+  // Shadows +100 lifts a dark tone; highlights -100 tames a light one; mid grey stays put.
+  const lift = ScanFilters.buildToneFunction({ ...ScanFilters.defaultAdjust(), contrast: 0, shadows: 100, highlights: -100 });
+  assert.ok(lift(0.25) > 0.4 && lift(0.75) < 0.6 && Math.abs(lift(0.5) - 0.5) < 1e-9);
+});
+
+check('Page rotation maps page points to where they are shown, and back', () => {
+  assert.deepEqual([0, 90, 180, 270, 360, -90, 450, 44, 46].map(ScanGeo.normalizeRotation), [0, 90, 180, 270, 0, 270, 90, 0, 90]);
+  assert.equal(ScanGeo.rotateBy(270, 90), 0);
+  assert.equal(ScanGeo.rotateBy(0, -90), 270);
+  assert.deepEqual([0, 90, 180, 270].map(ScanGeo.isQuarterTurn), [false, true, false, true]);
+
+  // Where the page's four corners end up on screen (a = across, b = down the turned page's box).
+  const corners = { topLeft: [0, 0], topRight: [1, 0], bottomRight: [1, 1], bottomLeft: [0, 1] };
+  const shown = (rot, name) => ScanGeo.unitToView(rot, corners[name][0], corners[name][1]);
+  assert.deepEqual(shown(0, 'topLeft'), [0, 0]);
+  // Quarter turn right: the page's top edge becomes the right edge of the view.
+  assert.deepEqual(shown(90, 'topLeft'), [1, 0]);
+  assert.deepEqual(shown(90, 'topRight'), [1, 1]);
+  assert.deepEqual(shown(90, 'bottomLeft'), [0, 0]);
+  // Half turn: everything is mirrored through the centre.
+  assert.deepEqual(shown(180, 'topLeft'), [1, 1]);
+  // Quarter turn left: the page's top edge becomes the left edge of the view.
+  assert.deepEqual(shown(270, 'topLeft'), [0, 1]);
+  assert.deepEqual(shown(270, 'topRight'), [0, 0]);
+
+  // Converting to the screen and back returns the same page point at every rotation.
+  for (const rot of [0, 90, 180, 270]) {
+    for (const [u, v] of [[0.1, 0.2], [0.75, 0.4], [0.5, 0.5], [0, 1]]) {
+      const [a, b] = ScanGeo.unitToView(rot, u, v);
+      const back = ScanGeo.viewToUnit(rot, a, b);
+      assert.ok(Math.abs(back[0] - u) < 1e-12 && Math.abs(back[1] - v) < 1e-12, `round trip at ${rot}`);
+    }
+  }
+
+  // An OCR line box near the top-left of the page, wide and short ...
+  const box = ScanGeo.unitRectToView(90, 0.1, 0.05, 0.6, 0.02);
+  // ... sits near the top-right when turned right, and is now narrow and tall.
+  assert.ok(Math.abs(box.a0 - 0.93) < 1e-9 && Math.abs(box.a1 - 0.95) < 1e-9);
+  assert.ok(Math.abs(box.b0 - 0.1) < 1e-9 && Math.abs(box.b1 - 0.7) < 1e-9);
+  // The visible slice of a turned page converts back to the page region that tiles must cover.
+  const vis = ScanGeo.viewRectToUnit(90, 0.93, 0.1, 0.95, 0.7);
+  assert.ok(Math.abs(vis.u0 - 0.1) < 1e-9 && Math.abs(vis.u1 - 0.7) < 1e-9);
+  assert.ok(Math.abs(vis.v0 - 0.05) < 1e-9 && Math.abs(vis.v1 - 0.07) < 1e-9);
+
+  // A portrait page (1414 high per 1000 wide) turned sideways is 707 high per 1000 wide.
+  assert.equal(ScanGeo.viewAspectH(0, 1414), 1414);
+  assert.ok(Math.abs(ScanGeo.viewAspectH(90, 1414) - 707.2135) < 0.001);
+  assert.ok(Math.abs(ScanGeo.viewAspectH(270, 1414) - 707.2135) < 0.001);
+});
+
+check('Viewer keeps the turn on a child of the page surface and carries it in the URL', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  // The surface must stay untransformed so its on-screen box describes the turned page.
+  const surfaceRule = css.match(/(?:^|\n)\.doc-page-surface\s*\{([^}]*)\}/);
+  assert.ok(surfaceRule && !/transform\s*:/.test(surfaceRule[1]), '.doc-page-surface must not be transformed');
+  for (const [rot, fn] of [['90', 'rotate(90deg) translateY(-100%)'], ['180', 'rotate(180deg) translate(-100%, -100%)'], ['270', 'rotate(270deg) translateX(-100%)']]) {
+    const rules = [...css.matchAll(new RegExp(`\\.doc-page-surface\\[data-rot="${rot}"\\] > \\.doc-page-rot\\s*\\{([^}]*)\\}`, 'g'))];
+    assert.ok(rules.some((r) => r[1].includes(fn)), `data-rot=${rot} must turn .doc-page-rot with ${fn}`);
+  }
+  // Every page layer lives inside the rotator, in DOM order: image, tiles, PDF canvas, OCR boxes, marks.
+  const iRot = app.indexOf('id="doc-page-rot"');
+  const order = ['id="iiif-zoom-img"', 'id="doc-iiif-tile-layer"', 'id="doc-pdf-canvas"', 'class="doc-ocr-layer"', 'id="doc-annot-svg"'].map((t) => app.indexOf(t));
+  assert.ok(iRot > 0 && order[0] > iRot, 'page layers must follow the rotator opening tag');
+  assert.deepEqual(order.slice().sort((a, b) => a - b), order, 'page layers must keep their paint order');
+  assert.ok(app.includes('`p=${token}&rot=${rot}`'), 'rotation rides beside the packed permalink token');
 });
 
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);
