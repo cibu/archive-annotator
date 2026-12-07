@@ -5415,14 +5415,24 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   filter: url(#doc-enhance-filter) brightness(0.86) contrast(1.06) sepia(0.05);
 }
 
-/* Native IIIF deep-zoom tile overlay (sits over base scan, under OCR boxes & SVG annotations) */
+/* Native IIIF deep-zoom tile overlay. Layering contract (annotations broke when this was wrong):
+   - No z-index here, so the layer paints in DOM order: above the base scan <img> that precedes
+     it and below the OCR boxes and annotation SVG that follow it (both are z-index: auto).
+   - isolation: isolate keeps the per-scale z-indexes that app.js puts on each tile (1 to 10)
+     inside this layer. Without it the tiles escape and cover every annotation mark and OCR
+     highlight. */
 .doc-iiif-tile-layer {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  isolation: isolate;
   pointer-events: none;
   overflow: hidden;
   border-radius: 2px;
+}
+
+/* Tiles belong to the IIIF page image only (never over the PDF canvas) */
+.iiif-zoom-img.is-hidden + .doc-iiif-tile-layer {
+  display: none;
 }
 
 .doc-iiif-tile {

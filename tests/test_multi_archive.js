@@ -657,4 +657,22 @@ check('External catalog renders romanized Indic titles in native script while pr
   assert.ok(dict && dict.title === 'A Malayalam and English Dictionary');
 });
 
+// Regression guard: deep-zoom tiles once covered every annotation mark and OCR highlight because the
+// tile layer (and the z-indexed tiles inside it) painted above the z-index: auto overlays.
+check('Viewer layering keeps deep-zoom tiles below OCR boxes and annotation marks', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
+  const rule = css.match(/(?:^|\n)\.doc-iiif-tile-layer\s*\{([^}]*)\}/);
+  assert.ok(rule, 'expected a .doc-iiif-tile-layer rule in style.css');
+  assert.ok(/isolation:\s*isolate/.test(rule[1]), 'tile layer must isolate the per-tile z-indexes');
+  assert.ok(!/z-index\s*:/.test(rule[1]), 'tile layer must not set z-index (it would cover annotations)');
+
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  const iImg = app.indexOf('id="iiif-zoom-img"');
+  const iTiles = app.indexOf('id="doc-iiif-tile-layer"');
+  const iOcr = app.indexOf('class="doc-ocr-layer"');
+  const iAnnot = app.indexOf('id="doc-annot-svg"');
+  assert.ok(iImg > 0 && iTiles > iImg, 'tile layer must follow the base scan image in the DOM');
+  assert.ok(iOcr > iTiles && iAnnot > iOcr, 'OCR boxes and annotation SVG must follow the tile layer in the DOM');
+});
+
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

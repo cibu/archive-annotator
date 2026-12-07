@@ -12021,6 +12021,7 @@
       lastPdfRenderKey = '';
       hidePageLoader();
       mode = nextMode;
+      clearIiifTiles();
       pdfUseNative = false;
       if (viewerSection) viewerSection.classList.remove('is-native-pdf');
       container.querySelectorAll('[data-doc-mode]').forEach((b) => {
