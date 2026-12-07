@@ -6573,11 +6573,50 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 .retrieval-error-item {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 8px;
+  gap: 5px;
+  padding: 8px 10px;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--paper) 82%, transparent);
+  background: color-mix(in srgb, var(--paper) 88%, transparent);
   border: 1px solid color-mix(in srgb, var(--err-crimson) 18%, var(--line));
+}
+
+.retrieval-error-plain,
+.retrieval-error-impact {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.retrieval-error-plain strong,
+.retrieval-error-impact strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.retrieval-error-tech {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed color-mix(in srgb, var(--err-crimson) 20%, var(--line));
+}
+
+.retrieval-error-code {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--err-crimson) 14%, transparent);
+  color: var(--err-crimson);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.retrieval-error-host {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--soft);
 }
 
 .retrieval-error-msg {
@@ -6598,16 +6637,79 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   overflow-wrap: anywhere;
   word-break: normal;
   user-select: all;
+  text-decoration: none;
+}
+
+a.retrieval-error-url:hover {
+  color: var(--teal-d);
+  text-decoration: underline;
+}
+
+.retrieval-error-icon-btn {
+  min-width: 24px;
+  padding: 2px 6px;
+  font-size: 14px;
+  line-height: 1.1;
+  font-weight: 600;
+  justify-content: center;
 }
 
 .doc-viewer-error {
   position: absolute;
-  top: 16px;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 12px;
+  right: 12px;
+  left: auto;
+  top: auto;
+  transform: none;
   z-index: 22;
-  width: min(560px, calc(100% - 28px));
+  width: min(520px, calc(100% - 24px));
   box-shadow: var(--shadow-lg, 0 12px 32px rgba(14, 21, 34, 0.28));
+}
+
+.doc-viewer-error.is-minimized {
+  width: auto;
+  max-width: calc(100% - 24px);
+  padding: 5px 8px;
+}
+
+.doc-viewer-error.is-dragging {
+  user-select: none;
+  box-shadow: 0 16px 36px rgba(14, 21, 34, 0.34);
+}
+
+.doc-err-drag-handle {
+  cursor: grab;
+  touch-action: none;
+}
+
+.doc-viewer-error.is-dragging .doc-err-drag-handle {
+  cursor: grabbing;
+}
+
+.doc-err-grip {
+  display: inline-block;
+  margin-right: 5px;
+  letter-spacing: -1px;
+  opacity: 0.55;
+  font-size: 12px;
+  user-select: none;
+}
+
+.doc-err-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.doc-err-pill-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--err-crimson);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 280px;
 }
 
 .suggest-error-badge {

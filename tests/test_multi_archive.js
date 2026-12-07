@@ -199,8 +199,12 @@ check('Wikimedia Commons page URLs snap to standard width buckets', () => {
     'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page10-1280px-11E607.pdf.jpg'
   );
   assert.equal(
+    Iiif.buildCommonsPageUrl(sample, 10, 2400, false),
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page10-1920px-11E607.pdf.jpg'
+  );
+  assert.equal(
     Iiif.buildCommonsPageUrl(sample, 10, 'max', false),
-    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page10-2560px-11E607.pdf.jpg'
+    'https://thumb.wikimedia.org/wikipedia/commons/thumb/b/be/11E607.pdf/page10-3840px-11E607.pdf.jpg'
   );
 });
 

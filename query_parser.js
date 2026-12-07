@@ -2053,6 +2053,197 @@
   }
 
   // -------------------------------------------------------------------------
+  // Human-Readable Retrieval Error Diagnostics
+  // -------------------------------------------------------------------------
+
+  const HTTP_REASON_PHRASES = {
+    400: 'Bad Request',
+    401: 'Unauthorized',
+    403: 'Forbidden',
+    404: 'Not Found',
+    408: 'Request Timeout',
+    410: 'Gone',
+    429: 'Too Many Requests',
+    500: 'Internal Server Error',
+    502: 'Bad Gateway',
+    503: 'Service Unavailable',
+    504: 'Gateway Timeout',
+  };
+
+  function friendlyHostName(rawUrl) {
+    let host = '';
+    try {
+      host = new URL(String(rawUrl || '')).hostname.toLowerCase();
+    } catch (_) {
+      return { host: '', label: 'the remote archive server' };
+    }
+    if (!host) return { host: '', label: 'the remote archive server' };
+    if (host.includes('wikimedia.org')) return { host, label: 'Wikimedia Commons' };
+    if (host.includes('wikisource.org')) return { host, label: 'Wikisource' };
+    if (host.includes('archive.org')) return { host, label: 'Internet Archive' };
+    if (host.includes('gpura.org') || host.includes('kerala-digital-archive')) {
+      return { host, label: 'Granthappura' };
+    }
+    if (host.includes('beniza.github.io')) return { host, label: 'Gpura OCR Corpus' };
+    if (host.includes('eap.bl.uk') || host.includes('bl.uk')) {
+      return { host, label: 'British Library EAP' };
+    }
+    if (host.includes('wellcomecollection.org')) return { host, label: 'Wellcome Collection' };
+    if (host.includes('digitale-sammlungen.de') || host.includes('bsb-muenchen.de')) {
+      return { host, label: 'Bavarian State Library (BSB)' };
+    }
+    if (host.includes('onb.ac.at')) return { host, label: 'Austrian National Library (ÖNB)' };
+    if (host.includes('e-rara.ch')) return { host, label: 'e-rara' };
+    if (host.includes('uni-tuebingen.de')) return { host, label: 'Tübingen OpenDigi' };
+    return { host, label: host };
+  }
+
+  /**
+   * Translates a low-level retrieval error (HTTP status, CORS/network failure,
+   * timeout, decode error) into a plain-English explanation of what went wrong,
+   * what part of the reading experience is affected, and structured technical
+   * details (status code, host, raw message, URL).
+   */
+  function describeRetrievalError(info) {
+    const src = String((info && info.source) || '').trim();
+    const rawMsg = String((info && info.message) || '').trim();
+    const url = String((info && info.url) || '').trim();
+    const pageNum = Number(info && info.page) || 0;
+    const isResUpgrade = Boolean(info && info.isResUpgrade);
+    const hasVisibleScan = Boolean(info && info.hasVisibleScan) || isResUpgrade;
+    const { host, label: hostLabel } = friendlyHostName(url);
+
+    // Infer affected subsystem
+    let kind = String((info && info.kind) || '').toLowerCase();
+    if (!kind) {
+      const sLow = src.toLowerCase();
+      if (sLow.includes('ocr')) kind = 'ocr';
+      else if (sLow.includes('pdf')) kind = 'pdf';
+      else if (sLow.includes('cover') || sLow.includes('thumb')) kind = 'cover';
+      else if (sLow.includes('iiif') || sLow.includes('page') || pageNum > 0) kind = 'page';
+      else if (sLow.includes('catalog') || sLow.includes('sync')) kind = 'catalog';
+      else kind = 'metadata';
+    }
+
+    // Extract HTTP status code & standard reason phrase
+    const httpMatch = rawMsg.match(/\bHTTP\s+(\d{3})(?:\s+([A-Za-z][A-Za-z\s-]{1,32}))?/i);
+    const httpCode = httpMatch ? parseInt(httpMatch[1], 10) : 0;
+    const reason =
+      (httpMatch && httpMatch[2] && httpMatch[2].trim()) ||
+      (httpCode && HTTP_REASON_PHRASES[httpCode]) ||
+      '';
+    const codeLabel = httpCode
+      ? `HTTP ${httpCode}${reason ? ' ' + reason : ''}`
+      : /timed?\s*out|aborted/i.test(rawMsg)
+        ? 'Request Timeout'
+        : /network|cors|failed to fetch|load failed/i.test(rawMsg)
+          ? 'Network / CORS Error'
+          : /decode failed/i.test(rawMsg)
+            ? 'Image Decode Error'
+            : /checking status/i.test(rawMsg)
+              ? 'Checking status…'
+              : 'Retrieval Error';
+
+    // 1. Plain-English title & compact minimized pill label
+    const pageTag = pageNum > 0 ? `Page ${pageNum}` : 'this page';
+    let title = '';
+    let pillLabel = '';
+    if (kind === 'page' && isResUpgrade) {
+      title = `High-resolution zoom unavailable on ${pageTag}`;
+      pillLabel = `${pageTag} high-zoom failed (${httpCode ? 'HTTP ' + httpCode : codeLabel})`;
+    } else if (kind === 'page') {
+      title = `Could not load ${pageTag} scan`;
+      pillLabel = `${pageTag} scan failed (${httpCode ? 'HTTP ' + httpCode : codeLabel})`;
+    } else if (kind === 'ocr') {
+      title = pageNum > 0 ? `OCR text unavailable for ${pageTag}` : 'OCR text unavailable';
+      pillLabel = `${pageNum > 0 ? pageTag + ' ' : ''}OCR unavailable (${httpCode ? 'HTTP ' + httpCode : codeLabel})`;
+    } else if (kind === 'pdf') {
+      title = 'Embedded PDF preview unavailable';
+      pillLabel = `PDF preview unavailable (${httpCode ? 'HTTP ' + httpCode : codeLabel})`;
+    } else if (kind === 'cover') {
+      title = 'Cover thumbnail could not load';
+      pillLabel = `Cover thumbnail failed`;
+    } else if (kind === 'catalog') {
+      title = 'Catalog refresh failed';
+      pillLabel = `Catalog sync error`;
+    } else {
+      title = 'Could not load archive details';
+      pillLabel = `Archive details error (${httpCode ? 'HTTP ' + httpCode : codeLabel})`;
+    }
+
+    // 2. Plain-English explanation of what went wrong
+    let whatHappened = '';
+    if (/checking status/i.test(rawMsg)) {
+      whatHappened = `The browser could not load this file from ${hostLabel}. Checking the server response code now…`;
+    } else if (httpCode === 400) {
+      if (host.includes('wikimedia.org') || /w\.wiki\/GHai/i.test(rawMsg)) {
+        whatHappened = `${hostLabel} rejected the requested image size (${codeLabel}) because Wikimedia only serves specific standard thumbnail widths.`;
+      } else {
+        whatHappened = `${hostLabel} rejected the request (${codeLabel}), usually because the requested image size or URL parameters are not supported by that server.`;
+      }
+    } else if (httpCode === 401 || httpCode === 403) {
+      whatHappened = `${hostLabel} refused access to this file (${codeLabel}), typically due to temporary server access rules, hotlink blocking, or bot protection.`;
+    } else if (httpCode === 404 || httpCode === 410) {
+      whatHappened = `${hostLabel} reported that this file or page does not exist (${codeLabel}). It may have been moved, renamed, or omitted in the source scan.`;
+    } else if (httpCode === 429) {
+      whatHappened = `${hostLabel} temporarily rate-limited requests from your browser (${codeLabel}). Waiting a few seconds and clicking Retry usually resolves it.`;
+    } else if (httpCode >= 500 && httpCode <= 599) {
+      whatHappened = `${hostLabel} encountered a temporary server error (${codeLabel}). This is an issue on the remote archive server, not on your device.`;
+    } else if (/timed?\s*out|aborted/i.test(rawMsg)) {
+      whatHappened = `The request to ${hostLabel} timed out before the server responded. The remote archive may be slow or congested right now.`;
+    } else if (/network|cors|failed to fetch|load failed/i.test(rawMsg)) {
+      whatHappened = `Your browser could not reach ${hostLabel} due to a network drop, offline connection, or cross-origin (CORS) restriction on the remote server.`;
+    } else if (/decode failed/i.test(rawMsg)) {
+      whatHappened = `The file returned by ${hostLabel} could not be decoded as a valid image (the remote image may be corrupted or not an image).`;
+    } else {
+      whatHappened = rawMsg
+        ? `${hostLabel} returned an unexpected error: ${rawMsg}`
+        : `Could not retrieve this resource from ${hostLabel}.`;
+    }
+
+    // 3. Plain-English statement of where this affects the user (and what still works)
+    let impact = '';
+    if (kind === 'page' && hasVisibleScan) {
+      impact = `Only extra-sharp zoom detail on ${pageTag} is affected. The standard scan already shown on screen, page navigation, and OCR text still work normally.`;
+    } else if (kind === 'page') {
+      impact = `${pageTag} scan image cannot be displayed right now. Other pages in this document, thumbnails, and any available OCR text are unaffected.`;
+    } else if (kind === 'ocr') {
+      impact = `Machine-read OCR text for ${pageNum > 0 ? pageTag : 'this document'} could not be loaded. The page scan images and annotations remain usable.`;
+    } else if (kind === 'pdf') {
+      impact = `In-page PDF rendering is unavailable here. You can still read individual page scans or open the original PDF directly on ${hostLabel}.`;
+    } else if (kind === 'cover') {
+      impact = `Only the cover preview thumbnail failed to load. Opening the document and reading its pages are unaffected.`;
+    } else if (kind === 'catalog') {
+      impact = `Live background catalog updates from ${hostLabel} did not finish. Records already loaded in the browser remain fully searchable.`;
+    } else {
+      impact = `Some metadata or page list details from ${hostLabel} could not be fetched. Basic catalog info remains available, or you can open the record directly at the source archive.`;
+    }
+
+    const copyLines = [
+      title,
+      `What happened: ${whatHappened}`,
+      `Affected: ${impact}`,
+      `Error code: ${codeLabel}${rawMsg && rawMsg !== codeLabel ? ` (${rawMsg})` : ''}`,
+      url ? `URL: ${url}` : '',
+    ].filter(Boolean);
+
+    return {
+      kind,
+      title,
+      pillLabel,
+      whatHappened,
+      impact,
+      code: codeLabel,
+      httpCode,
+      host,
+      hostLabel,
+      rawMessage: rawMsg,
+      url,
+      copyText: copyLines.join('\n'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
   // Page / PDF Annotation & Viewport Permalink Codec (normalized 0..1000)
   // -------------------------------------------------------------------------
 
@@ -4749,6 +4940,7 @@
     OCR_BUCKET_LABELS,
     classifyItemOcrBuckets,
     matchesOcrFilter,
+    describeRetrievalError,
     normalizeSearchText,
     phoneticKey,
     phoneticLoose,

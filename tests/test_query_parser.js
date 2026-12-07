@@ -1383,4 +1383,57 @@ assert.equal(blankF.seriesLabel, '');
   assert.equal(P.matchesOcrFilter(someSpecimen, [], ['none']), true);
 }
 
-console.log(`All ${cases.length + 247} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, pinch-zoom, garbled-OCR, prefetch, and Unicode assertions passed!`);
+// 16. Plain-English retrieval error diagnostics (what happened, impact, error code, URL)
+{
+  const wiki400 = P.describeRetrievalError({
+    source: 'Page 9 scan',
+    url: 'https://thumb.wikimedia.org/wikipedia/commons/thumb/4/44/Kannassa_Ramayanam_Balakandam.pdf/page9-2560px-Kannassa_Ramayanam_Balakandam.pdf.jpg',
+    message: 'HTTP 400',
+    page: 9,
+    isResUpgrade: true,
+    hasVisibleScan: true,
+  });
+  assert.equal(wiki400.code, 'HTTP 400 Bad Request');
+  assert.equal(wiki400.host, 'thumb.wikimedia.org');
+  assert.equal(wiki400.hostLabel, 'Wikimedia Commons');
+  assert.ok(wiki400.title.includes('High-resolution zoom') && wiki400.title.includes('Page 9'));
+  assert.ok(wiki400.whatHappened.includes('Wikimedia Commons') && wiki400.whatHappened.includes('standard thumbnail widths'));
+  assert.ok(wiki400.impact.includes('standard scan already shown') && wiki400.impact.includes('OCR text'));
+  assert.ok(wiki400.copyText.includes('HTTP 400 Bad Request') && wiki400.copyText.includes('thumb.wikimedia.org'));
+
+  const ia429 = P.describeRetrievalError({
+    source: 'Page 14 scan',
+    url: 'https://iiif.archive.org/image/iiif/2/foo/full/1100,/0/default.jpg',
+    message: 'HTTP 429',
+    page: 14,
+    isResUpgrade: false,
+    hasVisibleScan: false,
+  });
+  assert.equal(ia429.code, 'HTTP 429 Too Many Requests');
+  assert.ok(ia429.title.includes('Could not load Page 14 scan'));
+  assert.ok(ia429.whatHappened.includes('Internet Archive') && ia429.whatHappened.includes('rate-limited'));
+  assert.ok(ia429.impact.includes('Page 14 scan image cannot be displayed') && ia429.impact.includes('Other pages'));
+
+  const ocr503 = P.describeRetrievalError({
+    source: 'OCR text',
+    url: 'https://beniza.github.io/gpura-corpus/specimen/foo/data/p009.json',
+    message: 'HTTP 503',
+    page: 9,
+  });
+  assert.equal(ocr503.kind, 'ocr');
+  assert.equal(ocr503.code, 'HTTP 503 Service Unavailable');
+  assert.ok(ocr503.title.includes('OCR text unavailable for Page 9'));
+  assert.ok(ocr503.impact.includes('page scan images and annotations remain usable'));
+
+  const corsErr = P.describeRetrievalError({
+    source: 'PDF Viewer',
+    url: 'https://gpura.org/files/original/abc.pdf',
+    message: 'Network/CORS error (Failed to fetch)',
+  });
+  assert.equal(corsErr.kind, 'pdf');
+  assert.equal(corsErr.code, 'Network / CORS Error');
+  assert.ok(corsErr.whatHappened.includes('Granthappura') && corsErr.whatHappened.includes('CORS'));
+  assert.ok(corsErr.impact.includes('In-page PDF rendering is unavailable'));
+}
+
+console.log(`All ${cases.length + 266} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, and Unicode assertions passed!`);

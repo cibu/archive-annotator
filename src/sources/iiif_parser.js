@@ -17,7 +17,9 @@
 
   const MOBILE_MAX_FETCH_WIDTH = 2400;
   // Standard MediaWiki thumbnail buckets cached on Wikimedia's edge CDN.
-  const COMMONS_WIDTH_BUCKETS = [330, 500, 960, 1280, 2560];
+  // Wikimedia Commons officially supported thumbnail steps (https://w.wiki/GHai).
+  // Non-standard widths such as 2560px return HTTP 400 from thumb.wikimedia.org.
+  const COMMONS_WIDTH_BUCKETS = [250, 330, 500, 960, 1280, 1920, 3840];
 
   /**
    * Flattens IIIF v2/v3 localized string values (`"Title"`, `["Title"]`,
@@ -344,20 +346,32 @@
   }
 
   /**
-   * Snaps any requested width to Wikimedia Commons' cached thumbnail buckets
-   * (`330, 500, 960, 1280, 2560`) to prevent upstream 429 thumbnail throttles.
+   * Snaps any requested width to Wikimedia Commons' officially supported
+   * thumbnail steps (`250, 330, 500, 960, 1280, 1920, 3840` — see https://w.wiki/GHai)
+   * to avoid HTTP 400 rejections and 429 thumbnail throttles.
    */
   function snapCommonsWidth(targetW, isMobile) {
     if (targetW === 'max' || targetW === Infinity) {
-      return isMobile ? 1280 : 2560;
+      return isMobile ? 1280 : 3840;
     }
     const desired = Math.max(200, Number(targetW) || 960);
-    const cap = isMobile ? 1280 : 2560;
-    const clamped = Math.min(desired, cap);
+    if (isMobile) {
+      const clamped = Math.min(desired, 1280);
+      for (let i = 0; i < COMMONS_WIDTH_BUCKETS.length; i++) {
+        if (COMMONS_WIDTH_BUCKETS[i] >= clamped) return COMMONS_WIDTH_BUCKETS[i];
+      }
+      return 1280;
+    }
+    // Medium desktop zoom (e.g. 2400px tier at 140%..299%) uses 1920px for fast,
+    // crisp loading; deep zoom ('max' / >=300%) upgrades to 3840px.
+    if (desired <= 2400 && desired > 1280) {
+      return 1920;
+    }
+    const clamped = Math.min(desired, 3840);
     for (let i = 0; i < COMMONS_WIDTH_BUCKETS.length; i++) {
       if (COMMONS_WIDTH_BUCKETS[i] >= clamped) return COMMONS_WIDTH_BUCKETS[i];
     }
-    return cap;
+    return 3840;
   }
 
   /**

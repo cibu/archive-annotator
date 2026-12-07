@@ -841,8 +841,23 @@
   // Retrieval Error Tracking, Display & Suggestion Integration
   // -------------------------------------------------------------------------
 
+  const HTTP_REASON_FALLBACK = {
+    400: 'Bad Request',
+    401: 'Unauthorized',
+    403: 'Forbidden',
+    404: 'Not Found',
+    408: 'Request Timeout',
+    410: 'Gone',
+    429: 'Too Many Requests',
+    500: 'Internal Server Error',
+    502: 'Bad Gateway',
+    503: 'Service Unavailable',
+    504: 'Gateway Timeout',
+  };
+
   async function formatFetchHttpError(resp) {
-    const base = `HTTP ${resp.status}${resp.statusText ? ' ' + resp.statusText : ''}`;
+    const reason = (resp.statusText && resp.statusText.trim()) || HTTP_REASON_FALLBACK[resp.status] || '';
+    const base = `HTTP ${resp.status}${reason ? ' ' + reason : ''}`;
     try {
       const txt = (await resp.clone().text()).trim();
       if (txt) {
@@ -853,12 +868,12 @@
               (j && (j.detail || j.error || j.message || (Array.isArray(j.errors) && j.errors[0]))) ||
               '';
             if (detail && typeof detail === 'string') {
-              return `${base} — ${detail.slice(0, 140)}`;
+              return `${base}: ${detail.slice(0, 140)}`;
             }
           } catch (_) {}
         } else if (!/^<!doctype|^<html/i.test(txt)) {
           const snippet = txt.replace(/\s+/g, ' ').slice(0, 120);
-          if (snippet) return `${base} — ${snippet}`;
+          if (snippet) return `${base}: ${snippet}`;
         }
       }
     } catch (_) {}
@@ -1044,25 +1059,41 @@
       elGlobalErrorBanner.classList.add('is-hidden');
       return;
     }
-    const copyPayload = errs.map(formatRetrievalErrorLine).join('\n');
+    const describedErrs = errs.map((e) =>
+      P.describeRetrievalError
+        ? P.describeRetrievalError({ source: e.source, url: e.url, message: e.message, page: e.page })
+        : null
+    );
+    const copyPayload = errs
+      .map((e, i) => (describedErrs[i] ? describedErrs[i].copyText : formatRetrievalErrorLine(e)))
+      .join('\n\n');
     elGlobalErrorBanner.innerHTML = `
       <div class="retrieval-error-head">
-        <span class="retrieval-error-title">⚠ Archive API retrieval ${errs.length === 1 ? 'error' : `errors (${errs.length})`}</span>
+        <span class="retrieval-error-title">⚠ ${errs.length === 1 && describedErrs[0] ? escapeHtml(describedErrs[0].title) : `Archive retrieval notices (${errs.length})`}</span>
         <div class="retrieval-error-actions">
-          <button type="button" class="retrieval-error-btn" id="global-err-copy">Copy error</button>
+          <button type="button" class="retrieval-error-btn" id="global-err-copy">Copy details</button>
           <button type="button" class="retrieval-error-btn" id="global-err-retry">Retry sync</button>
           <button type="button" class="retrieval-error-btn" id="global-err-dismiss" aria-label="Dismiss">×</button>
         </div>
       </div>
       <ul class="retrieval-error-list">
         ${errs
-          .map(
-            (e) => `
+          .map((e, i) => {
+            const d = describedErrs[i];
+            if (!d) {
+              return `<li class="retrieval-error-item"><div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}</li>`;
+            }
+            return `
           <li class="retrieval-error-item">
-            <div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>
-            ${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}
-          </li>`
-          )
+            <div class="retrieval-error-plain"><strong>Issue:</strong> ${escapeHtml(d.whatHappened)}</div>
+            <div class="retrieval-error-impact"><strong>Affected:</strong> ${escapeHtml(d.impact)}</div>
+            <div class="retrieval-error-tech">
+              <span class="retrieval-error-code">${escapeHtml(d.code)}</span>
+              ${d.host ? `<span class="retrieval-error-host">${escapeHtml(d.host)}</span>` : ''}
+            </div>
+            ${d.url ? `<a class="retrieval-error-url" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(d.url)}</a>` : ''}
+          </li>`;
+          })
           .join('')}
       </ul>
     `;
@@ -1106,16 +1137,23 @@
       slot.innerHTML = '';
       return;
     }
-    const copyPayload = errs.map(formatRetrievalErrorLine).join('\n');
+    const describedModalErrs = errs.map((e) =>
+      P.describeRetrievalError
+        ? P.describeRetrievalError({ source: e.source, url: e.url, message: e.message, page: e.page })
+        : null
+    );
+    const copyPayload = errs
+      .map((e, i) => (describedModalErrs[i] ? describedModalErrs[i].copyText : formatRetrievalErrorLine(e)))
+      .join('\n\n');
     const it = getItemById(key);
     const isGpura = !it || it.source === 'gpura';
     const extLink = it ? Sources.getArchiveLink(it) : null;
     slot.innerHTML = `
       <div class="retrieval-error-banner retrieval-error-modal" role="alert">
         <div class="retrieval-error-head">
-          <span class="retrieval-error-title">⚠ Retrieval ${errs.length === 1 ? 'error' : `errors (${errs.length})`}</span>
+          <span class="retrieval-error-title">⚠ ${errs.length === 1 && describedModalErrs[0] ? escapeHtml(describedModalErrs[0].title) : `Archive retrieval notices (${errs.length})`}</span>
           <div class="retrieval-error-actions">
-            <button type="button" class="retrieval-error-btn" id="modal-err-copy">Copy error</button>
+            <button type="button" class="retrieval-error-btn" id="modal-err-copy">Copy details</button>
             <button type="button" class="retrieval-error-btn" id="modal-err-retry">Retry</button>
             ${
               isGpura
@@ -1124,21 +1162,38 @@
                   ? `<a class="retrieval-error-btn is-primary" href="${escapeHtml(extLink.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLink.label)} ↗</a>`
                   : ''
             }
+            <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="modal-err-dismiss" title="Dismiss notice" aria-label="Dismiss notice">×</button>
           </div>
         </div>
         <ul class="retrieval-error-list">
           ${errs
-            .map(
-              (e) => `
+            .map((e, i) => {
+              const d = describedModalErrs[i];
+              if (!d) {
+                return `<li class="retrieval-error-item"><div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}</li>`;
+              }
+              return `
             <li class="retrieval-error-item">
-              <div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>
-              ${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}
-            </li>`
-            )
+              <div class="retrieval-error-plain"><strong>Issue:</strong> ${escapeHtml(d.whatHappened)}</div>
+              <div class="retrieval-error-impact"><strong>Affected:</strong> ${escapeHtml(d.impact)}</div>
+              <div class="retrieval-error-tech">
+                <span class="retrieval-error-code">${escapeHtml(d.code)}</span>
+                ${d.host ? `<span class="retrieval-error-host">${escapeHtml(d.host)}</span>` : ''}
+              </div>
+              ${d.url ? `<a class="retrieval-error-url" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(d.url)}</a>` : ''}
+            </li>`;
+            })
             .join('')}
         </ul>
       </div>
     `;
+
+    const dismissModalBtn = slot.querySelector('#modal-err-dismiss');
+    if (dismissModalBtn) {
+      dismissModalBtn.addEventListener('click', () => {
+        slot.innerHTML = '';
+      });
+    }
 
     const copyBtn = slot.querySelector('#modal-err-copy');
     if (copyBtn) {
@@ -10362,41 +10417,184 @@
     const iiifUrlForPage = (pageObj, targetW) =>
       Iiif.buildPageImageUrl(pageObj, targetW, { isMobile: isMobileViewport() });
 
-    const hideViewerError = () => {
+    const viewerErrorState = {
+      minimized: false,
+      activeSeq: -1,
+      dismissedSeq: -1,
+      customPos: null, // { left, top } once dragged inside .doc-stage-wrap
+      payload: null,
+    };
+
+    const applyViewerErrorPos = () => {
+      if (!viewerErrorEl) return;
+      if (viewerErrorState.customPos) {
+        const parent = viewerErrorEl.offsetParent || viewerErrorEl.parentElement;
+        const maxL = parent ? Math.max(8, parent.clientWidth - viewerErrorEl.offsetWidth - 8) : 9999;
+        const maxT = parent ? Math.max(8, parent.clientHeight - viewerErrorEl.offsetHeight - 8) : 9999;
+        const clampedL = Math.max(8, Math.min(maxL, viewerErrorState.customPos.left));
+        const clampedT = Math.max(8, Math.min(maxT, viewerErrorState.customPos.top));
+        viewerErrorState.customPos = { left: clampedL, top: clampedT };
+        viewerErrorEl.style.left = `${clampedL}px`;
+        viewerErrorEl.style.top = `${clampedT}px`;
+        viewerErrorEl.style.right = 'auto';
+        viewerErrorEl.style.bottom = 'auto';
+      } else {
+        viewerErrorEl.style.left = '';
+        viewerErrorEl.style.top = '';
+        viewerErrorEl.style.right = '';
+        viewerErrorEl.style.bottom = '';
+      }
+    };
+
+    const bindViewerErrorDrag = (handleEl) => {
+      if (!handleEl || !viewerErrorEl) return;
+      handleEl.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 && e.pointerType === 'mouse') return;
+        if (e.target.closest('button, a, input, select')) return;
+        const parent = viewerErrorEl.offsetParent || viewerErrorEl.parentElement;
+        if (!parent) return;
+        e.preventDefault();
+        const pRect = parent.getBoundingClientRect();
+        const eRect = viewerErrorEl.getBoundingClientRect();
+        const offsetX = e.clientX - eRect.left;
+        const offsetY = e.clientY - eRect.top;
+        viewerErrorEl.classList.add('is-dragging');
+        if (handleEl.setPointerCapture) {
+          try {
+            handleEl.setPointerCapture(e.pointerId);
+          } catch (_) {}
+        }
+        const onMove = (mv) => {
+          const maxL = Math.max(8, parent.clientWidth - viewerErrorEl.offsetWidth - 8);
+          const maxT = Math.max(8, parent.clientHeight - viewerErrorEl.offsetHeight - 8);
+          const nextL = Math.max(8, Math.min(maxL, Math.round(mv.clientX - pRect.left - offsetX)));
+          const nextT = Math.max(8, Math.min(maxT, Math.round(mv.clientY - pRect.top - offsetY)));
+          viewerErrorState.customPos = { left: nextL, top: nextT };
+          applyViewerErrorPos();
+        };
+        const onUp = () => {
+          viewerErrorEl.classList.remove('is-dragging');
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+      });
+    };
+
+    const hideViewerError = (opts = {}) => {
       if (!viewerErrorEl) return;
       viewerErrorEl.innerHTML = '';
       viewerErrorEl.classList.add('is-hidden');
+      viewerErrorEl.classList.remove('is-minimized', 'is-dragging');
+      viewerErrorState.payload = null;
+      if (!opts.keepPos) {
+        viewerErrorState.customPos = null;
+        viewerErrorState.minimized = false;
+        applyViewerErrorPos();
+      }
     };
 
-    const showViewerError = (source, url, message, onRetry) => {
-      if (!viewerErrorEl || destroyed) return;
-      const line = formatRetrievalErrorLine({ source, url, message });
+    const renderViewerErrorCard = () => {
+      if (!viewerErrorEl || destroyed || !viewerErrorState.payload) return;
+      const { source, url, message, onRetry, opts } = viewerErrorState.payload;
+      const diag = P.describeRetrievalError
+        ? P.describeRetrievalError({
+            source,
+            url,
+            message,
+            page: opts.page || currentPageNum(),
+            isResUpgrade: Boolean(opts.isResUpgrade),
+            hasVisibleScan: Boolean(opts.hasVisibleScan),
+          })
+        : {
+            title: `${source} retrieval error`,
+            pillLabel: `${source} error`,
+            whatHappened: message,
+            impact: 'Other pages or OCR text may still work normally.',
+            code: 'Retrieval Error',
+            host: '',
+            url,
+            copyText: formatRetrievalErrorLine({ source, url, message }),
+          };
       const curItemForErr = getItemById(itemId);
       const extLinkForErr = curItemForErr ? Sources.getArchiveLink(curItemForErr) : null;
-      viewerErrorEl.innerHTML = `
-        <div class="retrieval-error-head">
-          <span class="retrieval-error-title">⚠ ${escapeHtml(source)} retrieval error</span>
-          <div class="retrieval-error-actions">
-            ${onRetry ? '<button type="button" class="retrieval-error-btn" id="doc-err-retry">Retry</button>' : ''}
-            <button type="button" class="retrieval-error-btn" id="doc-err-copy">Copy error</button>
-            ${
-              isGpuraItem
-                ? '<button type="button" class="retrieval-error-btn is-primary" id="doc-err-suggest">✎ Suggest correction</button>'
-                : extLinkForErr && extLinkForErr.url
-                  ? `<a class="retrieval-error-btn is-primary" href="${escapeHtml(extLinkForErr.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLinkForErr.label)} ↗</a>`
-                  : ''
-            }
+      const isMin = viewerErrorState.minimized;
+      viewerErrorEl.classList.toggle('is-minimized', isMin);
+
+      if (isMin) {
+        viewerErrorEl.innerHTML = `
+          <div class="doc-err-pill doc-err-drag-handle" title="Drag to move notice">
+            <span class="doc-err-grip" aria-hidden="true">⋮⋮</span>
+            <span class="doc-err-pill-text">⚠ ${escapeHtml(diag.pillLabel)}</span>
+            <div class="retrieval-error-actions">
+              <button type="button" class="retrieval-error-btn" id="doc-err-expand" title="Show plain-English explanation and technical details">Details</button>
+              ${onRetry ? '<button type="button" class="retrieval-error-btn" id="doc-err-retry">Retry</button>' : ''}
+              <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="doc-err-close" title="Dismiss notice" aria-label="Dismiss notice">×</button>
+            </div>
           </div>
-        </div>
-        <div class="retrieval-error-item">
-          <div class="retrieval-error-msg">${escapeHtml(message)}</div>
-          ${url ? `<div class="retrieval-error-url">${escapeHtml(url)}</div>` : ''}
-        </div>
-      `;
+        `;
+      } else {
+        viewerErrorEl.innerHTML = `
+          <div class="retrieval-error-head doc-err-drag-handle" title="Drag to move notice">
+            <span class="retrieval-error-title"><span class="doc-err-grip" aria-hidden="true">⋮⋮</span>⚠ ${escapeHtml(diag.title)}</span>
+            <div class="retrieval-error-actions">
+              ${onRetry ? '<button type="button" class="retrieval-error-btn" id="doc-err-retry">Retry</button>' : ''}
+              <button type="button" class="retrieval-error-btn" id="doc-err-copy">Copy details</button>
+              ${
+                isGpuraItem
+                  ? '<button type="button" class="retrieval-error-btn is-primary" id="doc-err-suggest">✎ Suggest</button>'
+                  : extLinkForErr && extLinkForErr.url
+                    ? `<a class="retrieval-error-btn is-primary" href="${escapeHtml(extLinkForErr.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLinkForErr.label)} ↗</a>`
+                    : ''
+              }
+              <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="doc-err-minimize" title="Minimize to corner pill" aria-label="Minimize notice">–</button>
+              <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="doc-err-close" title="Dismiss notice" aria-label="Dismiss notice">×</button>
+            </div>
+          </div>
+          <div class="retrieval-error-item">
+            <div class="retrieval-error-plain"><strong>What happened:</strong> ${escapeHtml(diag.whatHappened)}</div>
+            <div class="retrieval-error-impact"><strong>What is affected:</strong> ${escapeHtml(diag.impact)}</div>
+            <div class="retrieval-error-tech">
+              <span class="retrieval-error-code">${escapeHtml(diag.code)}</span>
+              ${diag.host ? `<span class="retrieval-error-host">${escapeHtml(diag.host)}</span>` : ''}
+            </div>
+            ${diag.url ? `<a class="retrieval-error-url" href="${escapeHtml(diag.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(diag.url)}</a>` : ''}
+          </div>
+        `;
+      }
+
       viewerErrorEl.classList.remove('is-hidden');
+      requestAnimationFrame(applyViewerErrorPos);
+      bindViewerErrorDrag(viewerErrorEl.querySelector('.doc-err-drag-handle'));
+
+      const expandBtn = viewerErrorEl.querySelector('#doc-err-expand');
+      if (expandBtn) {
+        expandBtn.addEventListener('click', () => {
+          viewerErrorState.minimized = false;
+          renderViewerErrorCard();
+        });
+      }
+      const minBtn = viewerErrorEl.querySelector('#doc-err-minimize');
+      if (minBtn) {
+        minBtn.addEventListener('click', () => {
+          viewerErrorState.minimized = true;
+          renderViewerErrorCard();
+        });
+      }
+      const closeBtn = viewerErrorEl.querySelector('#doc-err-close');
+      if (closeBtn) {
+        closeBtn.addEventListener('click', () => {
+          viewerErrorState.dismissedSeq = viewerErrorState.activeSeq;
+          hideViewerError();
+        });
+      }
       const retryBtn = viewerErrorEl.querySelector('#doc-err-retry');
       if (retryBtn && onRetry) {
         retryBtn.addEventListener('click', () => {
+          viewerErrorState.dismissedSeq = -1;
           hideViewerError();
           onRetry();
         });
@@ -10404,8 +10602,8 @@
       const copyBtn = viewerErrorEl.querySelector('#doc-err-copy');
       if (copyBtn) {
         copyBtn.addEventListener('click', async () => {
-          await copyTextToClipboard(line);
-          showViewerToast('Error message copied');
+          await copyTextToClipboard(diag.copyText);
+          showViewerToast('Error details copied');
         });
       }
       const sugBtn = viewerErrorEl.querySelector('#doc-err-suggest');
@@ -10425,6 +10623,19 @@
           }
         });
       }
+    };
+
+    const showViewerError = (source, url, message, onRetry, opts = {}) => {
+      if (!viewerErrorEl || destroyed) return;
+      const seq = typeof opts.seq === 'number' ? opts.seq : iiifLoadSeq;
+      if (seq === viewerErrorState.dismissedSeq) return;
+      const isNewError = seq !== viewerErrorState.activeSeq || !viewerErrorState.payload;
+      viewerErrorState.activeSeq = seq;
+      if (isNewError) {
+        viewerErrorState.minimized = Boolean(opts.startMinimized);
+      }
+      viewerErrorState.payload = { source, url, message, onRetry, opts };
+      renderViewerErrorCard();
     };
 
     const loadNativePdfIframe = async (reasonNote, errorDetail) => {
@@ -11003,7 +11214,7 @@
       const mySeq = ++iiifLoadSeq;
       const targetUrl = iiifUrlForPage(pageObj, targetRes);
       const maxUrl = iiifUrlForPage(pageObj, 'max');
-      const pageSource = `Page ${idx + 1} IIIF`;
+      const pageSource = `Page ${idx + 1} scan`;
       const isResUpgrade = displayedIdx === idx;
 
       const commitLoaded = (imgEl) => {
@@ -11090,28 +11301,37 @@
           if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
           iiifLoadingActive = false;
           hidePageLoader();
+          const failedUrl = targetUrl || maxUrl;
+          const hasVisibleScan = Boolean(isResUpgrade && zoomImg.complete && zoomImg.naturalWidth > 0);
           const retryThisPage = () => loadIiifPageImage(idx, targetRes, resetScrollOnFinish);
           const initialMsg = `Failed to load page ${idx + 1} scan image`;
+          const errOpts = {
+            page: idx + 1,
+            isResUpgrade,
+            hasVisibleScan,
+            seq: mySeq,
+            startMinimized: hasVisibleScan,
+          };
           recordRetrievalError({
             itemId,
             source: pageSource,
-            url: maxUrl,
+            url: failedUrl,
             message: initialMsg,
             page: idx + 1,
             scope: 'viewer',
           });
-          showViewerError(pageSource, maxUrl, `${initialMsg} — checking status…`, retryThisPage);
-          probeUrlErrorDetail(maxUrl).then((detail) => {
+          showViewerError(pageSource, failedUrl, `${initialMsg} — checking status…`, retryThisPage, errOpts);
+          probeUrlErrorDetail(failedUrl).then((detail) => {
             if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
             recordRetrievalError({
               itemId,
               source: pageSource,
-              url: maxUrl,
+              url: failedUrl,
               message: detail,
               page: idx + 1,
               scope: 'viewer',
             });
-            showViewerError(pageSource, maxUrl, detail, retryThisPage);
+            showViewerError(pageSource, failedUrl, detail, retryThisPage, errOpts);
           });
         }
       );
