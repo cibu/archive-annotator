@@ -2690,18 +2690,19 @@
       }
     }
 
-    // If metadata + TOC found no items for a keyword query, automatically query the
-    // static Pagefind OCR shard so hits populate the exact same sortable catalog table.
+    // Always query the static Pagefind OCR shard for any keyword search (>= 2 chars
+    // or any Indic character) so OCR full-text matches merge seamlessly alongside
+    // title/author/TOC matches in the same sortable catalog table.
+    const ocrEligible = ocrQueryKey.length >= 2 || /[\u0900-\u0D7F]/.test(ocrQueryKey);
     const shouldTriggerOcr =
       !opts.skipOcrTrigger &&
-      Boolean(ocrQueryKey) &&
+      ocrEligible &&
       Boolean(PagefindSearch) &&
-      coalescedNonYear.length === 0 &&
       state.ocrHitsQuery !== ocrQueryKey;
     if (shouldTriggerOcr) {
       state.ocrHitsPending = true;
       scheduleCatalogPagefindSearch(ocrQueryKey);
-    } else if (!ocrQueryKey || coalescedNonYear.length > 0 || state.ocrHitsQuery === ocrQueryKey) {
+    } else if (!ocrEligible || state.ocrHitsQuery === ocrQueryKey) {
       state.ocrHitsPending = false;
     }
 
@@ -2713,13 +2714,14 @@
     state.groupedRows = P.groupSimilarItems(state.matchedItems);
     applySortAndColumns();
     // Auto-expand folded series when section/TOC or OCR full-text matches were found inside
-    // a small result set so matching chapters/pages appear immediately without extra clicks.
+    // a small result set (capping series size so huge 50+ volume series stay folded until clicked).
     const activeOcrMap = ctx.ocrHitsMap;
     if ((tocHitsMap.size > 0 || (activeOcrMap && activeOcrMap.size > 0)) && state.groupedRows.length <= 5) {
       for (let i = 0; i < state.groupedRows.length; i++) {
         const g = state.groupedRows[i];
         if (
           g.items.length > 1 &&
+          g.items.length <= 12 &&
           g.items.some((x) => tocHitsMap.has(x.id) || (activeOcrMap && activeOcrMap.has(String(x.id))))
         ) {
           state.expandedSeries.add(g.key);
@@ -3098,6 +3100,15 @@
     for (const kw of f.keywords) {
       addChip('Match', kw, () => {
         f.keywords = f.keywords.filter((x) => x !== kw);
+        if (state.query) {
+          const updated = P.removeKeywordFromQuery
+            ? P.removeKeywordFromQuery(state.query, kw)
+            : state.query;
+          state.query = updated;
+          if (elQueryInput) elQueryInput.value = updated;
+          if (resetSearchMozhi) resetSearchMozhi();
+          if (elBtnClear) elBtnClear.classList.toggle('is-visible', Boolean(updated.trim()));
+        }
         executeFilter(true);
       });
     }
@@ -4780,20 +4791,28 @@
   }
 
   let catalogPfTimer = null;
+  let catalogPfInFlightQuery = '';
 
   function scheduleCatalogPagefindSearch(rawQuery) {
+    const clean = String(rawQuery || '').trim();
+    if (clean && clean === catalogPfInFlightQuery && (catalogPfTimer || state.insideSearchAborts.has('catalog-pf'))) {
+      return;
+    }
     if (catalogPfTimer) {
       clearTimeout(catalogPfTimer);
       catalogPfTimer = null;
     }
     abortInsideSearch('catalog-pf');
-    const clean = String(rawQuery || '').trim();
+    catalogPfInFlightQuery = clean;
     if (!clean || !PagefindSearch) return;
 
     catalogPfTimer = setTimeout(async () => {
       catalogPfTimer = null;
       const curKey = (state.filter.keywords || []).filter(Boolean).join(' ').trim();
-      if (curKey !== clean) return;
+      if (curKey !== clean) {
+        if (catalogPfInFlightQuery === clean) catalogPfInFlightQuery = '';
+        return;
+      }
 
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
       if (ctrl) state.insideSearchAborts.set('catalog-pf', ctrl);
@@ -4840,6 +4859,7 @@
           renderResults();
         }
       } finally {
+        if (catalogPfInFlightQuery === clean) catalogPfInFlightQuery = '';
         if (state.insideSearchAborts.get('catalog-pf') === ctrl) {
           state.insideSearchAborts.delete('catalog-pf');
         }
@@ -5749,8 +5769,21 @@
       state.grouped && totalGroups < totalItems
         ? ` · <span class="results-num">${totalGroups.toLocaleString()}</span> ${totalGroups === 1 ? 'group' : 'groups'}`
         : '';
-    const hasOcrMatches = totalItems > 0 && state.ocrHitsByItem.size > 0;
-    const ocrNote = hasOcrMatches ? ' · <span class="results-ocr-tag">from OCR text</span>' : '';
+    let ocrMatchedCount = 0;
+    if (totalItems > 0 && state.ocrHitsByItem.size > 0) {
+      for (let i = 0; i < state.matchedItems.length; i++) {
+        if (state.ocrHitsByItem.has(String(state.matchedItems[i].id))) ocrMatchedCount++;
+      }
+    }
+    const hasOcrMatches = ocrMatchedCount > 0;
+    const ocrNote =
+      state.ocrHitsPending && totalItems > 0
+        ? ' · <span class="results-ocr-tag">searching OCR text…</span>'
+        : hasOcrMatches
+          ? ocrMatchedCount === totalItems
+            ? ' · <span class="results-ocr-tag">from OCR text</span>'
+            : ` · <span class="results-ocr-tag">${ocrMatchedCount} with OCR text hits</span>`
+          : '';
     elResultsDesc.innerHTML = `${escapeHtml(typeDesc)}${groupNote}${ocrNote}`;
 
     if (f.types.length > 0 && state.untypedMatchesCount > 0) {

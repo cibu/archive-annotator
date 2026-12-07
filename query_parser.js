@@ -3435,6 +3435,36 @@
     return { indices: out, maxConcurrency };
   }
 
+  /**
+   * Removes a single dismissed keyword token from a raw search input string while
+   * preserving surrounding words, Malayalam/Unicode tokens, and structured filters.
+   *
+   * Examples:
+   *   removeKeywordFromQuery('Royal Asiatic Society', 'Asiatic') -> 'Royal Society'
+   *   removeKeywordFromQuery('before 1900 Royal Asiatic Society', 'Society') -> 'before 1900 Royal Asiatic'
+   *   removeKeywordFromQuery('ഹെർമൻ ഗുണ്ടർട്ട്', 'ഗുണ്ടർട്ട്') -> 'ഹെർമൻ'
+   *   removeKeywordFromQuery('"Royal Asiatic Society"', 'Asiatic') -> '"Royal Society"'
+   */
+  function removeKeywordFromQuery(rawQuery, keyword) {
+    const src = String(rawQuery || '');
+    const kw = String(keyword || '').trim();
+    if (!src.trim() || !kw) return src.replace(/\s+/g, ' ').trim();
+
+    const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    // Match whole token across ASCII and Indic/Unicode scripts without splitting inside longer words
+    const re = new RegExp(`(^|[\\s"'()[\\],;:/])(${escaped})(?=$|[\\s"'()[\\],;:/])`, 'gi');
+    let next = src.replace(re, '$1');
+    // Clean up empty quotes left after removing the only quoted term (e.g. `"Royal"` -> ``)
+    next = next
+      .replace(/"\s*"/g, '')
+      .replace(/'\s*'/g, '')
+      .replace(/"\s+/g, '"')
+      .replace(/\s+"/g, '"')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return next;
+  }
+
   return {
     indexOcrBookPages,
     normalizeOcrPage,
@@ -3462,6 +3492,7 @@
     groupSimilarItems,
     emptyFilter,
     parseWithGrammar,
+    removeKeywordFromQuery,
     serializeAnnotations,
     parseAnnotations,
     serializeViewportParam,

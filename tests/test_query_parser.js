@@ -1063,4 +1063,20 @@ assert.equal(blankF.seriesLabel, '');
   );
 }
 
-console.log(`All ${cases.length + 178} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);
+// removeKeywordFromQuery: keeps input text synced when dismissing Match chips
+{
+  assert.equal(P.removeKeywordFromQuery('Royal Asiatic Society', 'Asiatic'), 'Royal Society');
+  assert.equal(P.removeKeywordFromQuery('Royal Society', 'Society'), 'Royal');
+  assert.equal(P.removeKeywordFromQuery('Royal', 'Royal'), '');
+  assert.equal(
+    P.removeKeywordFromQuery('before 1900 Royal Asiatic Society', 'Asiatic'),
+    'before 1900 Royal Society'
+  );
+  assert.equal(P.removeKeywordFromQuery('ഹെർമൻ ഗുണ്ടർട്ട്', 'ഗുണ്ടർട്ട്'), 'ഹെർമൻ');
+  assert.equal(P.removeKeywordFromQuery('"Royal Asiatic Society"', 'Asiatic'), '"Royal Society"');
+  assert.equal(P.removeKeywordFromQuery('"Royal"', 'Royal'), '');
+  // Must not corrupt longer words sharing a prefix
+  assert.equal(P.removeKeywordFromQuery('Royalty Royal', 'Royal'), 'Royalty');
+}
+
+console.log(`All ${cases.length + 186} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, prefetch, and Unicode assertions passed!`);
