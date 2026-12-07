@@ -569,4 +569,25 @@ check('New first-class archives (commons, onb, hei, erara) canonicalize URLs, re
   }
 });
 
+check('External catalog renders romanized Indic titles in native script while preserving romanization in altTitle', () => {
+  const extPath = path.join(__dirname, '..', 'data', 'external_catalog.json');
+  const ext = JSON.parse(fs.readFileSync(extPath, 'utf8'));
+  const byKey = new Map(ext.items.map((it) => [`${it.source}:${it.sourceId}`, it]));
+
+  const chak = byKey.get('commons:Chakravaka_Sandesam.djvu');
+  assert.ok(chak && chak.title === 'ചക്രവാകസന്ദേശം', `expected native Malayalam title, got ${chak && chak.title}`);
+  assert.ok(/Chakravaka Sandesam/i.test(chak.altTitle || ''), 'must preserve romanized title in altTitle');
+
+  const eap = byKey.get('eap:EAP208-1-23');
+  assert.ok(eap && /^നാമലിംഗാനുശാസനം/.test(eap.title), `expected native EAP title, got ${eap && eap.title}`);
+  assert.ok(/Namalinganushasana/i.test(eap.altTitle || ''), 'must preserve romanized EAP title in altTitle');
+
+  const ia = byKey.get('ia:Anangarangam');
+  assert.ok(ia && ia.title === 'അനംഗരംഗം', `expected native IA title, got ${ia && ia.title}`);
+
+  // Genuine English titles must remain untouched
+  const dict = byKey.get('ia:malayalamenglish01gund');
+  assert.ok(dict && dict.title === 'A Malayalam and English Dictionary');
+});
+
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

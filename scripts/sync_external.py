@@ -72,6 +72,7 @@ UA = "ArchiveAnnotatorSync/1.0 (+https://cibu.github.io/archive-annotator/)"
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GPURA_CATALOG_PATH = os.path.join(APP_DIR, "catalog_data.js")
 OUTPUT_PATH = os.path.join(APP_DIR, "data", "external_catalog.json")
+NATIVE_TITLES_CACHE_PATH = os.path.join(APP_DIR, "data", "native_titles_cache.json")
 MAX_EXTERNAL_ROWS = 12000
 
 PREFIX_YEAR_RE = re.compile(r"^\s*(1[5-9]\d{2}|20[0-2]\d)\s*(?:[-–—:.\s]|$)")
@@ -82,6 +83,13 @@ TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
 DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
 KANNADA_RE = re.compile(r"[\u0C80-\u0CFF]")
 ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
+INDIC_OR_ARABIC_RE = re.compile(r"[\u0900-\u0D7F\u0600-\u06FF]")
+IAST_DIACRITIC_RE = re.compile(r"[āīūṛṝḷḹēōṃḥṅñṭḍṇśṣḻĀĪŪṚṜḶḸĒŌṂḤṄÑṬḌṆŚṢḺ]")
+TITLE_META_SUFFIX_RE = re.compile(
+    r"(?:\s*\[[^\]]*(?:century|c\.|ad|a\.d|ce)[^\]]*\]"
+    r"|\s*\((?:EAP\d+[^)]*|MaI\d+[^)]*|CiX[^)]*|Gk[^)]*|11E[^)]*|13E[^)]*)\))+\s*$",
+    re.I,
+)
 
 LANG_MAP = {
     "mal": "ml",
@@ -2392,8 +2400,78 @@ def harvest_erara_swiss(seen_ids: set[str], gpura_keys: set[tuple[str, int | Non
   return items
 
 
+def _target_native_script(it: dict) -> str | None:
+  """Maps a Latin-titled Indic record to its natural native script."""
+  lang = str(it.get("lang") or "en").lower()
+  src = str(it.get("source") or "").lower()
+  sid = str(it.get("sourceId") or "")
+  title = str(it.get("title") or "")
+  if lang == "ml":
+    return "Malayalam"
+  if lang == "ta":
+    return "Tamil"
+  if lang == "kn":
+    return "Kannada"
+  if lang == "hi":
+    return "Devanagari"
+  if lang == "sa":
+    # Kerala palm-leaf manuscripts (BL EAP & Tübingen MaI*) are written in Malayalam script.
+    if src == "eap" or re.search(r"(?:^|\.)MaI\d", sid):
+      return "Malayalam"
+    return "Devanagari"
+  if lang == "en" and (IAST_DIACRITIC_RE.search(title) or sid == "10250468bsb"):
+    if re.search(r"(?:kannaḍa|karnāṭaka|bhāratavu|pustakavu|katheḷu|prārthaneḷu|vidyeyu|rūpavu|sūcane|tuḷu)", title, re.I):
+      return "Kannada"
+    if re.search(r"(?:malayāḷ|kēraḷ|keralolpatti|talaśśēri|kōḻikkōṭ)", title, re.I):
+      return "Malayalam"
+    if re.search(r"(?:tamiḻ|tamul)", title, re.I):
+      return "Tamil"
+    return "Devanagari"
+  return None
+
+
+def apply_native_titles(items: list[dict]) -> int:
+  """Replaces romanized Indic titles with native script from native_titles_cache.json, keeping romanization in altTitle."""
+  if not os.path.isfile(NATIVE_TITLES_CACHE_PATH):
+    return 0
+  with open(NATIVE_TITLES_CACHE_PATH, encoding="utf-8") as f:
+    cache: dict[str, str] = json.load(f)
+  script_to_lang = {"Malayalam": "ml", "Tamil": "ta", "Kannada": "kn", "Devanagari": "sa"}
+  updated = 0
+  for it in items:
+    title = str(it.get("title") or "")
+    if not title or INDIC_OR_ARABIC_RE.search(title):
+      continue
+    sc = _target_native_script(it)
+    if not sc:
+      continue
+    m_suf = TITLE_META_SUFFIX_RE.search(title)
+    suffix = m_suf.group(0) if m_suf else ""
+    core = title[: m_suf.start()].strip() if m_suf else title.strip()
+    native_core = cache.get(f"{sc}::{core}", "").strip()
+    if not native_core:
+      continue
+    old_alt = str(it.get("altTitle") or "").strip()
+    if not old_alt:
+      it["altTitle"] = core
+    elif core.lower() not in old_alt.lower():
+      it["altTitle"] = f"{core} · {old_alt}"
+    it["title"] = f"{native_core}{suffix}"
+    # Upgrade mislabeled lang='en' IAST records to their true Indic language
+    if it.get("lang") == "en" and sc in script_to_lang:
+      inferred_lang = script_to_lang[sc]
+      it["lang"] = inferred_lang
+      langs = list(it.get("langs") or [])
+      if inferred_lang not in langs:
+        langs.insert(0, inferred_lang)
+      it["langs"] = langs
+    updated += 1
+  return updated
+
+
 def main() -> None:
   apply_seeds_only = "--apply-seeds" in sys.argv
+  apply_native_only = "--apply-native-titles" in sys.argv
   enabled_sources: set[str] | None = None
   for arg in sys.argv[1:]:
     if arg.startswith("--sources="):
@@ -2417,7 +2495,7 @@ def main() -> None:
     all_items.append(entry)
   print(f"  [seed] +{len(all_items)} curated flagship records")
 
-  if apply_seeds_only and os.path.exists(OUTPUT_PATH):
+  if (apply_seeds_only or apply_native_only) and os.path.exists(OUTPUT_PATH):
     with open(OUTPUT_PATH, encoding="utf-8") as f:
       existing = json.load(f)
     for it in existing.get("items", []):
@@ -2450,12 +2528,15 @@ def main() -> None:
     if want("erara"):
       all_items.extend(harvest_erara_swiss(seen_ids, gpura_keys))
 
-  # 3. Enforce strict dual-PD CI gate & hard cap
+  # 3. Enforce strict dual-PD CI gate, apply native-script titles & hard cap
   validated = [
       it for it in all_items if it.get("pdBasis") in {"gov-pre1941", "pre1901", "pre1931", "allowlist"}
   ]
   if len(validated) != len(all_items):
     raise SystemExit("PD gate failure: item missing valid pdBasis")
+
+  native_updated = apply_native_titles(validated)
+  print(f"  [native-titles] converted {native_updated} romanized Indic titles to native script")
 
   validated.sort(key=lambda x: (x.get("year") is None, x.get("year") or 9999, x["source"], x["sourceId"]))
   validated = validated[:MAX_EXTERNAL_ROWS]

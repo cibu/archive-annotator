@@ -151,7 +151,7 @@
 
     return {
       source: 'ia',
-      title: joinMetaVal(md.title) || parsedManifest.title || item.displayTitle || id,
+      title: (!item.ephemeral && item.displayTitle) || joinMetaVal(md.title) || parsedManifest.title || item.displayTitle || id,
       year: extractYearNum(md.date || md.year) || item.year || null,
       authors: authors.length ? authors : item.authors || [],
       abstract: Array.isArray(md.description)
