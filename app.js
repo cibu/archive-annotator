@@ -4712,15 +4712,25 @@
     return `<div class="${isCard ? 'card-toc-hits' : 'toc-hit-list'}">${itemsHtml}${extraHtml}</div>`;
   }
 
+  function formatOcrSnippetHtml(rawSnippetHtml, item) {
+    const raw = String(rawSnippetHtml || '').trim();
+    if (!raw) return 'Open matching page';
+    // Skip human-proofread Wikisource snippets; clean raw auto-OCR noise on IA/hOCR/Pagefind excerpts
+    if (item && item.source === 'ws') return raw;
+    return P.cleanGarbledOcrSnippet ? P.cleanGarbledOcrSnippet(raw) : raw;
+  }
+
   function renderOcrHitsHtml(itemId, maxShow = 3, isCard = false) {
     const rec = state.ocrHitsByItem.get(String(itemId));
     if (!rec || !Array.isArray(rec.hits) || !rec.hits.length) return '';
+    const item = ITEMS_BY_ID.get(String(itemId)) || null;
     const shown = rec.hits.slice(0, maxShow);
     const itemsHtml = shown
       .map((h) => {
         const pageLbl = `p. ${h.leaf}`;
         const qAttr = escapeHtml(rec.query || h.matchedVariant || '');
-        return `<button type="button" class="toc-hit-btn ocr-hit-btn" data-open-toc-item="${escapeHtml(itemId)}" data-open-toc-leaf="${h.leaf}" data-open-toc-query="${qAttr}" title="Open directly to ${escapeHtml(pageLbl)}"><span class="toc-hit-arrow" aria-hidden="true">↳</span><span class="toc-hit-page">${escapeHtml(pageLbl)}</span><span class="ocr-hit-snippet">${h.snippetHtml || 'Open matching page'}</span></button>`;
+        const snipHtml = formatOcrSnippetHtml(h.snippetHtml, item);
+        return `<button type="button" class="toc-hit-btn ocr-hit-btn" data-open-toc-item="${escapeHtml(itemId)}" data-open-toc-leaf="${h.leaf}" data-open-toc-query="${qAttr}" title="Open directly to ${escapeHtml(pageLbl)}"><span class="toc-hit-arrow" aria-hidden="true">↳</span><span class="toc-hit-page">${escapeHtml(pageLbl)}</span><span class="ocr-hit-snippet">${snipHtml}</span></button>`;
       })
       .join('');
     const extraCount = Math.max(0, (rec.pageCountHits || rec.hits.length) - shown.length);
@@ -4762,7 +4772,7 @@
         (h) => `
           <button type="button" class="inside-hit-btn" data-open-toc-item="${escapeHtml(it.id)}" data-open-toc-leaf="${h.leaf}" data-open-toc-query="${escapeHtml(searchQuery || h.matchedVariant || '')}" title="Open directly to page ${h.leaf}">
             <span class="inside-hit-page">p. ${h.leaf}</span>
-            <span class="inside-hit-snippet">${h.snippetHtml || 'Open matching page'}</span>
+            <span class="inside-hit-snippet">${formatOcrSnippetHtml(h.snippetHtml, it)}</span>
           </button>
         `
       )

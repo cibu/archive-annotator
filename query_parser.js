@@ -3718,6 +3718,10 @@
     }
 
     if (score === 0 && pureLat.length <= 2 && digits === 0 && !OCR_COMMON_ABBREV_RE.test(core)) {
+      // Dotted initials and degree abbreviations (e.g. "M.", "D.", "Dd.", "St.") are clean
+      if (/^[A-Z\u00C0-\u00DF][a-z\u00E0-\u00FF]?\.$/.test(tok)) {
+        return { kind: 'clean', score: 0, hardSyms: 0 };
+      }
       const low = pureLat.toLowerCase();
       if (pureLat.length === 2 && /[a-z][A-Z]/.test(pureLat)) {
         return { kind: 'garble', score: 2, hardSyms };
@@ -4092,6 +4096,283 @@
     };
   }
 
+  function escapeSnippetHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  /**
+   * Cleans garbled auto-OCR symbol/script-salad noise from a single-line HTML
+   * search snippet (e.g. Pagefind excerpt or IA `inside.php` snippet) while
+   * preserving `<mark>...</mark>` highlights and escaping all non-mark HTML.
+   *
+   * Examples:
+   *   cleanGarbledOcrSnippet(':mk W I Siclcral, &lt;jo%a*.(2*$£ Siege, <mark>royal</mark> liege,\' (TT S : Ttf d’JTLO . Sieve , if £?|jj CK&gt; £$£&gt;L_» *')
+   *     -> 'Siclcral · Siege, <mark>royal</mark> liege · Sieve'
+   *   cleanGarbledOcrSnippet('&gt;. ig - | s- = BY FRANCIS BUCHANAN, M. Dd. = FELLOW OF THE <mark>ROYAL</mark> SOCIETY')
+   *     -> 'BY FRANCIS BUCHANAN, M. Dd. FELLOW OF THE <mark>ROYAL</mark> SOCIETY'
+   */
+  function cleanGarbledOcrSnippet(rawHtml) {
+    const src = String(rawHtml || '').trim();
+    if (!src) return '';
+
+    // 1. Parse sanitized `<mark>...</mark>` runs and decode HTML entities so
+    //    `&lt;`, `&gt;`, `&amp;` are scored accurately as their real characters.
+    const runs = [];
+    const markRe = /<mark\b[^>]*>([\s\S]*?)<\/mark>/gi;
+    let lastIdx = 0;
+    let m;
+    const stripTagsDecode = (s) => decodeXmlEntities(String(s || '').replace(/<[^>]+>/g, ' '));
+    while ((m = markRe.exec(src)) !== null) {
+      if (m.index > lastIdx) {
+        runs.push({ text: stripTagsDecode(src.slice(lastIdx, m.index)), marked: false });
+      }
+      runs.push({ text: stripTagsDecode(m[1]), marked: true });
+      lastIdx = m.index + m[0].length;
+    }
+    if (lastIdx < src.length) {
+      runs.push({ text: stripTagsDecode(src.slice(lastIdx)), marked: false });
+    }
+
+    // 2. Split runs into whitespace-separated tokens while keeping inline
+    //    punctuation glued to `<mark>` spans (e.g. `<mark>Fort-Royal</mark>,`).
+    const tokens = [];
+    let curParts = [];
+    const flushToken = () => {
+      if (!curParts.length) return;
+      let plain = '';
+      let hasMark = false;
+      for (let i = 0; i < curParts.length; i++) {
+        plain += curParts[i].text;
+        if (curParts[i].marked) hasMark = true;
+      }
+      if (plain) tokens.push({ plain, hasMark, parts: curParts });
+      curParts = [];
+    };
+    for (let r = 0; r < runs.length; r++) {
+      const run = runs[r];
+      const pieces = run.text.split(/(\s+)/);
+      for (let p = 0; p < pieces.length; p++) {
+        const piece = pieces[p];
+        if (!piece) continue;
+        if (/^\s+$/.test(piece)) {
+          flushToken();
+        } else {
+          curParts.push({ text: piece, marked: run.marked });
+        }
+      }
+    }
+    flushToken();
+
+    if (!tokens.length) return '';
+
+    const ctx = analyzeOcrPageScripts([tokens.map((t) => t.plain).join(' ')]);
+    const info = tokens.map((t) => {
+      if (t.hasMark) {
+        return { ...t, kind: 'strong', score: 0, hardSyms: 0 };
+      }
+      return { ...t, ...classifyOcrToken(t.plain, ctx) };
+    });
+
+    const n = info.length;
+    const isGarble = (x) => !x.hasMark && (x.kind === 'garble' || x.kind === 'sym-noise');
+
+    // 3. Build badMask over garbled tokens, absorb adjacent weak/punct tokens,
+    //    and bridge tiny non-strong/<=3-char islands caught inside garbled runs.
+    const badMask = info.map(isGarble);
+    // Standalone '=' (outside equations with numbers) is classic ABBYY rule/ornament noise
+    for (let i = 0; i < n; i++) {
+      if (!info[i].hasMark && info[i].plain === '=') {
+        const prevNum = i > 0 && info[i - 1].kind === 'num';
+        const nextNum = i + 1 < n && info[i + 1].kind === 'num';
+        if (!prevNum && !nextNum) {
+          info[i].kind = 'sym-noise';
+          info[i].score = 2;
+          badMask[i] = true;
+        }
+      }
+    }
+    for (let round = 0; round < 3; round++) {
+      for (let pass = 0; pass < 3; pass++) {
+        for (let i = 1; i < n - 1; i++) {
+          if (info[i].hasMark || badMask[i]) continue;
+          if (badMask[i - 1] && badMask[i + 1]) {
+            const coreLen = info[i].plain.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length;
+            if (info[i].kind !== 'strong' || coreLen <= 3) {
+              badMask[i] = true;
+            }
+          }
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        if (info[i].hasMark || badMask[i]) continue;
+        const prevBad = i > 0 && badMask[i - 1];
+        const nextBad = i + 1 < n && badMask[i + 1];
+        if (!prevBad && !nextBad) continue;
+        const k = info[i].kind;
+        const coreLen = info[i].plain.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length;
+        if (k === 'weak' || k === 'punct') {
+          badMask[i] = true;
+        } else if ((k === 'num' || (k === 'clean' && coreLen <= 1)) && prevBad) {
+          badMask[i] = true;
+        }
+      }
+    }
+
+    // 4. Absorb a single 1-2 char clean bridge word (e.g. "if" in "Sieve , if £?|jj CK>")
+    //    right after a delimiter ahead of a multi-garble span, and trim leading weak debris
+    //    (e.g. ":mk W I" before "Siclcral,").
+    for (let i = 1; i < n - 1; i++) {
+      if (info[i].hasMark || badMask[i] || !badMask[i + 1]) continue;
+      const coreLen = info[i].plain.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length;
+      const prevTok = info[i - 1];
+      const afterDelim =
+        prevTok.plain.endsWith(',') ||
+        prevTok.plain.endsWith(';') ||
+        prevTok.plain.endsWith(',.') ||
+        prevTok.kind === 'punct';
+      if (afterDelim && (info[i].kind === 'clean' || info[i].kind === 'num') && coreLen <= 2) {
+        let gCount = 0;
+        for (let k = i + 1; k < n && badMask[k]; k++) {
+          if (isGarble(info[k])) gCount++;
+        }
+        if (gCount >= 2) {
+          badMask[i] = true;
+          if (prevTok.kind === 'punct' && !prevTok.hasMark) badMask[i - 1] = true;
+        }
+      }
+    }
+
+    // Leading weak-only margin/fragment debris before the first real word (":mk W I")
+    let leadEnd = 0;
+    let leadHasWeak = false;
+    while (leadEnd < n && !info[leadEnd].hasMark && info[leadEnd].kind !== 'strong') {
+      const k = info[leadEnd].kind;
+      const coreLen = info[leadEnd].plain.replace(OCR_NORMAL_EDGE_PUNCT_RE, '').length;
+      if (k === 'weak' || k === 'garble' || k === 'sym-noise') leadHasWeak = true;
+      else if (k === 'clean' && coreLen > 1) break;
+      else if (k === 'num') break;
+      leadEnd++;
+    }
+    if (leadHasWeak && leadEnd > 0 && leadEnd < n) {
+      for (let i = 0; i < leadEnd; i++) badMask[i] = true;
+    }
+
+    // 5. Inspect every contiguous badMask span: keep lone minor internal prose typos
+    //    (e.g. "re~" in "from his hearers re~ muneration"), strip real garble runs
+    //    and stray symbol debris (`=`, `|`, `■`, `^`).
+    const spanKind = new Array(n).fill(0); // 0=keep, 1=drop-space (lone sym), 2=drop-sep (garbled block)
+    let idx = 0;
+    while (idx < n) {
+      if (!badMask[idx]) {
+        idx++;
+        continue;
+      }
+      const s = idx;
+      while (idx < n && badMask[idx]) idx++;
+      const e = idx;
+      const isEdge = s === 0 || e === n;
+      let garbleToks = 0;
+      let symToks = 0;
+      let maxScore = 0;
+      for (let k = s; k < e; k++) {
+        if (info[k].kind === 'garble') garbleToks++;
+        if (info[k].kind === 'sym-noise') symToks++;
+        if (info[k].score > maxScore) maxScore = info[k].score;
+      }
+      // Protect lone minor internal prose OCR typo like "re~" / "re¬" (hyphenation mark) or "Зов"
+      const isLineBreakTilde = e - s === 1 && /^[A-Za-z\u00C0-\u024F]{2,}[~¬]$/.test(info[s].plain);
+      if (
+        !isEdge &&
+        e - s === 1 &&
+        ((garbleToks === 1 && symToks === 0 && maxScore <= 3) || isLineBreakTilde)
+      ) {
+        continue;
+      }
+      const mode = !isEdge && e - s === 1 && symToks === 1 && garbleToks === 0 ? 1 : 2;
+      for (let k = s; k < e; k++) spanKind[k] = mode;
+    }
+
+    // 6. Reassemble kept segments with clean punctuation & ` · ` dividers where
+    //    internal garbled spans were removed.
+    const renderTokHtml = (tok, trimLeadPunct, trimTrailPunct) => {
+      const parts = tok.parts.map((p) => ({ ...p }));
+      if (trimLeadPunct) {
+        while (parts.length && !parts[0].marked) {
+          parts[0].text = parts[0].text.replace(/^[\s,;:\-–—<«|*^•■♦'‘’`]+/, '');
+          if (parts[0].text) break;
+          parts.shift();
+        }
+      }
+      if (trimTrailPunct) {
+        while (parts.length && !parts[parts.length - 1].marked) {
+          const last = parts[parts.length - 1];
+          last.text = last.text.replace(/[\s,;:\-–—>»|*^•■♦'‘’`]+$/, '');
+          if (last.text) break;
+          parts.pop();
+        }
+      }
+      let html = '';
+      for (let i = 0; i < parts.length; i++) {
+        const esc = escapeSnippetHtml(parts[i].text);
+        if (!esc) continue;
+        html += parts[i].marked ? `<mark>${esc}</mark>` : esc;
+      }
+      return html;
+    };
+
+    const chunks = [];
+    let i = 0;
+    while (i < n) {
+      if (spanKind[i] !== 0) {
+        let maxDropMode = 0;
+        while (i < n && spanKind[i] !== 0) {
+          if (spanKind[i] > maxDropMode) maxDropMode = spanKind[i];
+          i++;
+        }
+        if (chunks.length > 0 && i < n) {
+          chunks.push({ sep: maxDropMode === 2 ? ' · ' : ' ' });
+        }
+        continue;
+      }
+      const segStart = i;
+      while (i < n && spanKind[i] === 0) i++;
+      const segEnd = i;
+      const hadDropBefore = segStart > 0 && spanKind[segStart - 1] === 2;
+      const hadDropAfter = segEnd < n && spanKind[segEnd] === 2;
+      const rendered = [];
+      for (let k = segStart; k < segEnd; k++) {
+        const html = renderTokHtml(
+          info[k],
+          hadDropBefore && k === segStart,
+          hadDropAfter && k === segEnd - 1
+        );
+        if (html) rendered.push(html);
+      }
+      if (rendered.length) {
+        chunks.push({ html: rendered.join(' ') });
+      }
+    }
+
+    // Collapse any adjacent or trailing separators cleanly
+    let out = '';
+    let pendingSep = '';
+    for (let c = 0; c < chunks.length; c++) {
+      if (chunks[c].sep) {
+        if (out) pendingSep = pendingSep === ' · ' ? ' · ' : chunks[c].sep;
+      } else if (chunks[c].html) {
+        out += (out ? pendingSep || ' ' : '') + chunks[c].html;
+        pendingSep = '';
+      }
+    }
+
+    return out.trim() || src;
+  }
+
   return {
     indexOcrBookPages,
     normalizeOcrPage,
@@ -4101,6 +4382,7 @@
     analyzeOcrPageScripts,
     cleanGarbledOcrLine,
     cleanGarbledOcrPage,
+    cleanGarbledOcrSnippet,
     describeUnicodeChars,
     computePrefetchPlan,
     parseOcrTeiPages,

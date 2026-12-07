@@ -1217,6 +1217,40 @@ assert.equal(blankF.seriesLabel, '');
   assert.deepEqual(dictRes.page.lines[0].bbox, [408, 764, 721, 83]);
   assert.equal(dictRes.page.lines[0].text, 'Sieve');
   assert.equal(dictRaw.lines[0].text, 'Sieve , if £?|jj CK> £$£>L_» *');
+
+  // cleanGarbledOcrSnippet: cleans Pagefind / inside.php listing excerpts while preserving <mark> and escaping HTML
+  assert.equal(
+    P.cleanGarbledOcrSnippet(
+      ':mk W I Siclcral, &lt;jo%a*.(2*$£ &lt;rW«t»5«* ©35«5 Siege, (Qs$#;a&gt;f*&gt;«. 7 i J» foyfiege, ^f5^*£»9;L_tGUfr©«6j50®;. Siege, <mark>royal</mark> liege,\' (TT S : Ttf d’JTLO . Sieve , if £?|jj CK&gt; £$£&gt;L_» *'
+    ),
+    'Siclcral · Siege · foyfiege · Siege, <mark>royal</mark> liege · Sieve'
+  );
+  assert.equal(
+    P.cleanGarbledOcrSnippet(
+      '&gt;. ig - | s- = BY FRANCIS BUCHANAN, M. Dd. = FELLOW OF THE <mark>ROYAL</mark> SOCIETY'
+    ),
+    'BY FRANCIS BUCHANAN, M. Dd. FELLOW OF THE <mark>ROYAL</mark> SOCIETY'
+  );
+  assert.equal(
+    P.cleanGarbledOcrSnippet(
+      'from his hearers re~ muneration in the shape of 100,000 cows, 1000 elephants and other <mark>royal</mark> donations. 14.'
+    ),
+    'from his hearers re~ muneration in the shape of 100,000 cows, 1000 elephants and other <mark>royal</mark> donations. 14.'
+  );
+  assert.equal(
+    P.cleanGarbledOcrSnippet(
+      'ыў бет ber ri өл) ощ Lotg-&amp; air шт From inked impressions of <mark>Tiruvalla</mark> plates (BGT 5 5 ao MENOS'
+    ),
+    'From inked impressions of <mark>Tiruvalla</mark> plates · MENOS'
+  );
+  assert.equal(
+    P.cleanGarbledOcrSnippet('സർ ഐസക് <mark>ന്യൂട്ടൻ</mark> ഭൂഗുരുത്വാകർഷണ നിയമം ആവിഷ്കരിച്ചു.'),
+    'സർ ഐസക് <mark>ന്യൂട്ടൻ</mark> ഭൂഗുരുത്വാകർഷണ നിയമം ആവിഷ്കരിച്ചു.'
+  );
+  assert.equal(
+    P.cleanGarbledOcrSnippet('<img src=x onerror=alert(1)> <mark>Royal</mark> &lt;script&gt;x&lt;/script&gt; Society'),
+    '<mark>Royal</mark> · Society'
+  );
 }
 
-console.log(`All ${cases.length + 216} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, pinch-zoom, garbled-OCR, prefetch, and Unicode assertions passed!`);
+console.log(`All ${cases.length + 222} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, pinch-zoom, garbled-OCR, prefetch, and Unicode assertions passed!`);
