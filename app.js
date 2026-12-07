@@ -7371,8 +7371,6 @@
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M5.2 4.8 8 2l2.8 2.8M5.2 11.2 8 14l2.8-2.8"/></svg>';
     const ICO_ANNOT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z"/></svg>';
-    const ICO_ENHANCE =
-      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11A5.5 5.5 0 0 0 8 2.5Z" fill="currentColor" stroke="none"/></svg>';
     const ICO_FS_ENTER =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
     const ICO_FS_EXIT =
@@ -7427,9 +7425,6 @@
                 </button>
               </div>
               <span class="doc-bar-sep doc-tools-sep" aria-hidden="true"></span>
-              <button type="button" class="doc-tool-btn doc-enhance-btn" id="doc-enhance-btn" aria-pressed="false" title="Sharpen and boost contrast for faint ink or palm-leaf scans">
-                ${ICO_ENHANCE}<span>Enhance</span>
-              </button>
               <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Open annotation tools (Box, Underline, Arrow, Text, U+ Chars; shortcuts B/U/A/T/C)">
                 ${ICO_ANNOT}<span>Annotate</span>
                 <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
@@ -7564,7 +7559,6 @@
     const moreBtn = container.querySelector('#doc-more-btn');
     const moreMenu = container.querySelector('#doc-more-menu');
     const stripToggleBtn = container.querySelector('#doc-strip-toggle-btn');
-    const enhanceBtn = container.querySelector('#doc-enhance-btn');
     const annotToggleBtn = container.querySelector('#doc-annot-toggle');
     const annotBadgeEl = container.querySelector('#doc-annot-badge');
     const annotBarEl = container.querySelector('#doc-annot-bar');
@@ -12095,21 +12089,6 @@
     zoomOutBtn.addEventListener('click', () => applyZoom(stepZoomPct(zoomPct, -1)));
     zoomInBtn.addEventListener('click', () => applyZoom(stepZoomPct(zoomPct, 1)));
     zoomFitBtn.addEventListener('click', toggleFitMode);
-
-    let scanEnhanced = false;
-    if (enhanceBtn && surfaceEl) {
-      enhanceBtn.addEventListener('click', () => {
-        scanEnhanced = !scanEnhanced;
-        surfaceEl.classList.toggle('is-enhanced', scanEnhanced);
-        enhanceBtn.classList.toggle('is-active', scanEnhanced);
-        enhanceBtn.setAttribute('aria-pressed', String(scanEnhanced));
-        showViewerToast(
-          scanEnhanced
-            ? 'Scan clarity enhanced (sharpen + contrast)'
-            : 'Original scan view restored'
-        );
-      });
-    }
 
     stageEl.addEventListener(
       'scroll',

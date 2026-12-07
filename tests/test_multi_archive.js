@@ -675,4 +675,16 @@ check('Viewer layering keeps deep-zoom tiles below OCR boxes and annotation mark
   assert.ok(iOcr > iTiles && iAnnot > iOcr, 'OCR boxes and annotation SVG must follow the tile layer in the DOM');
 });
 
+check('Scan clarity filter is always applied and its SVG definition exists', () => {
+  const css = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  assert.ok(/<filter id="doc-enhance-filter"/.test(html), 'index.html must define #doc-enhance-filter');
+  // The SVG default edgeMode ("duplicate") stalls zooming for minutes on machines without a GPU.
+  assert.ok(/<feConvolveMatrix[^>]*edgeMode="none"/.test(html), 'clarity filter convolution must use edgeMode="none"');
+  assert.ok(css.includes('filter: url(#doc-enhance-filter)'), 'style.css must apply the clarity filter');
+  assert.ok(!css.includes('.is-enhanced'), 'clarity filter must not be gated behind a toggle class');
+  assert.ok(!app.includes('doc-enhance-btn'), 'the Enhance toggle button must be gone');
+});
+
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

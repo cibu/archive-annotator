@@ -5018,7 +5018,6 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 .doc-viewer-section.is-native-pdf .doc-zoom-sep,
 .doc-viewer-section.is-native-pdf .doc-tools-sep,
 .doc-viewer-section.is-native-pdf .doc-bar-ocr-group,
-.doc-viewer-section.is-native-pdf .doc-enhance-btn,
 .doc-viewer-section.is-native-pdf .doc-annot-toggle,
 .doc-viewer-section.is-native-pdf .doc-ocr-search-wrap,
 .doc-viewer-section.is-native-pdf .doc-annot-bar {
@@ -5393,26 +5392,26 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   scrollbar-color: var(--line-strong) transparent;
 }
 
-/* Dark-mode archival scan glare attenuation (preserves true ink/stamp hues; excludes SVG/HTML annotations) */
-[data-theme="dark"] .iiif-zoom-img,
-[data-theme="dark"] .doc-iiif-tile-layer,
-[data-theme="dark"] .doc-pdf-canvas,
-[data-theme="dark"] .iiif-thumb-img {
-  filter: brightness(0.84) contrast(1.06) sepia(0.06);
-}
-
-/* Optional GPU optical sharpening + contrast enhancement for faint ink & palm-leaf scans.
-   Applied to the composited .doc-iiif-tile-layer container (not individual tiles) to prevent edge seams. */
-.doc-page-surface.is-enhanced .iiif-zoom-img,
-.doc-page-surface.is-enhanced .doc-iiif-tile-layer,
-.doc-page-surface.is-enhanced .doc-pdf-canvas {
+/* Always-on scan clarity: GPU unsharp-mask sharpening plus a gentle contrast lift
+   (#doc-enhance-filter in index.html). It is deterministic, so it never changes letter shapes.
+   On the tile overlay it is applied to the composited layer (never to individual tiles, which
+   would leave 1px seams), and only while the layer actually holds tiles. */
+.iiif-zoom-img,
+.doc-iiif-tile-layer:not(:empty),
+.doc-pdf-canvas {
   filter: url(#doc-enhance-filter);
 }
 
-[data-theme="dark"] .doc-page-surface.is-enhanced .iiif-zoom-img,
-[data-theme="dark"] .doc-page-surface.is-enhanced .doc-iiif-tile-layer,
-[data-theme="dark"] .doc-page-surface.is-enhanced .doc-pdf-canvas {
+/* Dark mode adds archival scan glare attenuation on top (preserves true ink/stamp hues;
+   excludes SVG/HTML annotations) */
+[data-theme="dark"] .iiif-zoom-img,
+[data-theme="dark"] .doc-iiif-tile-layer:not(:empty),
+[data-theme="dark"] .doc-pdf-canvas {
   filter: url(#doc-enhance-filter) brightness(0.86) contrast(1.06) sepia(0.05);
+}
+
+[data-theme="dark"] .iiif-thumb-img {
+  filter: brightness(0.84) contrast(1.06) sepia(0.06);
 }
 
 /* Native IIIF deep-zoom tile overlay. Layering contract (annotations broke when this was wrong):
