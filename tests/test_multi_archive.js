@@ -482,6 +482,11 @@ check('PagefindSearch parses #p-N anchors, sanitizes snippet HTML, and rejects r
     PagefindSearch.sanitizeSnippetHtml('hello <mark>Royal</mark> <script>alert(1)</script> Society'),
     'hello <mark>Royal</mark> alert(1) Society'
   );
+  // Must decode Pagefind's pre-escaped entities without double-escaping while staying XSS-safe
+  assert.equal(
+    PagefindSearch.sanitizeSnippetHtml('n &gt;t bom &amp; &lt;img src=x&gt; <mark>Royal</mark>'),
+    'n &gt;t bom &amp; &lt;img src=x&gt; <mark>Royal</mark>'
+  );
   // Must block noisy partial-prefix fallback (Thiruvalla matching OCR garbage "th«ir")
   assert.equal(PagefindSearch.snippetMatchesQuery('are <mark>th«ir</mark> Slaves', 'Thiruvalla', false), false);
   // Must allow diacritic-folded exact/prefix matches and Malayalam agglutinative suffixes

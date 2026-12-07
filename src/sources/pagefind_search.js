@@ -101,8 +101,20 @@
     return 1;
   }
 
+  function decodeBasicEntities(s) {
+    return String(s ?? '')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#(?:39|x27);/gi, "'")
+      .replace(/&amp;/gi, '&');
+  }
+
   /**
    * Sanitizes Pagefind excerpt HTML so only `<mark>` / `</mark>` tags survive.
+   * Decodes Pagefind's pre-escaped entities (`&gt;`, `&amp;`, etc.) before
+   * re-escaping so raw text like `>` never double-escapes into `&gt;` while
+   * remaining strictly XSS-safe.
    */
   function sanitizeSnippetHtml(rawHtml) {
     const OPEN = '__AA_PF_MARK_OPEN__';
@@ -113,7 +125,7 @@
       .replace(/<[^>]+>/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-    return escapeHtml(stripped)
+    return escapeHtml(decodeBasicEntities(stripped))
       .replace(new RegExp(OPEN, 'g'), '<mark>')
       .replace(new RegExp(CLOSE, 'g'), '</mark>');
   }

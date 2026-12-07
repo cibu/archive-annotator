@@ -470,6 +470,10 @@
     expandedSeriesFull: new Set(),
     seriesYearFilter: new Map(),
     tocHitsByItem: new Map(),
+    ocrHitsQuery: '',
+    ocrHitsByItem: new Map(),
+    ocrHitsPending: false,
+    ocrHitsMeta: null,
     insideSearchPanelOpen: false,
     insideSearchAborts: new Map(),
     untypedMatchesCount: 0,
@@ -2173,7 +2177,12 @@
     if (normAuthor || normKeywords.length > 0 || excAuthorKeys.size > 0) {
       ensureAllPhoneticsSync();
     }
-    return { rawAuthor, normAuthor, rawKeywords, normKeywords, excAuthorKeys };
+    const ocrQueryKey = rawKeywords.join(' ').trim();
+    const ocrHitsMap =
+      ocrQueryKey && state.ocrHitsQuery === ocrQueryKey && state.ocrHitsByItem.size > 0
+        ? state.ocrHitsByItem
+        : null;
+    return { rawAuthor, normAuthor, rawKeywords, normKeywords, excAuthorKeys, ocrQueryKey, ocrHitsMap };
   }
 
   function itemMatchesCore(item, f, ctx, ignoreFacet) {
@@ -2268,18 +2277,26 @@
 
       if (!allMetaMatched) {
         const tocList = TOC_BY_ID.get(item.id);
-        if (!tocList || !ContentSearch) return false;
-        const tocEval = ContentSearch.evaluateTocForKeywords(
-          tocList,
-          ctx.rawKeywords,
-          ctx.normKeywords,
-          metaMatched,
-          P
-        );
-        if (!tocEval.matched) return false;
-        if (ctx.tocHitsMap && tocEval.hits.length) {
-          ctx.tocHitsMap.set(item.id, tocEval.hits);
+        let matchedViaContent = false;
+        if (tocList && ContentSearch) {
+          const tocEval = ContentSearch.evaluateTocForKeywords(
+            tocList,
+            ctx.rawKeywords,
+            ctx.normKeywords,
+            metaMatched,
+            P
+          );
+          if (tocEval.matched) {
+            matchedViaContent = true;
+            if (ctx.tocHitsMap && tocEval.hits.length) {
+              ctx.tocHitsMap.set(item.id, tocEval.hits);
+            }
+          }
         }
+        if (!matchedViaContent && ctx.ocrHitsMap && ctx.ocrHitsMap.has(String(item.id))) {
+          matchedViaContent = true;
+        }
+        if (!matchedViaContent) return false;
       } else if (ctx.tocHitsMap && ContentSearch && TOC_BY_ID.has(item.id)) {
         // When metadata already matched all keywords, only surface TOC pills for
         // keywords beyond the parent series name itself (avoids noisy pills when
@@ -2614,6 +2631,17 @@
 
   function executeFilter(persist = true, opts = {}) {
     const f = normalizeFilterState(state.filter);
+    const ocrQueryKey = f.keywords.filter(Boolean).join(' ').trim();
+    if (!ocrQueryKey || ocrQueryKey !== state.ocrHitsQuery) {
+      if (state.ocrHitsByItem.size > 0) state.ocrHitsByItem = new Map();
+      state.ocrHitsQuery = '';
+      state.ocrHitsMeta = null;
+      if (!ocrQueryKey) {
+        state.ocrHitsPending = false;
+        scheduleCatalogPagefindSearch('');
+      }
+    }
+
     const ctx = compileFilterContext(f);
     const tocHitsMap = new Map();
     ctx.tocHitsMap = tocHitsMap;
@@ -2649,6 +2677,34 @@
     const coalescedMatched = P.coalesceEditionCopies(matched);
     const coalescedNonYear = P.coalesceEditionCopies(nonYearMatched);
 
+    // Preserve OCR hits attached to secondary copies folded into a primary edition row
+    if (ctx.ocrHitsMap && ctx.ocrHitsMap.size > 0) {
+      for (let i = 0; i < coalescedMatched.length; i++) {
+        const it = coalescedMatched[i];
+        if (!ctx.ocrHitsMap.has(String(it.id)) && Array.isArray(it.copies)) {
+          const hitCopy = it.copies.find((c) => c && ctx.ocrHitsMap.has(String(c.id)));
+          if (hitCopy) {
+            ctx.ocrHitsMap.set(String(it.id), ctx.ocrHitsMap.get(String(hitCopy.id)));
+          }
+        }
+      }
+    }
+
+    // If metadata + TOC found no items for a keyword query, automatically query the
+    // static Pagefind OCR shard so hits populate the exact same sortable catalog table.
+    const shouldTriggerOcr =
+      !opts.skipOcrTrigger &&
+      Boolean(ocrQueryKey) &&
+      Boolean(PagefindSearch) &&
+      coalescedNonYear.length === 0 &&
+      state.ocrHitsQuery !== ocrQueryKey;
+    if (shouldTriggerOcr) {
+      state.ocrHitsPending = true;
+      scheduleCatalogPagefindSearch(ocrQueryKey);
+    } else if (!ocrQueryKey || coalescedNonYear.length > 0 || state.ocrHitsQuery === ocrQueryKey) {
+      state.ocrHitsPending = false;
+    }
+
     state.untypedMatchesCount = extraUntyped;
     state.tocHitsByItem = tocHitsMap;
     state.rawMatchedItems = matched;
@@ -2656,12 +2712,16 @@
     state.matchedItems = f.limit ? coalescedMatched.slice(0, f.limit) : coalescedMatched;
     state.groupedRows = P.groupSimilarItems(state.matchedItems);
     applySortAndColumns();
-    // Auto-expand folded series when section/TOC matches were found inside a small
-    // result set so matching chapters/inscriptions appear immediately without extra clicks.
-    if (tocHitsMap.size > 0 && state.groupedRows.length <= 4) {
+    // Auto-expand folded series when section/TOC or OCR full-text matches were found inside
+    // a small result set so matching chapters/pages appear immediately without extra clicks.
+    const activeOcrMap = ctx.ocrHitsMap;
+    if ((tocHitsMap.size > 0 || (activeOcrMap && activeOcrMap.size > 0)) && state.groupedRows.length <= 5) {
       for (let i = 0; i < state.groupedRows.length; i++) {
         const g = state.groupedRows[i];
-        if (g.items.length > 1 && g.items.some((x) => tocHitsMap.has(x.id))) {
+        if (
+          g.items.length > 1 &&
+          g.items.some((x) => tocHitsMap.has(x.id) || (activeOcrMap && activeOcrMap.has(String(x.id))))
+        ) {
           state.expandedSeries.add(g.key);
         }
       }
@@ -4641,6 +4701,25 @@
     return `<div class="${isCard ? 'card-toc-hits' : 'toc-hit-list'}">${itemsHtml}${extraHtml}</div>`;
   }
 
+  function renderOcrHitsHtml(itemId, maxShow = 3, isCard = false) {
+    const rec = state.ocrHitsByItem.get(String(itemId));
+    if (!rec || !Array.isArray(rec.hits) || !rec.hits.length) return '';
+    const shown = rec.hits.slice(0, maxShow);
+    const itemsHtml = shown
+      .map((h) => {
+        const pageLbl = `p. ${h.leaf}`;
+        const qAttr = escapeHtml(rec.query || h.matchedVariant || '');
+        return `<button type="button" class="toc-hit-btn ocr-hit-btn" data-open-toc-item="${escapeHtml(itemId)}" data-open-toc-leaf="${h.leaf}" data-open-toc-query="${qAttr}" title="Open directly to ${escapeHtml(pageLbl)}"><span class="toc-hit-arrow" aria-hidden="true">↳</span><span class="toc-hit-page">${escapeHtml(pageLbl)}</span><span class="ocr-hit-snippet">${h.snippetHtml || 'Open matching page'}</span></button>`;
+      })
+      .join('');
+    const extraCount = Math.max(0, (rec.pageCountHits || rec.hits.length) - shown.length);
+    const extraHtml =
+      extraCount > 0
+        ? `<span class="toc-hit-more">+${extraCount} more matching ${extraCount === 1 ? 'page' : 'pages'}</span>`
+        : '';
+    return `<div class="${isCard ? 'card-toc-hits' : 'toc-hit-list'}">${itemsHtml}${extraHtml}</div>`;
+  }
+
   function isItemFullTextSearchable(it) {
     if (!it) return false;
     if (it.source === 'ia' || it.source === 'ws') return true;
@@ -4700,66 +4779,72 @@
     return null;
   }
 
-  let emptyPfTimer = null;
+  let catalogPfTimer = null;
 
-  function scheduleEmptyPagefindSearch(rawQuery) {
-    if (emptyPfTimer) {
-      clearTimeout(emptyPfTimer);
-      emptyPfTimer = null;
+  function scheduleCatalogPagefindSearch(rawQuery) {
+    if (catalogPfTimer) {
+      clearTimeout(catalogPfTimer);
+      catalogPfTimer = null;
     }
-    abortInsideSearch('empty-pf');
+    abortInsideSearch('catalog-pf');
     const clean = String(rawQuery || '').trim();
     if (!clean || !PagefindSearch) return;
 
-    emptyPfTimer = setTimeout(async () => {
-      emptyPfTimer = null;
-      const statusEl = document.getElementById('empty-pf-status');
-      const resultsEl = document.getElementById('empty-pf-results');
-      if (!statusEl || !resultsEl || state.query.trim() !== clean) return;
+    catalogPfTimer = setTimeout(async () => {
+      catalogPfTimer = null;
+      const curKey = (state.filter.keywords || []).filter(Boolean).join(' ').trim();
+      if (curKey !== clean) return;
 
       const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-      if (ctrl) state.insideSearchAborts.set('empty-pf', ctrl);
-      statusEl.textContent = `Searching full OCR text index for “${clean}”…`;
+      if (ctrl) state.insideSearchAborts.set('catalog-pf', ctrl);
 
       try {
         const res = await PagefindSearch.search(clean, {
           signal: ctrl ? ctrl.signal : undefined,
           resolveItem: resolvePagefindItem,
-          maxBooks: 15,
+          maxBooks: 40,
           maxSnippetsPerBook: 4,
         });
         if (ctrl && ctrl.signal.aborted) return;
-        if (!document.body.contains(resultsEl)) return;
-        if (!res || !res.available) {
-          statusEl.textContent = '';
-          resultsEl.classList.add('is-hidden');
-          return;
+        const latestKey = (state.filter.keywords || []).filter(Boolean).join(' ').trim();
+        if (latestKey !== clean) return;
+
+        const nextMap = new Map();
+        if (res && res.available && Array.isArray(res.results)) {
+          for (let i = 0; i < res.results.length; i++) {
+            const br = res.results[i];
+            if (!br || !br.item || !br.item.id) continue;
+            nextMap.set(String(br.item.id), {
+              query: clean,
+              totalHits: br.totalHits || br.hits.length,
+              pageCountHits: br.pageCountHits || br.hits.length,
+              hits: br.hits || [],
+            });
+          }
         }
-        if (!res.results.length) {
-          statusEl.textContent = `0 matches in ${res.indexedBooks} indexed OCR volumes (${res.elapsedMs}ms). Try Wikisource or Internet Archive full text below.`;
-          resultsEl.classList.add('is-hidden');
-          return;
-        }
-        const totalPages = res.results.reduce((acc, r) => acc + r.pageCountHits, 0);
-        const variantHint =
-          res.matchedVariants && res.matchedVariants.length && res.matchedVariants[0].toLowerCase() !== clean.toLowerCase()
-            ? ` (matched “${res.matchedVariants[0]}”)`
-            : '';
-        statusEl.textContent = `Found ${totalPages} matching ${totalPages === 1 ? 'page' : 'pages'} across ${res.results.length} of ${res.indexedBooks} indexed OCR volumes${variantHint} (${res.elapsedMs}ms)`;
-        resultsEl.innerHTML = res.results
-          .map((bookRes) => renderInsideBookMatchCardHtml(bookRes, clean))
-          .join('');
-        resultsEl.classList.remove('is-hidden');
+        state.ocrHitsQuery = clean;
+        state.ocrHitsByItem = nextMap;
+        state.ocrHitsPending = false;
+        state.ocrHitsMeta =
+          res && res.available
+            ? {
+                indexedBooks: res.indexedBooks,
+                elapsedMs: res.elapsedMs,
+                matchedVariants: res.matchedVariants || [],
+              }
+            : null;
+        executeFilter(false, { preserveLimit: true, skipOcrTrigger: true });
       } catch (err) {
         if (!err || err.name !== 'AbortError') {
-          if (statusEl) statusEl.textContent = '';
+          state.ocrHitsPending = false;
+          renderResults();
         }
       } finally {
-        if (state.insideSearchAborts.get('empty-pf') === ctrl) {
-          state.insideSearchAborts.delete('empty-pf');
+        if (state.insideSearchAborts.get('catalog-pf') === ctrl) {
+          state.insideSearchAborts.delete('catalog-pf');
         }
       }
-    }, 160);
+    }, 140);
   }
 
   async function runLiveInsideSearch({ items, query, resultsEl, statusEl, stopBtn, slotKey, useGlobalIndex }) {
@@ -5020,6 +5105,7 @@
         : '<span class="cell-empty">—</span>';
     const authorsHtml = renderClickableAuthorsHtml(it.authors, hlTerms);
     const tocHitsHtml = renderTocHitsHtml(it.id, hlTerms, 3, false);
+    const ocrHitsHtml = renderOcrHitsHtml(it.id, 3, false);
     const typeLabel = P.MEDIA_TYPE_LABELS[it.type] || it.type;
     const langLabel = P.LANGUAGE_LABELS[it.lang] || it.lang;
 
@@ -5033,7 +5119,7 @@
               !colFlags.hasAuthor && authorsHtml
                 ? `<div class="row-authors">${authorsHtml}</div>`
                 : ''
-            }${tocHitsHtml}</td>`;
+            }${tocHitsHtml}${ocrHitsHtml}</td>`;
           case 'author':
             return authorsHtml
               ? `<td class="col-author">${authorsHtml}</td>`
@@ -5152,14 +5238,21 @@
     const langLabel = formatGroupPrimaryLang(group);
     const leadItem = group.items.find((x) => x.thumbMedium) || group.items[0];
     let groupTocMatchCount = 0;
+    let groupOcrMatchCount = 0;
     for (let i = 0; i < group.items.length; i++) {
-      const h = state.tocHitsByItem.get(group.items[i].id);
+      const gid = String(group.items[i].id);
+      const h = state.tocHitsByItem.get(gid);
       if (h) groupTocMatchCount += h.length;
+      const oh = state.ocrHitsByItem.get(gid);
+      if (oh) groupOcrMatchCount += oh.pageCountHits || oh.hits.length;
     }
     const seriesTocPillHtml =
-      groupTocMatchCount > 0
+      (groupTocMatchCount > 0
         ? `<span class="series-toc-pill">${groupTocMatchCount} ${groupTocMatchCount === 1 ? 'section match' : 'section matches'}</span>`
-        : '';
+        : '') +
+      (groupOcrMatchCount > 0
+        ? `<span class="series-toc-pill">${groupOcrMatchCount} ${groupOcrMatchCount === 1 ? 'text match' : 'text matches'}</span>`
+        : '');
 
     const parentCells = cols
       .map((col) => {
@@ -5229,6 +5322,7 @@
         const subTitle = P.stripLeadingYearPrefix(subTitleRaw, it.year);
         const childAuthorsHtml = renderClickableAuthorsHtml(it.authors, hlTerms);
         const childTocHtml = renderTocHitsHtml(it.id, hlTerms, 3, false);
+        const childOcrHtml = renderOcrHitsHtml(it.id, 3, false);
         const typeLbl = P.MEDIA_TYPE_LABELS[it.type] || it.type;
         const langLbl = P.LANGUAGE_LABELS[it.lang] || it.lang;
 
@@ -5240,7 +5334,7 @@
               case 'title':
                 return `<td class="col-title">
                   <div class="series-child-title"><span class="row-title-text" data-peek-id="${escapeHtml(it.id)}">${formatHighlightedScriptHtml(subTitle, hlTerms)}</span>${renderTitleExtArrow(it)}</div>
-                  ${!colFlags.hasAuthor && childAuthorsHtml ? `<div class="row-authors">${childAuthorsHtml}</div>` : ''}${childTocHtml}
+                  ${!colFlags.hasAuthor && childAuthorsHtml ? `<div class="row-authors">${childAuthorsHtml}</div>` : ''}${childTocHtml}${childOcrHtml}
                 </td>`;
               case 'author':
                 return childAuthorsHtml
@@ -5342,9 +5436,13 @@
           const cardTocHtml = isSeries
             ? (() => {
                 const hitItem = g.items.find((x) => state.tocHitsByItem.has(x.id));
-                return hitItem ? renderTocHitsHtml(hitItem.id, hlTerms, 2, true) : '';
+                const ocrItem = g.items.find((x) => state.ocrHitsByItem.has(String(x.id)));
+                return (
+                  (hitItem ? renderTocHitsHtml(hitItem.id, hlTerms, 2, true) : '') +
+                  (ocrItem ? renderOcrHitsHtml(ocrItem.id, 2, true) : '')
+                );
               })()
-            : renderTocHitsHtml(lead.id, hlTerms, 2, true);
+            : renderTocHitsHtml(lead.id, hlTerms, 2, true) + renderOcrHitsHtml(lead.id, 2, true);
           return `
             <article class="book-card${isSeries ? ' is-series-card' : ''}" data-item-id="${escapeHtml(lead.id)}" tabindex="0">
               <div class="cover-box">
@@ -5380,7 +5478,7 @@
         ]
           .filter(Boolean)
           .join(' · ');
-        const cardTocHtml = renderTocHitsHtml(it.id, hlTerms, 2, true);
+        const cardTocHtml = renderTocHitsHtml(it.id, hlTerms, 2, true) + renderOcrHitsHtml(it.id, 2, true);
         return `
           <article class="book-card" data-item-id="${escapeHtml(it.id)}" tabindex="0">
             <div class="cover-box">
@@ -5651,7 +5749,9 @@
       state.grouped && totalGroups < totalItems
         ? ` · <span class="results-num">${totalGroups.toLocaleString()}</span> ${totalGroups === 1 ? 'group' : 'groups'}`
         : '';
-    elResultsDesc.innerHTML = `${escapeHtml(typeDesc)}${groupNote}`;
+    const hasOcrMatches = totalItems > 0 && state.ocrHitsByItem.size > 0;
+    const ocrNote = hasOcrMatches ? ' · <span class="results-ocr-tag">from OCR text</span>' : '';
+    elResultsDesc.innerHTML = `${escapeHtml(typeDesc)}${groupNote}${ocrNote}`;
 
     if (f.types.length > 0 && state.untypedMatchesCount > 0) {
       elBtnUntyped.classList.remove('is-hidden');
@@ -5701,18 +5801,35 @@
     const iaFtsUrl = emptyQueryText
       ? `https://archive.org/search?query=${encodeURIComponent(emptyQueryText)}&sin=TXT`
       : '';
+    const ocrIndexedNote =
+      state.ocrHitsMeta && state.ocrHitsMeta.indexedBooks
+        ? `0 matches in ${state.ocrHitsMeta.indexedBooks} indexed OCR volumes (${state.ocrHitsMeta.elapsedMs}ms). `
+        : '';
     const emptyWsFallbackHtml =
       emptyQueryText && (ContentSearch || PagefindSearch)
         ? `<div class="empty-ws-search-wrap">
-             <div id="empty-pf-status" class="inside-search-status" aria-live="polite"></div>
-             <div id="empty-pf-results" class="inside-search-results is-hidden" style="width:100%;max-width:760px;text-align:left"></div>
              <div class="empty-ws-btn-row" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:6px">
                <button type="button" class="btn-secondary" id="btn-empty-ws-search">Search “${escapeHtml(emptyQueryText)}” inside Malayalam Wikisource texts</button>
                <a class="btn-secondary" href="${escapeHtml(iaFtsUrl)}" target="_blank" rel="noopener noreferrer" title="Search full book text across Internet Archive (paste any result URL into Open URL to read & annotate here)">Search inside Internet Archive texts ↗</a>
              </div>
-             <div class="inside-search-status" style="white-space:normal;max-width:620px;line-height:1.45">Tip: the main bar searches titles, authors, indexed Tables of Contents, and indexed OCR full text. For books not yet in the OCR index, narrow to a series or up to 80 volumes and use <strong>Search inside volumes</strong>.</div>
+             <div class="inside-search-status" style="white-space:normal;max-width:620px;line-height:1.45">${escapeHtml(ocrIndexedNote)}Tip: the main bar searches titles, authors, indexed Tables of Contents, and indexed OCR full text. For books not yet in the OCR index, narrow to a series or up to 80 volumes and use <strong>Search inside volumes</strong>.</div>
              <div id="empty-ws-status" class="inside-search-status" aria-live="polite"></div>
              <div id="empty-ws-results" class="inside-search-results is-hidden" style="width:100%;max-width:760px;text-align:left"></div>
+           </div>`
+        : '';
+
+    const ocrFooterInnerHtml =
+      hasOcrMatches && emptyQueryText
+        ? `<div class="empty-ws-search-wrap" style="width:100%">
+             <div class="ocr-results-note">
+               <span>Matched inside full OCR text (${state.ocrHitsMeta ? `${state.ocrHitsMeta.indexedBooks} indexed volumes · ${state.ocrHitsMeta.elapsedMs}ms` : 'indexed OCR'}).</span>
+               <span class="ocr-results-note-actions">
+                 <button type="button" class="btn-secondary" id="btn-empty-ws-search">Also search Malayalam Wikisource</button>
+                 <a class="btn-secondary" href="${escapeHtml(iaFtsUrl)}" target="_blank" rel="noopener noreferrer">Internet Archive full text ↗</a>
+               </span>
+             </div>
+             <div id="empty-ws-status" class="inside-search-status" aria-live="polite"></div>
+             <div id="empty-ws-results" class="inside-search-results is-hidden" style="width:100%;margin-top:6px;text-align:left"></div>
            </div>`
         : '';
 
@@ -5722,25 +5839,33 @@
       renderTableHeader(cols);
 
       if (slice.length === 0) {
-        elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">No matching archive titles or indexed sections.${emptyWsFallbackHtml}</td></tr>`;
+        if (state.ocrHitsPending && emptyQueryText) {
+          elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">Searching full OCR text for “${escapeHtml(emptyQueryText)}”…</td></tr>`;
+        } else {
+          elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">No matching archive titles, sections, or indexed OCR texts.${emptyWsFallbackHtml}</td></tr>`;
+        }
       } else {
-        elTbody.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms);
+        const footerRow = ocrFooterInnerHtml
+          ? `<tr class="ocr-results-note-row"><td colspan="${cols.length}">${ocrFooterInnerHtml}</td></tr>`
+          : '';
+        elTbody.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms) + footerRow;
       }
     } else {
       elTableWrap.classList.add('is-hidden');
       elGridWrap.classList.remove('is-hidden');
 
       if (slice.length === 0) {
-        elGridWrap.innerHTML = `<div class="empty-state" style="grid-column:1/-1">No matching archive titles or indexed sections.${emptyWsFallbackHtml}</div>`;
+        if (state.ocrHitsPending && emptyQueryText) {
+          elGridWrap.innerHTML = `<div class="empty-state" style="grid-column:1/-1">Searching full OCR text for “${escapeHtml(emptyQueryText)}”…</div>`;
+        } else {
+          elGridWrap.innerHTML = `<div class="empty-state" style="grid-column:1/-1">No matching archive titles, sections, or indexed OCR texts.${emptyWsFallbackHtml}</div>`;
+        }
       } else {
-        elGridWrap.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms);
+        const footerBox = ocrFooterInnerHtml
+          ? `<div class="ocr-results-note-box" style="grid-column:1/-1;padding:10px 14px;border:1px solid var(--line);border-radius:var(--radius);background:color-mix(in srgb, var(--teal-l) 36%, var(--paper))">${ocrFooterInnerHtml}</div>`
+          : '';
+        elGridWrap.innerHTML = renderSliceRangeHtml(slice, cols, colFlags, hlTerms) + footerBox;
       }
-    }
-
-    if (slice.length === 0 && emptyQueryText && PagefindSearch) {
-      scheduleEmptyPagefindSearch(emptyQueryText);
-    } else {
-      scheduleEmptyPagefindSearch('');
     }
 
     state.renderedCount = slice.length;
