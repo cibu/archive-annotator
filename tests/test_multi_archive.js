@@ -208,6 +208,69 @@ check('Wikimedia Commons page URLs snap to standard width buckets', () => {
   );
 });
 
+check('computeIiifTilePlan activates native 1:1 tiles when IIIF /full/ is server-capped (e.g. BL EAP 4272px capped at 1200px)', () => {
+  const eapBase = 'https://images.eap.bl.uk/EAP208/EAP208_1_22/6.jp2';
+  // Zoomed 340% on a 4272x2848 scan where /full/ only returned 1200x800
+  const plan = Iiif.computeIiifTilePlan({
+    base: eapBase,
+    nativeW: 4272,
+    nativeH: 2848,
+    baseImgW: 1200,
+    surfaceW: 4600,
+    surfaceH: 3067,
+    dpr: 1,
+    tileSize: 1024,
+    viewLeft: 1000,
+    viewTop: 900,
+    viewRight: 2400,
+    viewBottom: 1550,
+  });
+  assert.equal(plan.active, true);
+  assert.equal(plan.scale, 1);
+  assert.equal(plan.effectiveWidth, 4272);
+  assert.ok(plan.tiles.length >= 2 && plan.tiles.length <= 12, `Expected 2..12 visible tiles, got ${plan.tiles.length}`);
+  assert.ok(plan.tiles.every((t) => t.url.startsWith(eapBase + '/') && t.url.endsWith('/0/default.jpg')));
+
+  // Edge tile clamps cleanly to exact native bounds (4272, 2848)
+  const edgePlan = Iiif.computeIiifTilePlan({
+    base: eapBase,
+    nativeW: 4272,
+    nativeH: 2848,
+    baseImgW: 1200,
+    surfaceW: 4600,
+    surfaceH: 3067,
+    dpr: 1,
+    tileSize: 1024,
+    viewLeft: 4200,
+    viewTop: 2600,
+    viewRight: 4600,
+    viewBottom: 3067,
+  });
+  const corner = edgePlan.tiles.find((t) => t.rx === 4096 && t.ry === 2048);
+  assert.ok(corner, 'Expected bottom-right clamped edge tile at rx=4096, ry=2048');
+  assert.equal(corner.rw, 176);
+  assert.equal(corner.rh, 800);
+  assert.equal(corner.outW, 176);
+
+  // Uncapped archive where baseImgW already equals nativeW should NOT tile
+  const uncapped = Iiif.computeIiifTilePlan({
+    base: 'https://api.digitale-sammlungen.de/iiif/image/v2/bsb11197081_00011',
+    nativeW: 2639,
+    nativeH: 4030,
+    baseImgW: 2639,
+    surfaceW: 4000,
+    surfaceH: 6108,
+    dpr: 1,
+    tileSize: 1024,
+    viewLeft: 0,
+    viewTop: 0,
+    viewRight: 1400,
+    viewBottom: 800,
+  });
+  assert.equal(uncapped.active, false);
+  assert.equal(uncapped.tiles.length, 0);
+});
+
 // 4. Multi-source OCR helpers (UTF-8 byte slicing & hOCR bbox parsing)
 check('sliceIaPageTexts slices multi-byte Malayalam UTF-8 bytes without splitting codepoints', () => {
   const p1 = 'മലയാളം ഒന്നാം പേജ്';

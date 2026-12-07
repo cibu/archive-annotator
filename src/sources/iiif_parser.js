@@ -429,6 +429,98 @@
     return `${base}/full/${reqW},/0/default.jpg`;
   }
 
+  /**
+   * Computes a viewport-clipped IIIF Image API region tile plan when the
+   * displayed base image (`baseImgW`) is significantly lower resolution than
+   * both the native master scan (`nativeW`) and the rendered CSS/HiDPI width
+   * (`surfaceW * dpr`) — e.g. British Library EAP's 4272px+ palm-leaf masters
+   * whose `/full/` endpoint is server-capped at 1200px wide.
+   *
+   * Returns `{ active, scale, effectiveWidth, tiles }` where each tile has
+   * exact IIIF region URL and percentage coordinates (`leftPct`, `topPct`,
+   * `widthPct`, `heightPct`) for zero-CORS DOM overlay positioning.
+   */
+  function computeIiifTilePlan(opts) {
+    const empty = { active: false, scale: 1, effectiveWidth: 0, tiles: [] };
+    if (!opts || !opts.base) return empty;
+    const cleanBase = String(opts.base).replace(/\/+$/, '');
+    const nativeW = Math.round(Number(opts.nativeW) || 0);
+    const nativeH = Math.round(Number(opts.nativeH) || 0);
+    const baseImgW = Math.round(Number(opts.baseImgW) || 0);
+    const surfaceW = Number(opts.surfaceW) || 0;
+    const surfaceH = Number(opts.surfaceH) || 0;
+    if (nativeW < 600 || nativeH < 300 || baseImgW <= 0 || surfaceW <= 0 || surfaceH <= 0) {
+      return empty;
+    }
+
+    const dpr = Math.max(1, Math.min(2, Number(opts.dpr) || 1));
+    const desiredPxW = Math.min(nativeW, Math.round(surfaceW * dpr));
+    // Only activate tiling when native master offers meaningful extra detail
+    // over the already-loaded base image AND the user's current zoom needs it.
+    if (nativeW <= baseImgW * 1.15 || desiredPxW <= baseImgW * 1.15) {
+      return empty;
+    }
+
+    const rawScale = nativeW / Math.max(1, desiredPxW);
+    const scale = rawScale >= 2 ? Math.pow(2, Math.floor(Math.log2(rawScale))) : 1;
+    const effectiveWidth = Math.round(nativeW / scale);
+    if (effectiveWidth <= baseImgW * 1.12) {
+      return empty;
+    }
+
+    const tileSize = Math.max(256, Math.min(1024, Math.round(Number(opts.tileSize) || 1024)));
+    const srcTile = tileSize * scale;
+
+    const vL = Math.max(0, Number(opts.viewLeft) || 0);
+    const vT = Math.max(0, Number(opts.viewTop) || 0);
+    const vR = Math.min(surfaceW, Number(opts.viewRight) || surfaceW);
+    const vB = Math.min(surfaceH, Number(opts.viewBottom) || surfaceH);
+    if (vR <= vL || vB <= vT) return empty;
+
+    const marginSrc = Math.round(srcTile * 0.25);
+    const natL = Math.max(0, Math.floor((vL / surfaceW) * nativeW) - marginSrc);
+    const natR = Math.min(nativeW, Math.ceil((vR / surfaceW) * nativeW) + marginSrc);
+    const natT = Math.max(0, Math.floor((vT / surfaceH) * nativeH) - marginSrc);
+    const natB = Math.min(nativeH, Math.ceil((vB / surfaceH) * nativeH) + marginSrc);
+
+    const colStart = Math.floor(natL / srcTile);
+    const colEnd = Math.floor(Math.max(natL, natR - 1) / srcTile);
+    const rowStart = Math.floor(natT / srcTile);
+    const rowEnd = Math.floor(Math.max(natT, natB - 1) / srcTile);
+
+    const maxTiles = Math.max(4, Number(opts.maxTiles) || 24);
+    const tiles = [];
+    for (let r = rowStart; r <= rowEnd; r++) {
+      const ry = r * srcTile;
+      if (ry >= nativeH) break;
+      const rh = Math.min(srcTile, nativeH - ry);
+      for (let c = colStart; c <= colEnd; c++) {
+        const rx = c * srcTile;
+        if (rx >= nativeW) break;
+        const rw = Math.min(srcTile, nativeW - rx);
+        const outW = Math.max(1, Math.round(rw / scale));
+        tiles.push({
+          key: `${scale}:${rx},${ry},${rw},${rh}`,
+          scale,
+          rx,
+          ry,
+          rw,
+          rh,
+          outW,
+          url: `${cleanBase}/${rx},${ry},${rw},${rh}/${outW},/0/default.jpg`,
+          leftPct: (rx / nativeW) * 100,
+          topPct: (ry / nativeH) * 100,
+          widthPct: (rw / nativeW) * 100,
+          heightPct: (rh / nativeH) * 100,
+        });
+        if (tiles.length >= maxTiles) break;
+      }
+      if (tiles.length >= maxTiles) break;
+    }
+
+    return { active: tiles.length > 0, scale, effectiveWidth, tiles };
+  }
+
   return {
     MOBILE_MAX_FETCH_WIDTH,
     COMMONS_WIDTH_BUCKETS,
@@ -439,5 +531,6 @@
     snapCommonsWidth,
     buildCommonsPageUrl,
     buildPageImageUrl,
+    computeIiifTilePlan,
   };
 });

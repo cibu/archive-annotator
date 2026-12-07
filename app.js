@@ -7371,6 +7371,8 @@
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M5.2 4.8 8 2l2.8 2.8M5.2 11.2 8 14l2.8-2.8"/></svg>';
     const ICO_ANNOT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z"/></svg>';
+    const ICO_ENHANCE =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11A5.5 5.5 0 0 0 8 2.5Z" fill="currentColor" stroke="none"/></svg>';
     const ICO_FS_ENTER =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
     const ICO_FS_EXIT =
@@ -7425,6 +7427,9 @@
                 </button>
               </div>
               <span class="doc-bar-sep doc-tools-sep" aria-hidden="true"></span>
+              <button type="button" class="doc-tool-btn doc-enhance-btn" id="doc-enhance-btn" aria-pressed="false" title="Sharpen and boost contrast for faint ink or palm-leaf scans">
+                ${ICO_ENHANCE}<span>Enhance</span>
+              </button>
               <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Open annotation tools (Box, Underline, Arrow, Text, U+ Chars; shortcuts B/U/A/T/C)">
                 ${ICO_ANNOT}<span>Annotate</span>
                 <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
@@ -7509,6 +7514,7 @@
                     <div class="doc-pdf-loading-note is-hidden" id="doc-pdf-loading-note">Loading annotatable PDF page…</div>
                     <div class="doc-page-surface" id="doc-page-surface">
                       <img id="iiif-zoom-img" class="iiif-zoom-img${mode === 'iiif' ? '' : ' is-hidden'}" src="" alt="" draggable="false" />
+                      <div id="doc-iiif-tile-layer" class="doc-iiif-tile-layer" aria-hidden="true"></div>
                       <canvas id="doc-pdf-canvas" class="doc-pdf-canvas${mode === 'pdf' ? '' : ' is-hidden'}"></canvas>
                       <div class="doc-ocr-layer" aria-hidden="true">
                         <div class="doc-ocr-box is-hover" id="doc-ocr-box-hover"></div>
@@ -7558,6 +7564,7 @@
     const moreBtn = container.querySelector('#doc-more-btn');
     const moreMenu = container.querySelector('#doc-more-menu');
     const stripToggleBtn = container.querySelector('#doc-strip-toggle-btn');
+    const enhanceBtn = container.querySelector('#doc-enhance-btn');
     const annotToggleBtn = container.querySelector('#doc-annot-toggle');
     const annotBadgeEl = container.querySelector('#doc-annot-badge');
     const annotBarEl = container.querySelector('#doc-annot-bar');
@@ -7568,6 +7575,7 @@
     const stageEl = container.querySelector('#iiif-zoom-stage');
     const surfaceEl = container.querySelector('#doc-page-surface');
     const zoomImg = container.querySelector('#iiif-zoom-img');
+    const iiifTileLayerEl = container.querySelector('#doc-iiif-tile-layer');
     const pdfCanvas = container.querySelector('#doc-pdf-canvas');
     const pdfLoadingNote = container.querySelector('#doc-pdf-loading-note');
     const annotSvg = container.querySelector('#doc-annot-svg');
@@ -11207,6 +11215,214 @@
       }, 130);
     };
 
+    // ---- Native IIIF Deep-Zoom Tile Overlay Engine ----
+    // Unlocks full native optical resolution (e.g. 4272px+ British Library EAP
+    // palm-leaf scans) on IIIF servers whose `/full/` endpoint is capped at
+    // 1000..1200px, loading only the 2..6 visible tiles over the base image.
+    const iiifTileState = {
+      pageIdx: -1,
+      scale: 0,
+      elems: new Map(), // tile.key -> { img, scale, loaded }
+      timer: null,
+      infoCache: new Map(), // baseUrl -> Promise<{ w, h, tileSize } | null>
+      failedHostCounts: new Map(), // hostname -> failure count
+    };
+
+    const getUrlHost = (u) => {
+      try {
+        return new URL(String(u || '')).hostname.toLowerCase();
+      } catch (_) {
+        return '';
+      }
+    };
+
+    const clearIiifTiles = () => {
+      if (iiifTileState.timer) {
+        clearTimeout(iiifTileState.timer);
+        iiifTileState.timer = null;
+      }
+      iiifTileState.pageIdx = -1;
+      iiifTileState.scale = 0;
+      iiifTileState.elems.clear();
+      if (iiifTileLayerEl) iiifTileLayerEl.innerHTML = '';
+    };
+
+    const ensureIiifNativeDims = (pageObj) => {
+      if (!pageObj || !pageObj.base) return null;
+      const w = Number(pageObj.width) || 0;
+      const h = Number(pageObj.height) || 0;
+      if (w >= 600 && h >= 300) return { w, h, tileSize: 1024 };
+      const cleanBase = String(pageObj.base).replace(/\/+$/, '');
+      if (iiifTileState.infoCache.has(cleanBase)) return null;
+      const p = fetch(`${cleanBase}/info.json`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((info) => {
+          if (!info || !Number(info.width) || !Number(info.height)) return null;
+          pageObj.width = Number(info.width);
+          pageObj.height = Number(info.height);
+          if (!destroyed && mode === 'iiif') scheduleIiifTileUpdate(0);
+          return { w: pageObj.width, h: pageObj.height, tileSize: 1024 };
+        })
+        .catch(() => null);
+      iiifTileState.infoCache.set(cleanBase, p);
+      return null;
+    };
+
+    const pruneOldScaleTiles = (targetScale) => {
+      // Drop lower-res tiles once all target-scale tiles currently in view have loaded
+      let anyTargetPending = false;
+      iiifTileState.elems.forEach((rec) => {
+        if (rec.scale === targetScale && !rec.loaded) anyTargetPending = true;
+      });
+      if (anyTargetPending) return;
+      for (const [k, rec] of iiifTileState.elems.entries()) {
+        if (rec.scale !== targetScale) {
+          if (rec.img && rec.img.parentNode) rec.img.parentNode.removeChild(rec.img);
+          iiifTileState.elems.delete(k);
+        }
+      }
+    };
+
+    const updateIiifTileOverlay = () => {
+      if (
+        destroyed ||
+        !iiifTileLayerEl ||
+        !Iiif ||
+        typeof Iiif.computeIiifTilePlan !== 'function' ||
+        mode !== 'iiif' ||
+        displayedIdx < 0
+      ) {
+        clearIiifTiles();
+        return;
+      }
+      const pageObj = pageBases[displayedIdx];
+      if (!pageObj || !pageObj.base || !zoomImg.complete || !zoomImg.naturalWidth) {
+        clearIiifTiles();
+        return;
+      }
+      const host = getUrlHost(pageObj.base);
+      if (host && (iiifTileState.failedHostCounts.get(host) || 0) >= 3) {
+        clearIiifTiles();
+        return;
+      }
+      // Wait for an active base-image resolution upgrade unless base is already capped
+      if (iiifLoadingActive && currentImgRes < 2400) return;
+
+      const dims = ensureIiifNativeDims(pageObj);
+      if (!dims) return;
+
+      const stageRect = stageEl.getBoundingClientRect();
+      const surfRect = surfaceEl.getBoundingClientRect();
+      if (surfRect.width <= 0 || surfRect.height <= 0 || stageRect.width <= 0 || stageRect.height <= 0) {
+        return;
+      }
+
+      const viewLeft = Math.max(0, stageRect.left - surfRect.left);
+      const viewTop = Math.max(0, stageRect.top - surfRect.top);
+      const viewRight = Math.min(surfRect.width, stageRect.right - surfRect.left);
+      const viewBottom = Math.min(surfRect.height, stageRect.bottom - surfRect.top);
+
+      const plan = Iiif.computeIiifTilePlan({
+        base: pageObj.base,
+        nativeW: dims.w,
+        nativeH: dims.h,
+        baseImgW: zoomImg.naturalWidth,
+        surfaceW: surfRect.width,
+        surfaceH: surfRect.height,
+        dpr: window.devicePixelRatio || 1,
+        tileSize: isMobileViewport() ? 512 : 1024,
+        viewLeft,
+        viewTop,
+        viewRight,
+        viewBottom,
+      });
+
+      if (!plan.active) {
+        if (iiifTileState.elems.size > 0) clearIiifTiles();
+        return;
+      }
+
+      if (iiifTileState.pageIdx !== displayedIdx) {
+        clearIiifTiles();
+        iiifTileState.pageIdx = displayedIdx;
+      }
+      iiifTileState.scale = plan.scale;
+
+      const wantedKeys = new Set(plan.tiles.map((t) => t.key));
+      // Remove out-of-viewport tiles at the current scale immediately
+      for (const [k, rec] of iiifTileState.elems.entries()) {
+        if (rec.scale === plan.scale && !wantedKeys.has(k)) {
+          if (rec.img && rec.img.parentNode) rec.img.parentNode.removeChild(rec.img);
+          iiifTileState.elems.delete(k);
+        }
+      }
+
+      const tilePageIdx = displayedIdx;
+      for (let i = 0; i < plan.tiles.length; i++) {
+        const t = plan.tiles[i];
+        if (iiifTileState.elems.has(t.key)) continue;
+        const img = document.createElement('img');
+        img.className = 'doc-iiif-tile';
+        img.alt = '';
+        img.draggable = false;
+        img.decoding = 'async';
+        img.style.left = `${t.leftPct}%`;
+        img.style.top = `${t.topPct}%`;
+        img.style.width = `${t.widthPct}%`;
+        img.style.height = `${t.heightPct}%`;
+        img.style.zIndex = String(Math.max(1, 10 - Math.round(Math.log2(Math.max(1, t.scale)))));
+        const rec = { img, scale: t.scale, loaded: false };
+        iiifTileState.elems.set(t.key, rec);
+        iiifTileLayerEl.appendChild(img);
+
+        const markLoaded = () => {
+          if (destroyed || iiifTileState.pageIdx !== tilePageIdx || iiifTileState.elems.get(t.key) !== rec) {
+            return;
+          }
+          rec.loaded = true;
+          img.classList.add('is-loaded');
+          pruneOldScaleTiles(iiifTileState.scale);
+        };
+        img.onload = () => {
+          if (typeof img.decode === 'function') {
+            img.decode().then(markLoaded, markLoaded);
+          } else {
+            markLoaded();
+          }
+        };
+        img.onerror = () => {
+          if (img.parentNode) img.parentNode.removeChild(img);
+          if (iiifTileState.elems.get(t.key) === rec) iiifTileState.elems.delete(t.key);
+          if (host) {
+            iiifTileState.failedHostCounts.set(host, (iiifTileState.failedHostCounts.get(host) || 0) + 1);
+          }
+        };
+        img.src = t.url;
+        if (img.complete && img.naturalWidth > 0) {
+          markLoaded();
+        }
+      }
+      pruneOldScaleTiles(plan.scale);
+    };
+
+    const scheduleIiifTileUpdate = (delayMs = 85) => {
+      if (destroyed || !iiifTileLayerEl) return;
+      if (iiifTileState.timer) {
+        clearTimeout(iiifTileState.timer);
+        iiifTileState.timer = null;
+      }
+      if (delayMs <= 0) {
+        requestAnimationFrame(() => {
+          if (!destroyed) updateIiifTileOverlay();
+        });
+      } else {
+        iiifTileState.timer = setTimeout(() => {
+          iiifTileState.timer = null;
+          if (!destroyed) updateIiifTileOverlay();
+        }, delayMs);
+      }
+    };
+
     const loadIiifPageImage = (idx, targetRes, resetScrollOnFinish) => {
       const pageObj = pageBases[idx];
       if (!pageObj) return;
@@ -11216,6 +11432,7 @@
       const maxUrl = iiifUrlForPage(pageObj, 'max');
       const pageSource = `Page ${idx + 1} scan`;
       const isResUpgrade = displayedIdx === idx;
+      if (!isResUpgrade) clearIiifTiles();
 
       const commitLoaded = (imgEl) => {
         if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
@@ -11266,6 +11483,7 @@
         }
         flushDeferredStrip();
         scheduleIntelligentPrefetch();
+        scheduleIiifTileUpdate(0);
       };
 
       // Fast path 1: already displayed at this exact URL
@@ -11388,6 +11606,7 @@
         if (!destroyed && stageEl) {
           stageEl.scrollLeft = 0;
           stageEl.scrollTop = 0;
+          scheduleIiifTileUpdate(0);
         }
       });
     };
@@ -11442,6 +11661,7 @@
           currentImgRes = targetRes;
           loadIiifPageImage(displayedIdx, targetRes === Infinity ? 'max' : targetRes, false);
         }
+        scheduleIiifTileUpdate(90);
       } else if (mode === 'pdf' && !pdfUseNative && pdfDoc) {
         clearTimeout(pdfCanvasRenderTimer);
         pdfCanvasRenderTimer = setTimeout(() => {
@@ -11874,6 +12094,29 @@
     zoomOutBtn.addEventListener('click', () => applyZoom(stepZoomPct(zoomPct, -1)));
     zoomInBtn.addEventListener('click', () => applyZoom(stepZoomPct(zoomPct, 1)));
     zoomFitBtn.addEventListener('click', toggleFitMode);
+
+    let scanEnhanced = false;
+    if (enhanceBtn && surfaceEl) {
+      enhanceBtn.addEventListener('click', () => {
+        scanEnhanced = !scanEnhanced;
+        surfaceEl.classList.toggle('is-enhanced', scanEnhanced);
+        enhanceBtn.classList.toggle('is-active', scanEnhanced);
+        enhanceBtn.setAttribute('aria-pressed', String(scanEnhanced));
+        showViewerToast(
+          scanEnhanced
+            ? 'Scan clarity enhanced (sharpen + contrast)'
+            : 'Original scan view restored'
+        );
+      });
+    }
+
+    stageEl.addEventListener(
+      'scroll',
+      () => {
+        if (!destroyed && mode === 'iiif') scheduleIiifTileUpdate(85);
+      },
+      { passive: true }
+    );
 
     // Double-click cycles 100% -> 250% -> 600% -> 100% right where clicked (Pan mode only)
     stageEl.addEventListener('dblclick', (e) => {
@@ -14269,6 +14512,7 @@
         clearTimeout(charPopTimer);
         clearTimeout(pageLoaderTimer);
         clearTimeout(iiifPrefetchTimer);
+        clearIiifTiles();
         clearTimeout(thumbHoverTimer);
         clearTimeout(stripDeferTimer);
         cancelPdfPrefetch();
