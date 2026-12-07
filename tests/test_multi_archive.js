@@ -527,4 +527,46 @@ check('Built data/pagefind/manifest.json is valid and covers Pilot 1 indic + lat
   assert.equal(fs.existsSync(path.join(__dirname, '..', 'data', 'pagefind', 'latin', 'pagefind.js')), true);
 });
 
+check('New first-class archives (commons, onb, hei, erara) canonicalize URLs, resolve manifests, and round-trip v5 permalinks', () => {
+  const onb = Sources.parseExternalUrl('https://data.onb.ac.at/ABO/%2BZ229430308');
+  assert.equal(onb.ok, true);
+  assert.equal(onb.source, 'onb');
+  assert.equal(onb.sourceId, '+Z229430308');
+  assert.equal(onb.manifestUrl, 'https://iiif.onb.ac.at/presentation/ABO/+Z229430308/manifest');
+
+  const hei = Sources.parseExternalUrl('https://digi.ub.uni-heidelberg.de/diglit/baldaeus1672');
+  assert.equal(hei.ok, true);
+  assert.equal(hei.source, 'hei');
+  assert.equal(hei.sourceId, 'baldaeus1672');
+  assert.equal(hei.manifestUrl, 'https://digi.ub.uni-heidelberg.de/diglit/iiif/baldaeus1672/manifest.json');
+
+  const erara = Sources.parseExternalUrl('https://www.e-rara.ch/i3f/v20/29776922/manifest');
+  assert.equal(erara.ok, true);
+  assert.equal(erara.source, 'erara');
+  assert.equal(erara.sourceId, '29776922');
+  assert.equal(erara.manifestUrl, 'https://www.e-rara.ch/i3f/v20/29776922/manifest');
+
+  const em = Sources.parseExternalUrl('https://www.e-manuscripta.ch/i3f/v20/1439418/manifest');
+  assert.equal(em.ok, true);
+  assert.equal(em.source, 'erara');
+  assert.equal(em.sourceId, 'em:1439418');
+  assert.equal(em.manifestUrl, 'https://www.e-manuscripta.ch/i3f/v20/1439418/manifest');
+  assert.equal(Sources.getArchiveLink({ source: 'erara', sourceId: 'em:1439418' }).label, 'e-manuscripta.ch');
+
+  // Standalone Wikimedia Commons source does not falsely advertise "Edit on Wikisource"
+  assert.equal(Sources.getSourceAction({ source: 'commons', sourceId: 'Test.pdf' }).kind, 'none');
+  assert.equal(Sources.getSourceAction({ source: 'ws', sourceId: 'commons:Test.pdf' }).kind, 'none');
+  assert.equal(Sources.getSourceAction({ source: 'ws', sourceId: 'en:Malabar.djvu' }).kind, 'external');
+
+  // Compact v5 permalink round-trip across all 4 new v5Kind slots (8..11)
+  for (const key of ['commons:Gundert_1867.pdf', 'onb:+Z229430308', 'hei:baldaeus1672', 'erara:29776922', 'erara:em:1439418']) {
+    const tok = PermV5.encodeDocPermalinkAny({ itemId: key, page: 7, zoom: 120 }, { sources: Sources, parser: P });
+    assert.ok(tok.startsWith('~'), `expected v5 token for ${key}`);
+    const dec = PermV5.decodeDocPermalinkAny(tok, { sources: Sources, parser: P });
+    assert.equal(dec.itemId, key);
+    assert.equal(dec.page, 7);
+    assert.equal(dec.zoom, 120);
+  }
+});
+
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

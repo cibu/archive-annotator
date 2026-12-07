@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Curates and syncs dual-public-domain Kerala archival records into data/external_catalog.json.
+"""Curates and syncs open public-domain Kerala archival records into data/external_catalog.json.
 
 Sources harvested (all CORS-accessible directly from static GitHub Pages):
   1. Flagship curated seed & metadata overrides (Travancore Archaeological Series
@@ -7,32 +7,49 @@ Sources harvested (all CORS-accessible directly from static GitHub Pages):
      BSB Tohfut-ul-mujahideen, British Library EAP Kerala palm-leaf bundles, and
      Tübingen Gundert shelfmarks).
   2. Internet Archive (`ia`):
-       - Travancore Archaeological Series (all DLI spelling variants, gov-pre1941)
-       - State Central Library Kerala Rare Books (`pli.kerala.rare*`, pre-1901 / govt <=1940)
-       - Google-digitized public-domain Kerala works (`scanner:google`, pre-1901)
-       - Digital Library of India & Servants of Knowledge Kerala works (pre-1901)
-  3. Malayalam Wikisource / Wikimedia Commons (`ws`):
-       - Proofread Index books (`സൂചിക:`), prioritizing `GundertLegacyProject`
-         (Tübingen scans) and verified PD works while excluding `Books from gpura.org`.
-  4. Wellcome Collection (`wc`):
-       - Online IIIF works matching Malayalam, Travancore, Malabar, or Kerala.
-  5. British Library Endangered Archives Programme (`eap`):
-       - Verified Kerala manuscript IIIF v3 bundles (`EAP1320`, `EAP1228`, `EAP208`).
-  6. Bavarian State Library / MDZ (`bsb`):
-       - Verified Kerala/Malabar IIIF v2 works with per-page hOCR (`bsb10218757`).
+       - Paginated open PD (<=1930 / official govt <=1940) Kerala, Malabar,
+         Travancore, Cochin, Malayalam, and Hermann Gundert holdings across
+         State Central Library Kerala Rare Books (`pli.kerala.rare*`), Digital
+         Library of India, Servants of Knowledge, Google Books PD scans,
+         `MalayalamHeritage`, `malankara-orthodox-syrian-church`, and general
+         open library collections (never `inlibrary`/`printdisabled`/`kerala-archives`).
+  3. Multilingual Wikisource (`ws`):
+       - Proofread Index books from `ml`, `en`, `ta`, `sa`, and `kn` Wikisource
+         (excluding `Books from gpura.org`).
+  4. Wikimedia Commons (`commons`):
+       - Standalone multi-page PD/CC PDF & DjVu Kerala, Malayalam, and Tübingen
+         Hermann Gundert Collection scans not already indexed on Wikisource or gpura.
+  5. Wellcome Collection (`wc`):
+       - Full paginated online IIIF works matching Malayalam, Travancore,
+         Malabar, Kerala, Cochin, Calicut, Trivandrum, Kochi, and Hortus Malabaricus.
+  6. British Library Endangered Archives Programme (`eap`):
+       - Live IIIF v3 harvest across all six verified Kerala manuscript projects:
+         `EAP208` (North Kerala Kasaragod), `EAP908` (Kasaragod temple archives),
+         `EAP1039` & `EAP1304` (Thrissur Śaṅkara monasteries), `EAP1320` (Central
+         Kerala 16th to 20th c. manas), and `EAP1390` (North Kerala Arabi-Malayalam).
+  7. Bavarian State Library / MDZ (`bsb`):
+       - Discovered via Europeana API and live-verified against BSB's CORS IIIF v2
+         manifest API (`api.digitale-sammlungen.de`, with per-page hOCR).
+  8. Austrian National Library (`onb`):
+       - Discovered via Europeana API and live-verified against ÖNB's CORS IIIF v2
+         manifest API (`iiif.onb.ac.at/presentation/ABO/...`).
+  9. Heidelberg University Library (`hei`):
+       - Discovered via Europeana API + classic Malabar holdings, unwrapping
+         multi-volume IIIF Collections against `digi.ub.uni-heidelberg.de/diglit/iiif/`.
+ 10. Swiss Rare Books & Manuscripts (`erara`):
+       - Discovered via open SRU on `e-rara.ch` and `e-manuscripta.ch` and
+         live-verified against CORS IIIF v2 manifests.
 
 Copyright guardrail (Dual India & US Public Domain):
   Every emitted record carries an explicit `pdBasis`:
-    - `gov-pre1941`: Indian government / princely-state official publication <=1940
-      (expired under India Copyright Act 1957 §28 pre-1991 50-yr rule & pre-1996 URAA).
-    - `pre1901`: Published <=1900 (strictly PD in US and overwhelmingly PD in India).
-    - `allowlist`: Explicitly audited historic work (e.g., Hermann Gundert d. 1893,
-      William Logan d. 1914, V. Nagam Aiya d. 1917, C. Achyuta Menon d. 1937,
-      16th-to-19th c. manuscripts, or CC/PD-tagged Wellcome/EAP/Wikisource scans).
-  Never ingests IA `inlibrary`/`printdisabled`, `gazetteofindia`,
-  `legislaturesofindia`, `kerala-archives` (gpura mirror), or `booksbylanguage_malayalam`.
+    - `gov-pre1941`: Indian government / princely-state official publication <=1940.
+    - `pre1901`: Published <=1900.
+    - `pre1931`: Published <=1930 (95+ years old, US public domain).
+    - `allowlist`: Explicitly audited historic work, pre-modern manuscript, or
+      CC/PD-licensed Wellcome/EAP/Wikisource/Commons/European library scan.
 """
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import datetime
 import json
 import os
@@ -42,6 +59,7 @@ import ssl
 import sys
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 # Prefer IPv4 to avoid transient IPv6 stalls on Cloudtop/CI runners.
 _ORIG_GETADDRINFO = socket.getaddrinfo
@@ -50,21 +68,25 @@ socket.getaddrinfo = lambda h, p, f=0, t=0, pr=0, fl=0: _ORIG_GETADDRINFO(
 )
 
 CTX = ssl.create_default_context()
+UA = "ArchiveAnnotatorSync/1.0 (+https://cibu.github.io/archive-annotator/)"
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GPURA_CATALOG_PATH = os.path.join(APP_DIR, "catalog_data.js")
 OUTPUT_PATH = os.path.join(APP_DIR, "data", "external_catalog.json")
-MAX_EXTERNAL_ROWS = 3500
+MAX_EXTERNAL_ROWS = 12000
 
 PREFIX_YEAR_RE = re.compile(r"^\s*(1[5-9]\d{2}|20[0-2]\d)\s*(?:[-–—:.\s]|$)")
-YEAR_RE = re.compile(r"(1[5-9]\d{2}|20[0-2]\d)")
+YEAR_RE = re.compile(r"\b(1[4-9]\d{2}|20[0-2]\d)\b")
+CENTURY_RE = re.compile(r"\b(1[4-9]|20)(?:th|st|nd|rd)\s*centur", re.I)
 MALAYALAM_RE = re.compile(r"[\u0D00-\u0D7F]")
 TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
 DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+KANNADA_RE = re.compile(r"[\u0C80-\u0CFF]")
 ARABIC_RE = re.compile(r"[\u0600-\u06FF]")
 
 LANG_MAP = {
     "mal": "ml",
     "malayalam": "ml",
+    "malayalim": "ml",
     "ml": "ml",
     "eng": "en",
     "english": "en",
@@ -92,9 +114,19 @@ LANG_MAP = {
     "fra": "fr",
     "french": "fr",
     "fr": "fr",
+    "dut": "nl",
+    "nld": "nl",
+    "dutch": "nl",
+    "nl": "nl",
     "por": "pt",
     "portuguese": "pt",
     "pt": "pt",
+    "ita": "it",
+    "italian": "it",
+    "it": "it",
+    "spa": "es",
+    "spanish": "es",
+    "es": "es",
     "ara": "ar",
     "arabic": "ar",
     "ar": "ar",
@@ -102,6 +134,76 @@ LANG_MAP = {
     "syriac": "syr",
     "mul": "en",
 }
+
+# Positive Kerala / Malabar / Malayalam / South-India historical anchors
+KERALA_STRONG_RE = re.compile(
+    r"(?:keral|malayal|malabar|travancor|thiruvithamk|calicut|kozhikod|trivandrum|"
+    r"thiruvananthap|ernakulam|mattancherr|thrissur|trichur|palghat|palakkad|"
+    r"quilon|kollam|alleppey|alappuzha|cannano|kannur|tellicherr|thalasser|"
+    r"crangano|kodungallur|anjengo|kottayam|kasaragod|cherpu|ponnani|beypore|"
+    r"malankara|syrian\s+christians?\s+(?:of|in)\s+(?:malabar|india|travancore)|"
+    r"hortus\s+(?:indicus\s+)?malabar|gundert|paulinus|vatteluttu|kolezhuthu|"
+    r"arabi[\s-]?malayalam|kochi\b|cochin\s+(?:state|royal|jews?|synagogue|diocese|"
+    r"harbour|port|rajah|raja|government|census|manual|handbook|arch|episcop|malabar|travancore|india))",
+    re.I,
+)
+
+# Known false-positive traps for Cochin / Malabar / Gundert / `mal` queries
+COCHIN_CHINA_RE = re.compile(
+    r"(?:cochin[\s-]?chin|cochinchin|cochineal|saigon|tonkin|tonquin|annam|vietnam|mekong|"
+    r"cambod|indochin|poultry|fowl|bantam|chicken|h[oô]pital\s+cochin|"
+    r"charles[\s-]?nicolas\s+cochin|augustin\s+cochin|denys\s+cochin|henry\s+cochin|"
+    r"henri\s+cochin|jacques[\s-]?denis\s+cochin|les\s+cochin\b|monsieur\s+cochin|"
+    r"abb[eé]\s+cochin|m\.\s*cochin\b|cochin\s+le\s+fils|cochin\s+grav|"
+    r"herculanum|iconologie\s+par\s+figures|voyage\s+d['’]italie|villes\s+d['’]artois|"
+    r"malagasy|madagascar|tesitamenta|ny\s+teny\s+n['’]andriamanitra|"
+    r"alte\s+geschichten\s+aus\s+hessen|dreißigj[aä]hrige\s+krieg\s+in\s+schwaben|"
+    r"ludwig\s+uhland|christliche\s+liebesth[aä]tigkeit|china['’]s\s+missionsgemeinden|"
+    r"missions[\s-]?bilder.*china|chinamission)",
+    re.I,
+)
+
+MODERN_POSTER_NOISE_RE = re.compile(
+    r"\b(?:hiv|aids\b|condom|contracepti|family\s+planning|polio\s+campaign|"
+    r"immuniz|vaccin.*poster|world\s+health\s+organization|anti[\s-]?smoking|"
+    r"red\s+striped\s+shirt|wikiconference|wikipedia|wikimedia|powerpoint|slides)\b",
+    re.I,
+)
+
+EUROPEAN_KERALA_TOPIC_RE = re.compile(
+    r"(?:malabar|malayal|malayalim|travancor|keral|calicut|trivandrum|tellicherr|"
+    r"cannano|crangano|quilon|anjengo|diamper|hortus\s+(?:indicus\s+)?malabar|"
+    r"tranquebar|st\.?\s*thomas|syrian\s+christ|cochin\s+(?:state|india|malabar|"
+    r"jews?|synagogue|rajah|coast|c[oô]te|k[uü]ste|diocese)|"
+    r"(?:hermann\s+gundert|rev\.?\s*h\.?\s*gundert)|"
+    r"(?:ost[\s-]?indien|indes\s+orientales|indostan|hindustan|madras|mysore|canara|goa)"
+    r".*(?:malabar|calicut|cochin|travancor|coromandel|mission|alphabet|grammar|dictionary|psalms|katechism|catechism))",
+    re.I,
+)
+
+TUEBINGEN_SHELFMARK_RE = re.compile(r"^(?:11E|13E|33A|MaI|CiXII|CiXIV|GaXXXIV|Gk[A-Z]+)\d", re.I)
+
+
+def clean_title_text(raw: str) -> str:
+  """Strips MARC non-sorting control marks (˜Derœ, U+0098/U+009C) and extra whitespace."""
+  s = str(raw or "")
+  s = re.sub(r"[\u0098\u009c˜œ]", "", s)
+  return re.sub(r"\s+", " ", s).strip()
+
+MALAY_INDONESIAN_RE = re.compile(
+    r"\b(?:bahasa\s+(?:melayu|indonesia)|indonesia|jakarta|malaysia|singapura|"
+    r"pemahaman|bacaan|pelajaran|sejarah\s+melayu|kamus\s+(?:melayu|indonesia)|"
+    r"hikayat|syair|pantun|surat\s+khabar|universiti|kementerian|pengajian)\b",
+    re.I,
+)
+
+GOV_PUB_RE = re.compile(
+    r"\b(?:travancore|cochin|madras|malabar)\b.*\b(?:archaeolog|manual|census|"
+    r"administration\s+report|gazetteer|epigraph|inscriptions?|proclamation|"
+    r"regulation|almanac|directory|settlement|survey|legislative|state\s+manual|"
+    r"government\s+press|trivandrum\s+sanskrit\s+series|srivanchi|sri\s+mulam)\b",
+    re.I,
+)
 
 # Flagship curated Kerala historical records (fixes DLI typos & reprint dates).
 SEED_ITEMS = [
@@ -603,12 +705,18 @@ SEED_ITEMS = [
 ]
 
 
-def fetch_json(url: str, timeout: int = 20) -> dict:
-  req = urllib.request.Request(
-      url, headers={"User-Agent": "ArchiveAnnotatorSync/1.0 (+https://cibu.github.io/archive-annotator/)"}
-  )
+def fetch_bytes(url: str, timeout: int = 20) -> bytes:
+  req = urllib.request.Request(url, headers={"User-Agent": UA})
   with urllib.request.urlopen(req, timeout=timeout, context=CTX) as resp:
-    return json.loads(resp.read().decode("utf-8", "replace"))
+    return resp.read()
+
+
+def fetch_json(url: str, timeout: int = 20) -> dict:
+  return json.loads(fetch_bytes(url, timeout=timeout).decode("utf-8", "replace"))
+
+
+def fetch_text(url: str, timeout: int = 20) -> str:
+  return fetch_bytes(url, timeout=timeout).decode("utf-8", "replace")
 
 
 def post_form_json(url: str, params: dict, timeout: int = 25) -> dict:
@@ -617,7 +725,7 @@ def post_form_json(url: str, params: dict, timeout: int = 25) -> dict:
       url,
       data=body,
       headers={
-          "User-Agent": "ArchiveAnnotatorSync/1.0 (+https://cibu.github.io/archive-annotator/)",
+          "User-Agent": UA,
           "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
       },
   )
@@ -637,19 +745,33 @@ def extract_year(raw) -> int | None:
   if raw is None:
     return None
   if isinstance(raw, list):
-    raw = raw[0] if raw else ""
-  m = YEAR_RE.search(str(raw))
-  return int(m.group(1)) if m else None
+    for item in raw:
+      y = extract_year(item)
+      if y is not None:
+        return y
+    return None
+  txt = str(raw)
+  m = YEAR_RE.search(txt)
+  if m:
+    y = int(m.group(1))
+    if 1450 <= y <= 2026:
+      return y
+  mc = CENTURY_RE.search(txt)
+  if mc:
+    c = int(mc.group(1))
+    return (c - 1) * 100 + 50
+  return None
 
 
 def normalize_lang(raw, title: str = "") -> tuple[str, list[str]]:
   vals = raw if isinstance(raw, list) else ([raw] if raw else [])
   out: list[str] = []
   for v in vals:
-    k = str(v or "").strip().lower()
-    code = LANG_MAP.get(k)
-    if code and code not in out:
-      out.append(code)
+    for token in re.split(r"[,;/|]+", str(v or "")):
+      k = token.strip().lower()
+      code = LANG_MAP.get(k)
+      if code and code not in out:
+        out.append(code)
   if not out:
     if MALAYALAM_RE.search(title):
       out.append("ml")
@@ -657,11 +779,53 @@ def normalize_lang(raw, title: str = "") -> tuple[str, list[str]]:
       out.append("ta")
     elif DEVANAGARI_RE.search(title):
       out.append("sa")
+    elif KANNADA_RE.search(title):
+      out.append("kn")
     elif ARABIC_RE.search(title):
       out.append("ar")
     else:
       out.append("en")
   return out[0], out
+
+
+def is_false_positive_kerala(title: str, authors: list[str] | None = None, extra: str = "") -> bool:
+  """Filters out Cochin-China, French surname Cochin, cochineal, Malagasy, and Malay-Indonesian collisions."""
+  joined = " ".join([title or "", " ".join(authors or []), extra or ""])
+  if MALAYALAM_RE.search(joined):
+    return False
+  has_strong_kerala = bool(KERALA_STRONG_RE.search(joined))
+  if COCHIN_CHINA_RE.search(joined) and not has_strong_kerala:
+    return True
+  if re.search(r"\bcochineal\b", joined, re.I):
+    return True
+  if re.search(r"\bmalabar\s+hill\b", joined, re.I) and not re.search(
+      r"\b(?:kerala|travancore|malayalam|calicut|cochin|tellicherry|cannano)\b", joined, re.I
+  ):
+    return True
+  if MALAY_INDONESIAN_RE.search(joined) and not has_strong_kerala:
+    return True
+  # Reject French engraver/writer surname "Cochin" when India/Kerala is absent
+  if re.search(r"\bcochin\b", joined, re.I) and not has_strong_kerala:
+    if not re.search(r"\b(?:india|indes|indien|oriental|ostindien|hindustan|madras|mysore|deccan|goa|ceylon)\b", joined, re.I):
+      return True
+  # Reject unrelated Gundert works (e.g., Calwer Verlag Swabia/Hesse books) lacking Hermann/Malayalam/India anchors
+  if re.search(r"\bgundert\b", joined, re.I) and not has_strong_kerala:
+    if not re.search(r"\b(?:hermann|mangalore|t[uü]bingen|india|indien|malayal|malabar)\b", joined, re.I):
+      return True
+  return False
+
+
+def is_european_kerala_relevant(title: str, authors: list[str] | None = None, extra: str = "") -> bool:
+  """Positive topical gate for European library catalogs (BSB, ÖNB, Heidelberg, e-rara)."""
+  if is_false_positive_kerala(title, authors, extra):
+    return False
+  joined = " ".join([title or "", " ".join(authors or []), extra or ""])
+  if MALAYALAM_RE.search(joined):
+    return True
+  # Reject generic European chronicles / German Swabia/Hesse books / operas unless explicitly Malabar/Malayalam/Kerala
+  if re.search(r"\b(?:cochin,\s*charles|charles[\s-]?nicolas|herculanum|artois|hessen|schwaben|uhland|türckischer|turckischer)\b", joined, re.I):
+    return False
+  return bool(EUROPEAN_KERALA_TOPIC_RE.search(joined))
 
 
 def load_gpura_dedup_keys() -> set[tuple[str, int | None]]:
@@ -681,112 +845,318 @@ def load_gpura_dedup_keys() -> set[tuple[str, int | None]]:
   return keys
 
 
+def _extract_iiif_summary(manifest: dict) -> tuple[int, str, str]:
+  """Returns (page_count, first_canvas_thumb_320, label) from a IIIF v2/v3 manifest."""
+  label_raw = manifest.get("label")
+  label = ""
+  if isinstance(label_raw, str):
+    label = label_raw.strip()
+  elif isinstance(label_raw, list) and label_raw:
+    label = str(label_raw[0]).strip()
+  elif isinstance(label_raw, dict):
+    for k in ("ml", "en", "none", "de", "fr", "la"):
+      if label_raw.get(k):
+        v = label_raw[k]
+        label = str(v[0] if isinstance(v, list) else v).strip()
+        break
+    if not label and label_raw:
+      v = next(iter(label_raw.values()))
+      label = str(v[0] if isinstance(v, list) else v).strip()
+
+  # IIIF v3
+  if isinstance(manifest.get("items"), list) and manifest["items"]:
+    items = manifest["items"]
+    thumb = ""
+    c0 = items[0]
+    try:
+      body = (((c0.get("items") or [{}])[0].get("items") or [{}])[0]).get("body") or {}
+      svc = body.get("service")
+      if isinstance(svc, list):
+        svc = svc[0]
+      base = (svc.get("id") or svc.get("@id") or "") if isinstance(svc, dict) else ""
+      if base:
+        thumb = base.rstrip("/") + "/full/320,/0/default.jpg"
+      elif body.get("id"):
+        thumb = str(body["id"])
+    except Exception:
+      pass
+    return len(items), thumb, label
+
+  # IIIF v2
+  seqs = manifest.get("sequences") or []
+  if isinstance(seqs, list) and seqs:
+    canvases = seqs[0].get("canvases") or []
+    thumb = ""
+    if canvases:
+      try:
+        res = (canvases[0].get("images") or [{}])[0].get("resource") or {}
+        svc = res.get("service")
+        if isinstance(svc, list):
+          svc = svc[0]
+        base = (svc.get("@id") or svc.get("id") or "") if isinstance(svc, dict) else ""
+        if base:
+          thumb = base.rstrip("/") + "/full/320,/0/default.jpg"
+        elif res.get("@id"):
+          thumb = str(res["@id"])
+      except Exception:
+        pass
+    return len(canvases), thumb, label
+
+  return 0, "", label
+
+
 def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
-  """Harvests strictly dual-PD Kerala collections from Internet Archive."""
+  """Paginated harvester across open PD Kerala & Malayalam collections on Internet Archive."""
+  blocked_cols = {
+      "inlibrary",
+      "printdisabled",
+      "kerala-archives",
+      "gazetteofindia",
+      "legislaturesofindia",
+  }
+  base_excl = (
+      " AND mediatype:texts AND NOT collection:inlibrary AND NOT collection:printdisabled"
+      " AND NOT collection:kerala-archives AND NOT collection:gazetteofindia"
+      " AND NOT collection:legislaturesofindia"
+  )
+  # Tuple: (tag, solr_query, max_pages, rows_per_page, default_pd_basis, max_year, allow_undated, require_kerala_signal)
   queries = [
       (
           "ia-tas",
-          'title:("Travancore Archaeological" OR "Trvancore Archeological" OR "Travancore Archeological")'
-          " AND mediatype:texts AND NOT collection:inlibrary AND NOT collection:printdisabled",
-          75,
+          'title:("Travancore Archaeological" OR "Trvancore Archeological" OR "Travancore Archeological")' + base_excl,
+          2,
+          100,
           "gov-pre1941",
           1940,
-      ),
-      (
-          "ia-google-kerala",
-          "scanner:google AND (travancore OR malabar OR cochin OR kerala OR malayalam)"
-          " AND mediatype:texts AND date:[1500 TO 1900] AND NOT collection:inlibrary",
-          250,
-          "pre1901",
-          1900,
+          True,
+          False,
       ),
       (
           "ia-pli-kerala-rare",
-          "identifier:pli.kerala.rare* AND mediatype:texts AND date:[1500 TO 1900]"
-          " AND NOT collection:inlibrary",
-          350,
-          "pre1901",
-          1900,
+          "identifier:pli.kerala.rare* AND date:[1500 TO 1930]" + base_excl,
+          4,
+          400,
+          "pre1931",
+          1930,
+          False,
+          False,
       ),
       (
-          "ia-dli-sok-pre1901",
+          "ia-pli-kerala-rare-gov",
+          "identifier:pli.kerala.rare* AND date:[1931 TO 1940]" + base_excl,
+          2,
+          250,
+          "gov-pre1941",
+          1940,
+          False,
+          False,
+      ),
+      (
+          "ia-google-kerala",
+          "scanner:google AND (travancore OR malabar OR cochin OR kerala OR malayalam OR calicut OR gundert)"
+          " AND date:[1500 TO 1930]" + base_excl,
+          4,
+          300,
+          "pre1931",
+          1930,
+          False,
+          False,
+      ),
+      (
+          "ia-dli-sok-pre1931",
           "(collection:digitallibraryindia OR collection:ServantsOfKnowledge)"
-          " AND (travancore OR malabar OR cochin OR kerala OR malayalam OR gundert)"
-          " AND mediatype:texts AND date:[1500 TO 1900]"
-          " AND NOT collection:inlibrary AND NOT collection:kerala-archives"
-          " AND NOT collection:gazetteofindia AND NOT collection:legislaturesofindia",
-          350,
-          "pre1901",
-          1900,
+          " AND (travancore OR malabar OR cochin OR kerala OR malayalam OR gundert OR calicut OR trivandrum)"
+          " AND date:[1500 TO 1930]" + base_excl,
+          8,
+          400,
+          "pre1931",
+          1930,
+          False,
+          False,
+      ),
+      (
+          "ia-dli-sok-gov",
+          "(collection:digitallibraryindia OR collection:ServantsOfKnowledge)"
+          " AND (travancore OR cochin OR malabar OR kerala)"
+          " AND (manual OR archaeological OR report OR census OR gazetteer OR inscription OR proclamation OR sanskrit)"
+          " AND date:[1931 TO 1940]" + base_excl,
+          3,
+          300,
+          "gov-pre1941",
+          1940,
+          False,
+          False,
+      ),
+      (
+          "ia-malayalam-lang",
+          "(language:mal OR language:Malayalam OR collection:booksbylanguage_malayalam)"
+          " AND date:[1500 TO 1930]" + base_excl,
+          5,
+          400,
+          "pre1931",
+          1930,
+          False,
+          True,
+      ),
+      (
+          "ia-open-kerala-title",
+          '(title:(travancore OR malabar OR malayalam OR kerala OR calicut OR trivandrum OR tellicherry OR anjengo OR cranganore OR quilon OR "hortus malabaricus")'
+          " OR (title:cochin AND (india OR state OR kerala OR malabar OR travancore OR rajah OR jews OR diocese OR harbour)))"
+          " AND date:[1500 TO 1930]" + base_excl,
+          6,
+          400,
+          "pre1931",
+          1930,
+          False,
+          False,
+      ),
+      (
+          "ia-gundert",
+          '(gundert OR "basel mission") AND (malayalam OR malabar OR kerala OR tellicherry OR mangalore OR tubingen OR tuebingen)'
+          " AND date:[1500 TO 1930]" + base_excl,
+          3,
+          300,
+          "pre1931",
+          1930,
+          False,
+          False,
+      ),
+      (
+          "ia-malayalam-heritage",
+          "(collection:MalayalamHeritage OR collection:malankara-orthodox-syrian-church)"
+          " AND date:[1500 TO 1930]" + base_excl,
+          2,
+          300,
+          "pre1931",
+          1930,
+          False,
+          False,
       ),
   ]
 
   items: list[dict] = []
-  for tag, q, rows, pd_basis, max_year in queries:
-    qs = urllib.parse.urlencode(
-        {
-            "q": q,
-            "fl[]": ["identifier", "title", "date", "creator", "language", "imagecount", "collection"],
-            "rows": rows,
-            "sort[]": "date asc",
-            "output": "json",
-        },
-        doseq=True,
-    )
-    try:
-      res = fetch_json(f"https://archive.org/advancedsearch.php?{qs}")
-    except Exception as exc:
-      print(f"[warn] {tag} failed: {exc}", file=sys.stderr)
-      continue
-    docs = (res.get("response") or {}).get("docs") or []
+  for tag, q, max_pages, rows_per_page, default_pd, max_year, allow_undated, check_malay in queries:
     added = 0
-    for d in docs:
-      ident = str(d.get("identifier") or "").strip()
-      if not ident or f"ia:{ident}" in seen_ids:
-        continue
-      cols = {str(c).lower() for c in (d.get("collection") or [])}
-      if cols & {"inlibrary", "printdisabled", "kerala-archives", "gazetteofindia", "legislaturesofindia", "booksbylanguage_malayalam"}:
-        continue
-      title = str(d.get("title") or ident).strip()
-      year = extract_year(d.get("date"))
-      if year is not None and year > max_year:
-        continue
-      if tag != "ia-tas" and year is None:
-        continue
-      # Skip duplicate copies already in Granthappura
-      dk = norm_dedup_key(title)
-      if (dk, year) in gpura_keys:
-        continue
-      lang, langs = normalize_lang(d.get("language"), title)
-      raw_creator = d.get("creator")
-      authors = (
-          [str(x).strip() for x in raw_creator if str(x).strip()]
-          if isinstance(raw_creator, list)
-          else ([str(raw_creator).strip()] if raw_creator else [])
+    scanned = 0
+    for page in range(1, max_pages + 1):
+      qs = urllib.parse.urlencode(
+          {
+              "q": q,
+              "fl[]": [
+                  "identifier",
+                  "title",
+                  "date",
+                  "creator",
+                  "language",
+                  "imagecount",
+                  "collection",
+                  "subject",
+                  "description",
+              ],
+              "rows": rows_per_page,
+              "page": page,
+              "sort[]": "date asc",
+              "output": "json",
+          },
+          doseq=True,
       )
-      page_count = int(d["imagecount"]) if str(d.get("imagecount") or "").isdigit() else None
-      media_type = (
-          "manuscript"
-          if re.search(r"(?:^|\.)MaI\d", ident)
-          or re.search(r"\b(palm[\s-]?leaf|manuscript|papier,\s*gebunden)\b", title, re.I)
-          else "book"
-      )
-      seen_ids.add(f"ia:{ident}")
-      items.append({
-          "source": "ia",
-          "sourceId": ident,
-          "title": title,
-          "year": year,
-          "type": media_type,
-          "lang": lang,
-          "langs": langs,
-          "authors": authors[:4],
-          "pageCount": page_count,
-          "thumb": f"https://archive.org/services/img/{urllib.parse.quote(ident)}",
-          "pdBasis": pd_basis,
-      })
-      added += 1
-    print(f"  [{tag}] +{added} items (scanned {len(docs)})")
+      try:
+        res = fetch_json(f"https://archive.org/advancedsearch.php?{qs}", timeout=25)
+      except Exception as exc:
+        print(f"[warn] {tag} p{page} failed: {exc}", file=sys.stderr)
+        break
+      resp = res.get("response") or {}
+      docs = resp.get("docs") or []
+      scanned += len(docs)
+      if not docs:
+        break
+      for d in docs:
+        ident = str(d.get("identifier") or "").strip()
+        if not ident or f"ia:{ident}" in seen_ids:
+          continue
+        cols = {str(c).lower() for c in (d.get("collection") or [])}
+        if cols & blocked_cols:
+          continue
+        # Skip 0-page metadata-only stubs
+        raw_ic = str(d.get("imagecount") or "").strip()
+        if raw_ic == "0":
+          continue
+        page_count = int(raw_ic) if raw_ic.isdigit() else None
+
+        raw_title = d.get("title")
+        title = (
+            str(raw_title[0] if isinstance(raw_title, list) and raw_title else (raw_title or ident)).strip()
+        )
+        raw_creator = d.get("creator")
+        authors = (
+            [str(x).strip() for x in raw_creator if str(x).strip()]
+            if isinstance(raw_creator, list)
+            else ([str(raw_creator).strip()] if raw_creator else [])
+        )
+        subj_str = " ".join(str(x) for x in (d.get("subject") or [])) if isinstance(d.get("subject"), list) else str(d.get("subject") or "")
+        desc_str = " ".join(str(x) for x in (d.get("description") or [])) if isinstance(d.get("description"), list) else str(d.get("description") or "")
+        extra_ctx = f"{ident} {subj_str} {desc_str[:300]}"
+
+        year = extract_year(d.get("date")) or extract_year(title)
+        if year is not None and year > max_year:
+          continue
+        if not allow_undated and year is None:
+          continue
+        if tag in ("ia-pli-kerala-rare-gov", "ia-dli-sok-gov"):
+          # Only accept 1931..1940 items that are genuine official/government/series publications
+          if year and year > 1930 and not GOV_PUB_RE.search(f"{title} {extra_ctx}"):
+            continue
+
+        if is_false_positive_kerala(title, authors, extra_ctx):
+          continue
+        if check_malay:
+          # Guard against ISO-639 `mal` / Malay-Indonesian mislabeling on IA
+          has_ml_signal = (
+              bool(MALAYALAM_RE.search(title))
+              or bool(KERALA_STRONG_RE.search(f"{title} {extra_ctx}"))
+              or ident.lower().startswith(("pli.kerala.", "dli.mal.", "dli.gk", "in.ernet.dli."))
+              or bool(cols & {"booksbylanguage_malayalam", "malayalamheritage", "malankara-orthodox-syrian-church"})
+          )
+          if not has_ml_signal:
+            continue
+
+        dk = norm_dedup_key(title)
+        if (dk, year) in gpura_keys:
+          continue
+
+        lang, langs = normalize_lang(d.get("language"), title)
+        media_type = (
+            "manuscript"
+            if re.search(r"(?:^|\.)MaI\d", ident)
+            or re.search(r"\b(palm[\s-]?leaf|manuscript|papier,\s*gebunden)\b", title, re.I)
+            else "book"
+        )
+        if year is not None and year <= 1900:
+          pd_basis = "pre1901"
+        elif default_pd == "gov-pre1941":
+          pd_basis = "gov-pre1941"
+        else:
+          pd_basis = "pre1931"
+
+        seen_ids.add(f"ia:{ident}")
+        items.append({
+            "source": "ia",
+            "sourceId": ident,
+            "title": title,
+            "year": year,
+            "type": media_type,
+            "lang": lang,
+            "langs": langs,
+            "authors": authors[:4],
+            "pageCount": page_count,
+            "thumb": f"https://archive.org/services/img/{urllib.parse.quote(ident)}",
+            "pdBasis": pd_basis,
+        })
+        added += 1
+      num_found = int(resp.get("numFound") or 0)
+      if page * rows_per_page >= num_found:
+        break
+    print(f"  [{tag}] +{added} items (scanned {scanned})")
   return items
 
 
@@ -828,6 +1198,8 @@ def clean_commons_authors(raw_artist: str, title: str = "") -> list[str]:
     p = re.sub(r"\s+", " ", p).strip(" ,.-")
     if not p or len(p) > 85:
       continue
+    if re.fullmatch(r"(?:unknown(?:\s+author)?(?:\s+unknown(?:\s+author)?)?|anonymous|none|n/a)", p, re.I):
+      continue
     if norm_t and norm_dedup_key(p) == norm_t:
       continue
     lk = p.lower()
@@ -837,8 +1209,10 @@ def clean_commons_authors(raw_artist: str, title: str = "") -> list[str]:
   return out[:4]
 
 
-def fetch_wikisource_index_and_wikidata(index_files: list[str]) -> tuple[dict[str, dict[str, str]], dict[str, dict]]:
-  """Batch-fetches ml.wikisource Index template fields and linked Wikidata items."""
+def fetch_wikisource_index_and_wikidata(
+    index_files: list[str], wiki_host: str = "ml.wikisource.org", index_prefix: str = "സൂചിക"
+) -> tuple[dict[str, dict[str, str]], dict[str, dict]]:
+  """Batch-fetches Wikisource Index template fields and linked Wikidata items."""
   index_meta: dict[str, dict[str, str]] = {}
   qids: set[str] = set()
   batch_size = 45
@@ -846,16 +1220,16 @@ def fetch_wikisource_index_and_wikidata(index_files: list[str]) -> tuple[dict[st
     batch = index_files[i : i + batch_size]
     params = {
         "action": "query",
-        "titles": "|".join(f"സൂചിക:{f}" for f in batch),
+        "titles": "|".join(f"{index_prefix}:{f}" for f in batch),
         "prop": "revisions",
         "rvprop": "content",
         "rvslots": "main",
         "format": "json",
     }
     try:
-      data = post_form_json("https://ml.wikisource.org/w/api.php", params)
+      data = post_form_json(f"https://{wiki_host}/w/api.php", params)
     except Exception as exc:
-      print(f"[warn] ml.wikisource index batch {i} failed: {exc}", file=sys.stderr)
+      print(f"[warn] {wiki_host} index batch {i} failed: {exc}", file=sys.stderr)
       continue
     for pg in ((data.get("query") or {}).get("pages") or {}).values():
       if "missing" in pg:
@@ -880,7 +1254,7 @@ def fetch_wikisource_index_and_wikidata(index_files: list[str]) -> tuple[dict[st
         "action": "wbgetentities",
         "ids": "|".join(chunk),
         "props": "labels|claims",
-        "languages": "ml|en",
+        "languages": "ml|en|ta|sa|kn",
         "format": "json",
     }
     try:
@@ -917,11 +1291,43 @@ def fetch_wikisource_index_and_wikidata(index_files: list[str]) -> tuple[dict[st
   return index_meta, wd_meta
 
 
-def harvest_ml_wikisource(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
-  """Harvests verified proofread public-domain books from Malayalam Wikisource."""
-  index_files: list[str] = []
+def _batch_fetch_commons_files(file_names: list[str]) -> list[dict]:
+  """Batch-fetches Commons imageinfo & categories for a list of filenames."""
+  out: list[dict] = []
+  batch_size = 35
+  for i in range(0, len(file_names), batch_size):
+    batch = file_names[i : i + batch_size]
+    params = {
+        "action": "query",
+        "titles": "|".join(f"File:{f}" for f in batch),
+        "prop": "imageinfo|categories",
+        "iiprop": "url|size|mime|pagecount|extmetadata",
+        "iiurlwidth": "500",
+        "iiurlparam": "page1-500px",
+        "cllimit": "500",
+        "format": "json",
+    }
+    try:
+      data = post_form_json("https://commons.wikimedia.org/w/api.php", params)
+    except Exception as exc:
+      print(f"[warn] commons batch {i} failed: {exc}", file=sys.stderr)
+      continue
+    for pg in ((data.get("query") or {}).get("pages") or {}).values():
+      if "missing" not in pg:
+        out.append(pg)
+  return out
+
+
+def harvest_wikisource(
+    seen_ids: set[str], gpura_keys: set[tuple[str, int | None]], ws_commons_files: set[str]
+) -> list[dict]:
+  """Harvests proofread PD/CC books across ml, en, sa, kn, and ta Wikisource editions."""
+  items: list[dict] = []
+
+  # 1. Malayalam Wikisource (enumerate all സൂചിക: Index pages)
+  ml_files: list[str] = []
   apcontinue = ""
-  for _ in range(5):
+  for _ in range(6):
     params = {
         "action": "query",
         "list": "allpages",
@@ -941,61 +1347,154 @@ def harvest_ml_wikisource(seen_ids: set[str], gpura_keys: set[tuple[str, int | N
       if ":" in t:
         fname = t.split(":", 1)[1].strip()
         if fname.lower().endswith((".pdf", ".djvu")):
-          index_files.append(fname)
+          ml_files.append(fname)
     apcontinue = ((data.get("continue") or {}).get("apcontinue")) or ""
     if not apcontinue:
       break
 
-  # Fetch authoritative book titles/years/authors from Wikisource Index templates & Wikidata.
-  index_meta, wd_meta = fetch_wikisource_index_and_wikidata(index_files)
-
-  # Batch-fetch Commons metadata + categories (35 files per request) to skip
-  # `Books from gpura.org` and verify public-domain / Gundert Legacy provenance.
-  items: list[dict] = []
-  batch_size = 35
-  for i in range(0, len(index_files), batch_size):
-    batch = index_files[i : i + batch_size]
-    titles_param = "|".join(f"File:{f}" for f in batch)
-    params = {
-        "action": "query",
-        "titles": titles_param,
-        "prop": "imageinfo|categories",
-        "iiprop": "url|size|mime|pagecount|extmetadata",
-        "iiurlwidth": "500",
-        "iiurlparam": "page1-500px",
-        "cllimit": "500",
-        "format": "json",
-    }
-    try:
-      data = post_form_json("https://commons.wikimedia.org/w/api.php", params)
-    except Exception as exc:
-      print(f"[warn] commons batch {i} failed: {exc}", file=sys.stderr)
+  index_meta, wd_meta = fetch_wikisource_index_and_wikidata(ml_files, "ml.wikisource.org", "സൂചിക")
+  ml_added = 0
+  for pg in _batch_fetch_commons_files(ml_files):
+    raw_title = str(pg.get("title") or "")
+    fname = raw_title[5:].replace(" ", "_") if raw_title.startswith("File:") else raw_title.replace(" ", "_")
+    if not fname or f"ws:{fname}" in seen_ids:
       continue
-    pages = (data.get("query") or {}).get("pages") or {}
-    for pg in pages.values():
-      if "missing" in pg:
-        continue
-      raw_title = str(pg.get("title") or "")
-      fname = raw_title[5:].replace(" ", "_") if raw_title.startswith("File:") else raw_title.replace(" ", "_")
-      if not fname or f"ws:{fname}" in seen_ids:
+    cats = {str(c.get("title") or "").lower() for c in (pg.get("categories") or [])}
+    if any("gpura" in c or "granthappura" in c for c in cats):
+      continue
+    ii = (pg.get("imageinfo") or [{}])[0]
+    ext = ii.get("extmetadata") or {}
+    lic = str((ext.get("LicenseShortName") or {}).get("value") or "").lower()
+    desc = re.sub(r"<[^>]+>", " ", str((ext.get("ImageDescription") or {}).get("value") or "")).strip()
+    raw_artist = str((ext.get("Artist") or {}).get("value") or "")
+    date_val = re.sub(r"<[^>]+>", " ", str((ext.get("DateTimeOriginal") or {}).get("value") or "")).strip()
+
+    idx_f = index_meta.get(fname, {})
+    wd_f = wd_meta.get(idx_f.get("wikidata_item", ""), {})
+
+    is_gundert = any("gundert" in c or "tübingen" in c or "tuebingen" in c for c in cats) or bool(
+        re.match(r"^(?:11E|13E|MaI|CiXII|CiXIV|GaXXXIV|GkIX)", fname)
+    )
+    year = (
+        extract_year(idx_f.get("year"))
+        or wd_f.get("year")
+        or extract_year(date_val)
+        or extract_year(fname)
+        or extract_year(desc)
+    )
+    is_open_lic = any(k in lic for k in ("public domain", "pd", "cc0", "cc-by", "cc by"))
+    is_pd = (
+        is_gundert
+        or (year is not None and year <= 1930)
+        or (is_open_lic and (year is None or year <= 1955))
+    )
+    if not is_pd:
+      continue
+
+    stem_title = re.sub(r"\.(pdf|djvu)$", "", fname, flags=re.I).replace("_", " ").strip()
+    idx_title = idx_f.get("title", "")
+    if idx_title and idx_f.get("volume") and idx_f["volume"].lower() not in idx_title.lower():
+      idx_title = f"{idx_title}, {idx_f['volume']}"
+    wd_ml = wd_f.get("ml", "")
+    wd_en = wd_f.get("en", "")
+    clean_title = idx_title or wd_ml or wd_en or stem_title
+
+    alt_title = ""
+    if wd_en and norm_dedup_key(wd_en) != norm_dedup_key(clean_title):
+      alt_title = wd_en
+    elif wd_ml and norm_dedup_key(wd_ml) != norm_dedup_key(clean_title):
+      alt_title = wd_ml
+
+    dk = norm_dedup_key(clean_title)
+    if (dk, year) in gpura_keys or (dk, None) in gpura_keys:
+      continue
+
+    idx_authors = []
+    for role_key in ("author", "editor", "translator"):
+      val = idx_f.get(role_key, "")
+      if val:
+        for a in re.split(r"[,;/]+", val):
+          a_clean = a.strip()
+          if a_clean and a_clean not in idx_authors:
+            idx_authors.append(a_clean)
+    authors = idx_authors or clean_commons_authors(raw_artist, clean_title) or (
+        ["Hermann Gundert Collection"] if is_gundert else []
+    )
+
+    thumb = str(ii.get("thumburl") or "").split("?")[0]
+    page_count = int(ii["pagecount"]) if ii.get("pagecount") else None
+    lang, langs = normalize_lang("mal", f"{clean_title} {alt_title}")
+    seen_ids.add(f"ws:{fname}")
+    ws_commons_files.add(fname)
+    pd_basis = "pre1901" if (year is not None and year <= 1900) else ("pre1931" if (year is not None and year <= 1930) else "allowlist")
+    rec = {
+        "source": "ws",
+        "sourceId": fname,
+        "title": clean_title,
+        "year": year,
+        "type": "book",
+        "lang": lang,
+        "langs": langs,
+        "authors": authors[:4],
+        "pageCount": page_count,
+        "thumb": thumb,
+        "pdBasis": pd_basis,
+    }
+    if alt_title:
+      rec["altTitle"] = alt_title
+    items.append(rec)
+    ml_added += 1
+  print(f"  [ml.wikisource] +{ml_added} proofread PD/CC books (scanned {len(ml_files)} Index pages)")
+
+  # 2. Multilingual Wikisource editions (en, sa, kn, ta) for Kerala/Malabar/Malayalam/Kerala-school works
+  editions = [
+      ("en", "en.wikisource.org", "106", "Index", "malabar OR travancore OR malayalam OR cochin OR kerala OR gundert"),
+      ("sa", "sa.wikisource.org", "106", "अनुक्रमणिका", "केरल OR मलय OR तन्त्रसंग्रह OR युक्तिभाष OR लग्न OR चन्द्र OR सिद्धान्त OR नारदीय"),
+      ("kn", "kn.wikisource.org", "106", "ಪರಿವಿಡಿ", "ಮಲಯಾಳಂ OR ಕೇರಳ OR ಮಲಬಾರ್ OR ಕೊಚ್ಚಿ OR ತುಳು"),
+      ("ta", "ta.wikisource.org", "252", "அட்டவணை", "மலையாளம் OR கேரள OR திருவிதாங்கூர் OR கொச்சி OR மலபார் OR சேர"),
+  ]
+  for lang_code, host, ns, idx_pref, q in editions:
+    found_files: list[str] = []
+    qs = urllib.parse.urlencode({
+        "action": "query",
+        "list": "search",
+        "srsearch": q,
+        "srnamespace": ns,
+        "srlimit": "50",
+        "format": "json",
+    })
+    try:
+      data = fetch_json(f"https://{host}/w/api.php?{qs}")
+    except Exception as exc:
+      print(f"[warn] {host} search failed: {exc}", file=sys.stderr)
+      continue
+    for hit in (data.get("query") or {}).get("search") or []:
+      t = str(hit.get("title") or "")
+      if ":" in t:
+        fn = t.split(":", 1)[1].strip().replace(" ", "_")
+        if fn.lower().endswith((".pdf", ".djvu")):
+          found_files.append(fn)
+    if not found_files:
+      print(f"  [{host}] +0 items")
+      continue
+    ed_idx, ed_wd = fetch_wikisource_index_and_wikidata(found_files, host, idx_pref)
+    ed_added = 0
+    for pg in _batch_fetch_commons_files(found_files):
+      raw_t = str(pg.get("title") or "")
+      fname = raw_t[5:].replace(" ", "_") if raw_t.startswith("File:") else raw_t.replace(" ", "_")
+      sid = f"{lang_code}:{fname}"
+      if not fname or f"ws:{sid}" in seen_ids or fname in ws_commons_files:
         continue
       cats = {str(c.get("title") or "").lower() for c in (pg.get("categories") or [])}
-      # Never duplicate books mirrored directly from gpura.org
       if any("gpura" in c or "granthappura" in c for c in cats):
         continue
       ii = (pg.get("imageinfo") or [{}])[0]
       ext = ii.get("extmetadata") or {}
-      lic = str((ext.get("LicenseShortName") or {}).get("value") or "").lower()
       desc = re.sub(r"<[^>]+>", " ", str((ext.get("ImageDescription") or {}).get("value") or "")).strip()
       raw_artist = str((ext.get("Artist") or {}).get("value") or "")
       date_val = re.sub(r"<[^>]+>", " ", str((ext.get("DateTimeOriginal") or {}).get("value") or "")).strip()
-
-      idx_f = index_meta.get(fname, {})
-      wd_f = wd_meta.get(idx_f.get("wikidata_item", ""), {})
-
-      is_gundert = any("gundert" in c or "tübingen" in c or "tuebingen" in c for c in cats) or bool(
-          re.match(r"^(?:11E|13E|MaI|CiXII|CiXIV|GaXXXIV|GkIX)", fname)
-      )
+      idx_f = ed_idx.get(fname, {})
+      wd_f = ed_wd.get(idx_f.get("wikidata_item", ""), {})
       year = (
           extract_year(idx_f.get("year"))
           or wd_f.get("year")
@@ -1003,49 +1502,24 @@ def harvest_ml_wikisource(seen_ids: set[str], gpura_keys: set[tuple[str, int | N
           or extract_year(fname)
           or extract_year(desc)
       )
-      is_pd = is_gundert or (year is not None and year <= 1900) or ("public domain" in lic and (year is None or year <= 1925))
-      if not is_pd:
+      if year is not None and year > 1940:
         continue
-
-      # Authoritative title priority: Wikisource Index |Title= -> Wikidata P1476/label -> clean filename stem
-      # Never use Commons ImageDescription (which is an abstract/blurb) as the book title.
       stem_title = re.sub(r"\.(pdf|djvu)$", "", fname, flags=re.I).replace("_", " ").strip()
-      idx_title = idx_f.get("title", "")
-      if idx_title and idx_f.get("volume") and idx_f["volume"].lower() not in idx_title.lower():
-        idx_title = f"{idx_title}, {idx_f['volume']}"
-      wd_ml = wd_f.get("ml", "")
-      wd_en = wd_f.get("en", "")
-      clean_title = idx_title or wd_ml or wd_en or stem_title
-
-      alt_title = ""
-      if wd_en and norm_dedup_key(wd_en) != norm_dedup_key(clean_title):
-        alt_title = wd_en
-      elif wd_ml and norm_dedup_key(wd_ml) != norm_dedup_key(clean_title):
-        alt_title = wd_ml
-
-      dk = norm_dedup_key(clean_title)
-      if (dk, year) in gpura_keys or (dk, None) in gpura_keys:
+      clean_title = idx_f.get("title") or wd_f.get("en") or wd_f.get("ml") or stem_title
+      authors = [idx_f[k] for k in ("author", "editor", "translator") if idx_f.get(k)] or clean_commons_authors(raw_artist, clean_title)
+      if is_false_positive_kerala(clean_title, authors, desc):
         continue
-
-      idx_authors = []
-      for role_key in ("author", "editor", "translator"):
-        val = idx_f.get(role_key, "")
-        if val:
-          for a in re.split(r"[,;/]+", val):
-            a_clean = a.strip()
-            if a_clean and a_clean not in idx_authors:
-              idx_authors.append(a_clean)
-      authors = idx_authors or clean_commons_authors(raw_artist, clean_title) or (
-          ["Hermann Gundert Collection"] if is_gundert else []
-      )
-
+      dk = norm_dedup_key(clean_title)
+      if (dk, year) in gpura_keys:
+        continue
       thumb = str(ii.get("thumburl") or "").split("?")[0]
       page_count = int(ii["pagecount"]) if ii.get("pagecount") else None
-      lang, langs = normalize_lang("mal", f"{clean_title} {alt_title}")
-      seen_ids.add(f"ws:{fname}")
-      rec = {
+      lang, langs = normalize_lang(lang_code, clean_title)
+      seen_ids.add(f"ws:{sid}")
+      ws_commons_files.add(fname)
+      items.append({
           "source": "ws",
-          "sourceId": fname,
+          "sourceId": sid,
           "title": clean_title,
           "year": year,
           "type": "book",
@@ -1054,90 +1528,880 @@ def harvest_ml_wikisource(seen_ids: set[str], gpura_keys: set[tuple[str, int | N
           "authors": authors[:4],
           "pageCount": page_count,
           "thumb": thumb,
-          "pdBasis": "allowlist" if is_gundert else "pre1901",
+          "pdBasis": "pre1901" if (year is not None and year <= 1900) else ("pre1931" if (year is not None and year <= 1930) else "allowlist"),
+      })
+      ed_added += 1
+    print(f"  [{host}] +{ed_added} items (scanned {len(found_files)} Index pages)")
+  return items
+
+
+def harvest_wikimedia_commons(
+    seen_ids: set[str], gpura_keys: set[tuple[str, int | None]], ws_commons_files: set[str]
+) -> list[dict]:
+  """Harvests standalone multi-page PD/CC Kerala, Malayalam & Gundert PDF/DjVu scans from Wikimedia Commons."""
+  candidate_files: list[str] = []
+  cand_set: set[str] = set()
+
+  def add_cand(raw_title: str) -> None:
+    fn = raw_title[5:].replace(" ", "_") if raw_title.startswith("File:") else raw_title.replace(" ", "_")
+    if fn and fn.lower().endswith((".pdf", ".djvu")) and fn not in cand_set and fn not in ws_commons_files:
+      cand_set.add(fn)
+      candidate_files.append(fn)
+
+  # 1. Authoritative Commons categories (Hermann Gundert Collection & Malayalam books)
+  categories = [
+      "Category:Hermann_Gundert",
+      "Category:Books_from_Hermann_Gundert_Collection",
+      "Category:Hermann_Gundert_Portal",
+      "Category:Malayalam_books",
+      "Category:Books_in_Malayalam",
+      "Category:Books_about_Kerala",
+      "Category:Books_about_Travancore",
+      "Category:Books_about_Malabar",
+  ]
+  for cat in categories:
+    cmcontinue = ""
+    for _ in range(4):
+      params = {
+          "action": "query",
+          "list": "categorymembers",
+          "cmtitle": cat,
+          "cmnamespace": "6",
+          "cmlimit": "500",
+          "format": "json",
       }
-      if alt_title:
-        rec["altTitle"] = alt_title
-      items.append(rec)
-  print(f"  [ml.wikisource] +{len(items)} proofread PD books (scanned {len(index_files)} Index pages)")
+      if cmcontinue:
+        params["cmcontinue"] = cmcontinue
+      try:
+        data = fetch_json("https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params))
+      except Exception:
+        break
+      for m in (data.get("query") or {}).get("categorymembers") or []:
+        add_cand(str(m.get("title") or ""))
+      cmcontinue = ((data.get("continue") or {}).get("cmcontinue")) or ""
+      if not cmcontinue:
+        break
+
+  # 2. Full-text Commons PDF/DjVu search (excluding gpura mirrors)
+  search_queries = [
+      "filetype:office|djvu (malayalam OR travancore OR malabar OR kerala OR gundert) -gpura -granthappura",
+      'filetype:office|djvu (cochin OR calicut OR trivandrum OR "hortus malabaricus" OR malankara) -gpura -granthappura',
+  ]
+  for sq in search_queries:
+    sroffset = 0
+    for _ in range(6):
+      params = {
+          "action": "query",
+          "list": "search",
+          "srsearch": sq,
+          "srnamespace": "6",
+          "srlimit": "100",
+          "sroffset": str(sroffset),
+          "format": "json",
+      }
+      try:
+        data = fetch_json("https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode(params))
+      except Exception:
+        break
+      hits = (data.get("query") or {}).get("search") or []
+      for h in hits:
+        add_cand(str(h.get("title") or ""))
+      nxt = (data.get("continue") or {}).get("sroffset")
+      if nxt is None or not hits:
+        break
+      sroffset = int(nxt)
+
+  items: list[dict] = []
+  for pg in _batch_fetch_commons_files(candidate_files):
+    raw_t = str(pg.get("title") or "")
+    fname = raw_t[5:].replace(" ", "_") if raw_t.startswith("File:") else raw_t.replace(" ", "_")
+    if not fname or f"commons:{fname}" in seen_ids or fname in ws_commons_files:
+      continue
+    cats = {str(c.get("title") or "").lower() for c in (pg.get("categories") or [])}
+    if any("gpura" in c or "granthappura" in c for c in cats):
+      continue
+    ii = (pg.get("imageinfo") or [{}])[0]
+    page_count = int(ii["pagecount"]) if ii.get("pagecount") else 0
+    # Only multi-page publications (>=2 pages) so single-page diagrams/modern brochures stay out
+    if page_count < 2:
+      continue
+    ext = ii.get("extmetadata") or {}
+    lic = str((ext.get("LicenseShortName") or {}).get("value") or "").lower()
+    desc = re.sub(r"<[^>]+>", " ", str((ext.get("ImageDescription") or {}).get("value") or "")).strip()
+    raw_artist = str((ext.get("Artist") or {}).get("value") or "")
+    date_val = re.sub(r"<[^>]+>", " ", str((ext.get("DateTimeOriginal") or {}).get("value") or "")).strip()
+
+    is_gundert = any("gundert" in c or "tübingen" in c or "tuebingen" in c for c in cats) or bool(
+        TUEBINGEN_SHELFMARK_RE.match(fname)
+    )
+    # Deduplicate against Internet Archive if this Commons file is a direct `(IA <id>)` mirror
+    m_ia_mirror = re.search(r"_\(IA_([^)]+)\)\.(?:pdf|djvu)$", fname, re.I)
+    if m_ia_mirror and f"ia:{m_ia_mirror.group(1)}" in seen_ids:
+      continue
+
+    stem_title = re.sub(r"\.(pdf|djvu)$", "", fname, flags=re.I).replace("_", " ").strip()
+    cat_blob = " ".join(cats)
+    meta_blob = f"{stem_title} {cat_blob} {desc[:400]}"
+
+    # CRITICAL: Reject non-Kerala full-text OCR hits (e.g., House of Lords, John Adams Library)
+    # Require a genuine Kerala/Malayalam/Malabar/Travancore/Gundert signal in metadata/title/categories.
+    has_kerala_meta = (
+        is_gundert
+        or bool(MALAYALAM_RE.search(meta_blob))
+        or bool(KERALA_STRONG_RE.search(meta_blob))
+        or bool(re.search(r"\b(?:kerala|malayalam|malabar|travancore|calicut|trivandrum|cochin\s+state|cochin\s+jews|syrian\s+christians)\b", meta_blob, re.I))
+    )
+    if not has_kerala_meta:
+      continue
+    if m_ia_mirror and not (is_gundert or MALAYALAM_RE.search(stem_title) or KERALA_STRONG_RE.search(stem_title)):
+      # For `(IA ...)` re-uploads, require the actual book title (not just a category tag) to be Kerala/Malayalam
+      continue
+
+    # Prefer explicit 4-digit year in filename (e.g., `_1868.djvu`), then DateTimeOriginal, then description
+    fname_yr_m = re.search(r"(?:^|[^0-9])(1[5-9]\d{2}|20[0-2]\d)(?:[^0-9]|$)", fname)
+    year = (
+        (int(fname_yr_m.group(1)) if fname_yr_m else None)
+        or extract_year(date_val)
+        or extract_year(desc)
+    )
+    if year is not None and year > 1955 and not is_gundert:
+      continue
+    is_open_lic = any(k in lic for k in ("public domain", "pd", "cc0", "cc-by", "cc by"))
+    if not (is_gundert or (year is not None and year <= 1930) or (is_open_lic and (year is None or year <= 1955))):
+      continue
+
+    if MODERN_POSTER_NOISE_RE.search(f"{stem_title} {desc[:250]}"):
+      continue
+    if re.search(r"\b(?:brochure|newsletter|annual\s+report\s+20\d\d|presentation)\b", f"{stem_title} {desc[:200]}", re.I):
+      continue
+
+    # Enrich bare Tübingen shelfmark filenames (e.g. `MaI765-01` -> `തലശ്ശേരി രേഖകൾ (MaI765-01)`)
+    clean_title = stem_title
+    if TUEBINGEN_SHELFMARK_RE.match(fname) and desc:
+      first_line = re.sub(r"^(?:Malayalam|English|German|Description|Title)\s*:\s*", "", desc.split("\n")[0], flags=re.I).strip()
+      first_line = re.sub(r"\s+", " ", first_line).strip(" .:-")
+      if 3 <= len(first_line) <= 95 and norm_dedup_key(first_line) != norm_dedup_key(stem_title):
+        clean_title = f"{first_line} ({stem_title})"
+      elif len(first_line) > 95:
+        short_d = first_line[:92].rsplit(" ", 1)[0].strip(" ,.;:-")
+        if short_d:
+          clean_title = f"{short_d} ({stem_title})"
+
+    authors = clean_commons_authors(raw_artist, clean_title) or (
+        ["Hermann Gundert Collection"] if is_gundert else []
+    )
+    if is_false_positive_kerala(clean_title, authors, desc[:400]):
+      continue
+    dk = norm_dedup_key(clean_title)
+    if (dk, year) in gpura_keys or (dk, None) in gpura_keys:
+      continue
+
+    thumb = str(ii.get("thumburl") or "").split("?")[0]
+    if not thumb:
+      continue
+    lang_hint = "mal" if (is_gundert or MALAYALAM_RE.search(clean_title) or any("malayalam" in c for c in cats)) else ""
+    lang, langs = normalize_lang(lang_hint, f"{clean_title} {desc[:120]}")
+    media_type = (
+        "manuscript"
+        if re.match(r"^MaI\d", fname) or re.search(r"\b(manuscript|palm[\s-]?leaf|olai|താളിയോല)\b", f"{clean_title} {desc[:200]}", re.I)
+        else "book"
+    )
+    seen_ids.add(f"commons:{fname}")
+    items.append({
+        "source": "commons",
+        "sourceId": fname,
+        "title": clean_title,
+        "year": year,
+        "type": media_type,
+        "lang": lang,
+        "langs": langs,
+        "authors": authors[:4],
+        "pageCount": page_count,
+        "thumb": thumb,
+        "pdBasis": "pre1901" if (year is not None and year <= 1900) else ("pre1931" if (year is not None and year <= 1930) else "allowlist"),
+    })
+  print(f"  [commons] +{len(items)} standalone PD/CC books (scanned {len(candidate_files)} Commons files)")
   return items
 
 
 def harvest_wellcome(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
-  """Harvests online IIIF Kerala/Malayalam/Travancore/Malabar works from Wellcome Collection."""
+  """Paginated harvester for online IIIF (presentation & single-plate image) Kerala works from Wellcome Collection."""
   items: list[dict] = []
-  for term in ("Malayalam", "Travancore", "Malabar", "Kerala"):
-    qs = urllib.parse.urlencode({
-        "query": term,
-        "pageSize": "50",
-        "include": "items,contributors",
+  queries: list[tuple[str, dict[str, str]]] = [
+      ("lang:mal", {"languages": "mal"}),
+      ("Malayalam", {"query": "Malayalam"}),
+      ("Travancore", {"query": "Travancore"}),
+      ("Malabar", {"query": "Malabar"}),
+      ("Kerala", {"query": "Kerala"}),
+      ("Cochin", {"query": "Cochin"}),
+      ("Calicut", {"query": "Calicut"}),
+      ("Trivandrum", {"query": "Trivandrum"}),
+      ("Kochi", {"query": "Kochi"}),
+      ("Hortus Malabaricus", {"query": "Hortus Malabaricus"}),
+      ("Rheede", {"query": "Rheede"}),
+      ("Tellicherry", {"query": "Tellicherry"}),
+      ("Quilon", {"query": "Quilon"}),
+  ]
+  for label, extra_params in queries:
+    base_params = {
+        "pageSize": "100",
+        "include": "items,contributors,subjects,production",
         "availabilities": "online",
-    })
-    try:
-      data = fetch_json(f"https://api.wellcomecollection.org/catalogue/v2/works?{qs}")
-    except Exception as exc:
-      print(f"[warn] wellcome {term} failed: {exc}", file=sys.stderr)
-      continue
-    for r in data.get("results") or []:
-      wid = str(r.get("id") or "").strip()
-      if not wid:
-        continue
-      iiif_url = ""
-      for it in r.get("items") or []:
-        for loc in it.get("locations") or []:
-          if (loc.get("locationType") or {}).get("id") == "iiif-presentation" and loc.get("url"):
-            iiif_url = str(loc["url"])
+    }
+    base_params.update(extra_params)
+    next_url: str | None = "https://api.wellcomecollection.org/catalogue/v2/works?" + urllib.parse.urlencode(base_params)
+    pages_fetched = 0
+    while next_url and pages_fetched < 5:
+      try:
+        data = fetch_json(next_url, timeout=20)
+      except Exception as exc:
+        print(f"[warn] wellcome {label} p{pages_fetched + 1} failed: {exc}", file=sys.stderr)
+        break
+      pages_fetched += 1
+      for r in data.get("results") or []:
+        wid = str(r.get("id") or "").strip()
+        if not wid:
+          continue
+        iiif_url = ""
+        is_single_img = False
+        for it in r.get("items") or []:
+          for loc in it.get("locations") or []:
+            if (loc.get("locationType") or {}).get("id") == "iiif-presentation" and loc.get("url"):
+              iiif_url = str(loc["url"])
+              break
+          if iiif_url:
             break
-        if iiif_url:
-          break
-      if not iiif_url:
-        continue
-      # Prefer canonical Wellcome bib ID (e.g. b29352708) when present in IIIF URL
-      m_bib = re.search(r"/(b\d+[a-z0-9_-]*)$", iiif_url, re.I)
-      sid = m_bib.group(1) if m_bib else wid
-      if f"wc:{sid}" in seen_ids or f"wc:{wid}" in seen_ids:
-        continue
+        if not iiif_url:
+          for it in r.get("items") or []:
+            for loc in it.get("locations") or []:
+              if (loc.get("locationType") or {}).get("id") == "iiif-image" and loc.get("url"):
+                iiif_url = str(loc["url"])
+                is_single_img = True
+                break
+            if iiif_url:
+              break
+        if not iiif_url:
+          continue
+        m_bib = re.search(r"/(b\d+[a-z0-9_-]*)$", iiif_url, re.I)
+        sid = m_bib.group(1) if (m_bib and not is_single_img) else wid
+        if f"wc:{sid}" in seen_ids or f"wc:{wid}" in seen_ids:
+          continue
 
-      title = str(r.get("title") or sid).strip()
-      prod = (r.get("production") or [{}])[0]
-      dates = prod.get("dates") or [{}]
-      year = extract_year(dates[0].get("label") if dates else "")
-      if year is not None and year > 1930:
-        continue
-      dk = norm_dedup_key(title)
-      if (dk, year) in gpura_keys:
-        continue
-      authors = [
-          str((c.get("agent") or {}).get("label") or "").strip()
-          for c in (r.get("contributors") or [])
-          if (c.get("agent") or {}).get("label")
-      ][:3]
-      wt = str((r.get("workType") or {}).get("id") or "").lower()
-      item_type = "manuscript" if wt == "h" else ("image" if wt in ("k", "q") else "book")
-      thumb = str((r.get("thumbnail") or {}).get("url") or "")
-      lang_raw = [(l.get("id") or l.get("label") or "") for l in (r.get("languages") or [])]
-      lang, langs = normalize_lang(lang_raw, title)
-      seen_ids.add(f"wc:{sid}")
-      items.append({
-          "source": "wc",
-          "sourceId": sid,
-          "title": title,
-          "year": year,
-          "type": item_type,
-          "lang": lang,
-          "langs": langs,
-          "authors": authors,
-          "thumb": thumb,
-          "itemUrl": f"https://wellcomecollection.org/works/{wid}",
-          "manifestUrl": iiif_url,
-          "pdBasis": "pre1901" if (year is not None and year <= 1900) else "allowlist",
-      })
+        title = clean_title_text(r.get("title") or sid)
+        prod = (r.get("production") or [{}])[0]
+        dates = prod.get("dates") or [{}]
+        prod_lbl = str(prod.get("label") or "")
+        year = extract_year(dates[0].get("label") if dates else "") or extract_year(prod_lbl) or extract_year(title)
+        wt = str((r.get("workType") or {}).get("id") or "").lower()
+        item_type = "manuscript" if wt == "h" else ("image" if (wt in ("k", "q") or is_single_img) else "book")
+        if year is not None and year > 1940:
+          continue
+
+        authors = [
+            str((c.get("agent") or {}).get("label") or "").strip()
+            for c in (r.get("contributors") or [])
+            if (c.get("agent") or {}).get("label")
+        ][:3]
+        subjs = " ".join(str(s.get("label") or "") for s in (r.get("subjects") or []))
+        desc = str(r.get("description") or "")
+        lang_raw = [(l.get("id") or l.get("label") or "") for l in (r.get("languages") or [])]
+        lang_str = " ".join(lang_raw)
+        is_mal_lang = label == "lang:mal" or any(x.lower() in ("mal", "malayalam") for x in lang_raw)
+        ctx = f"{title} {subjs} {desc[:400]} {prod_lbl} {lang_str}"
+        if MODERN_POSTER_NOISE_RE.search(ctx):
+          continue
+        if item_type == "image" and year is None:
+          if not re.search(r"\b(?:gouache|watercolour|engraving|lithograph|etching|woodcut|photograph|18--|17--|16--|century|malabar|travancore|cochin|calicut|kerala|hortus|rheede)\b", ctx, re.I):
+            continue
+        if is_false_positive_kerala(title, authors, f"{subjs} {desc[:300]}"):
+          continue
+        if not (
+            is_mal_lang
+            or KERALA_STRONG_RE.search(ctx)
+            or MALAYALAM_RE.search(ctx)
+            or re.search(r"\b(?:malabar|travancore|malayalam|kerala|calicut|trivandrum|kochi|cochin|rheede|hortus)\b", ctx, re.I)
+        ):
+          continue
+
+        dk = norm_dedup_key(title)
+        if (dk, year) in gpura_keys:
+          continue
+        thumb = str((r.get("thumbnail") or {}).get("url") or "")
+        if not thumb and is_single_img and iiif_url.endswith("/info.json"):
+          thumb = iiif_url[:-10] + "/full/320,/0/default.jpg"
+        lang, langs = normalize_lang(lang_raw or (["mal"] if is_mal_lang else []), title)
+        seen_ids.add(f"wc:{sid}")
+        seen_ids.add(f"wc:{wid}")
+        rec = {
+            "source": "wc",
+            "sourceId": sid,
+            "title": title,
+            "year": year,
+            "type": item_type,
+            "lang": lang,
+            "langs": langs,
+            "authors": authors,
+            "thumb": thumb,
+            "itemUrl": f"https://wellcomecollection.org/works/{wid}",
+            "manifestUrl": iiif_url,
+            "pdBasis": "pre1901" if (year is not None and year <= 1900) else ("pre1931" if (year is not None and year <= 1930) else "allowlist"),
+        }
+        if is_single_img:
+          rec["pageCount"] = 1
+        items.append(rec)
+      next_url = data.get("nextPage")
   print(f"  [wellcome] +{len(items)} online IIIF items")
+  return items
+
+
+def _fetch_eap_manifest(eid: str) -> dict | None:
+  url = f"https://eap.bl.uk/archive-file/{eid}/manifest"
+  try:
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=10, context=CTX) as resp:
+      if resp.status != 200:
+        return None
+      return json.loads(resp.read().decode("utf-8", "replace"))
+  except Exception:
+    return None
+
+
+def harvest_bl_eap(seen_ids: set[str]) -> list[dict]:
+  """Walks verified Kerala BL EAP IIIF v3 projects (EAP208, EAP908, EAP1039, EAP1304, EAP1320, EAP1390)."""
+  # (project_id, subtitle, depth, max_colls, max_files_per_coll)
+  projects = [
+      ("EAP1320", "Central Kerala Manuscripts (Thrissur)", 2, 12, 120),
+      ("EAP208", "Northern Kerala Palm-Leaf Manuscripts (Kasaragod)", 2, 45, 50),
+      ("EAP1039", "Thrissur Śaṅkara Monastery Manuscripts (Pilot)", 2, 12, 60),
+      ("EAP1304", "Thrissur Monastic Complexes Manuscripts", 2, 18, 800),
+      ("EAP1390", "North Kerala Arabic & Arabi-Malayalam Manuscripts", 2, 15, 80),
+      ("EAP908", "Kasaragod Temple & Ritual Palm-Leaf Archives", 3, 12, 45),
+  ]
+
+  items: list[dict] = []
+
+  def parse_manifest_record(eid: str, subtitle: str, mf: dict) -> dict | None:
+    if f"eap:{eid}" in seen_ids:
+      return None
+    page_count, thumb, label = _extract_iiif_summary(mf)
+    if page_count <= 0:
+      return None
+    md_map: dict[str, str] = {}
+    for entry in mf.get("metadata") or []:
+      k_raw = entry.get("label") or {}
+      v_raw = entry.get("value") or {}
+      k = str((k_raw.get("en") or [next(iter(k_raw.values()), "")])[0] if isinstance(k_raw, dict) else k_raw).strip().lower()
+      v = str((v_raw.get("en") or [next(iter(v_raw.values()), "")])[0] if isinstance(v_raw, dict) else v_raw).strip()
+      if k and v:
+        md_map[k] = re.sub(r"<[^>]+>", " ", v).strip()
+    title = label or md_map.get("title") or f"{subtitle} ({eid})"
+    # Make generic "Mixed bundle" labels informative with EAP ID & region
+    if title.lower() in ("mixed bundle", "untitled", "unidentified", "unknown"):
+      title = f"{title} ({eid.replace('-', '/')} · {subtitle})"
+    elif eid.replace("-", "/") not in title and eid not in title and len(title) < 50:
+      title = f"{title} ({eid.replace('-', '/')})"
+    date_str = md_map.get("creation date") or md_map.get("date") or title
+    year = extract_year(date_str)
+    lang_raw = md_map.get("language") or ""
+    lang, langs = normalize_lang(lang_raw, title)
+    if not lang_raw and not MALAYALAM_RE.search(title) and not ARABIC_RE.search(title):
+      lang, langs = "ml", ["ml", "sa"]
+    seen_ids.add(f"eap:{eid}")
+    return {
+        "source": "eap",
+        "sourceId": eid,
+        "title": title,
+        "altTitle": subtitle,
+        "year": year,
+        "type": "manuscript",
+        "lang": lang,
+        "langs": langs,
+        "authors": ["British Library Endangered Archives Programme"],
+        "pageCount": page_count,
+        "thumb": thumb,
+        "pdBasis": "allowlist",
+    }
+
+  with ThreadPoolExecutor(max_workers=20) as ex:
+    for proj, subtitle, depth, max_colls, max_files in projects:
+      proj_added = 0
+      empty_colls = 0
+      for c in range(1, max_colls + 1):
+        if depth == 2:
+          # Probe collection existence cleanly in chunks of 10 with early stop
+          coll_found = 0
+          consec_miss = 0
+          for start_f in range(1, max_files + 1, 10):
+            batch = [f"{proj}-{c}-{f}" for f in range(start_f, min(start_f + 10, max_files + 1))]
+            futs = {ex.submit(_fetch_eap_manifest, eid): eid for eid in batch}
+            batch_res: dict[str, dict | None] = {}
+            for fut in as_completed(futs):
+              batch_res[futs[fut]] = fut.result()
+            for eid in batch:
+              mf = batch_res.get(eid)
+              if mf:
+                consec_miss = 0
+                coll_found += 1
+                rec = parse_manifest_record(eid, subtitle, mf)
+                if rec:
+                  items.append(rec)
+                  proj_added += 1
+              else:
+                consec_miss += 1
+            if consec_miss >= 4:
+              break
+          if coll_found == 0:
+            empty_colls += 1
+            if empty_colls >= 3:
+              break
+          else:
+            empty_colls = 0
+        else:
+          # 3-level tree (e.g., EAP908-c-s-f)
+          coll_found = 0
+          empty_subs = 0
+          for s in range(1, 15):
+            sub_found = 0
+            consec_miss = 0
+            for start_f in range(1, max_files + 1, 8):
+              batch = [f"{proj}-{c}-{s}-{f}" for f in range(start_f, min(start_f + 8, max_files + 1))]
+              futs = {ex.submit(_fetch_eap_manifest, eid): eid for eid in batch}
+              batch_res = {futs[fut]: fut.result() for fut in as_completed(futs)}
+              for eid in batch:
+                mf = batch_res.get(eid)
+                if mf:
+                  consec_miss = 0
+                  sub_found += 1
+                  coll_found += 1
+                  rec = parse_manifest_record(eid, subtitle, mf)
+                  if rec:
+                    items.append(rec)
+                    proj_added += 1
+                else:
+                  consec_miss += 1
+              if consec_miss >= 4:
+                break
+            if sub_found == 0:
+              empty_subs += 1
+              if empty_subs >= 2:
+                break
+            else:
+              empty_subs = 0
+          if coll_found == 0:
+            empty_colls += 1
+            if empty_colls >= 2:
+              break
+          else:
+            empty_colls = 0
+      print(f"  [eap:{proj}] +{proj_added} Kerala manuscript bundles")
+  return items
+
+
+def _query_europeana_provider(data_provider: str, max_rows: int = 300) -> list[dict]:
+  """Paginates Europeana open API for a specific DATA_PROVIDER across Kerala/Malabar queries."""
+  out: list[dict] = []
+  query = '(malabar OR malayalam OR travancore OR cochin OR kerala OR calicut OR gundert OR "hortus malabaricus" OR tranquebar)'
+  start = 1
+  while start <= max_rows:
+    url = "https://api.europeana.eu/record/v2/search.json?" + urllib.parse.urlencode(
+        {
+            "wskey": "api2demo",
+            "query": query,
+            "qf": ["TYPE:TEXT", f'DATA_PROVIDER:"{data_provider}"'],
+            "rows": "100",
+            "start": str(start),
+            "profile": "rich",
+        },
+        doseq=True,
+    )
+    try:
+      data = fetch_json(url, timeout=20)
+    except Exception as exc:
+      print(f"[warn] europeana '{data_provider}' start={start} failed: {exc}", file=sys.stderr)
+      break
+    batch = data.get("items") or []
+    out.extend(batch)
+    total = int(data.get("totalResults") or 0)
+    if not batch or start + len(batch) > total:
+      break
+    start += len(batch)
+  return out
+
+
+def harvest_bsb_mdz(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
+  """Discovers BSB MDZ Kerala/Malabar books via Europeana and verifies each CORS IIIF v2 manifest."""
+  eu_items = _query_europeana_provider("Bavarian State Library", max_rows=300)
+  cands: dict[str, dict] = {}
+  for it in eu_items:
+    blob = json.dumps(it, ensure_ascii=False)
+    m = re.search(r"(bsb\d{8})", blob)
+    if not m:
+      continue
+    bsb_id = m.group(1).lower()
+    if f"bsb:{bsb_id}" in seen_ids or bsb_id in cands:
+      continue
+    title = clean_title_text((it.get("title") or [bsb_id])[0])
+    authors = [str(x).strip() for x in (it.get("dcCreator") or []) if str(x).strip()][:3]
+    year = extract_year(it.get("year")) or extract_year(title)
+    if year is not None and year > 1930:
+      continue
+    desc = " ".join(str(x) for x in (it.get("dcDescription") or []))
+    subjs = " ".join(str(x) for x in (it.get("dcSubject") or []))
+    if not is_european_kerala_relevant(title, authors, f"{subjs} {desc[:400]}"):
+      continue
+    dk = norm_dedup_key(title)
+    if (dk, year) in gpura_keys:
+      continue
+    lang, langs = normalize_lang(it.get("dcLanguage") or it.get("language"), title)
+    cands[bsb_id] = {
+        "bsb_id": bsb_id,
+        "title": title,
+        "year": year,
+        "authors": authors,
+        "lang": lang,
+        "langs": langs,
+    }
+
+  def verify_bsb(info: dict) -> dict | None:
+    bid = info["bsb_id"]
+    try:
+      mf = fetch_json(f"https://api.digitale-sammlungen.de/iiif/presentation/v2/{bid}/manifest", timeout=12)
+      pp, thumb, mf_label = _extract_iiif_summary(mf)
+      if pp <= 0:
+        return None
+      return {
+          "source": "bsb",
+          "sourceId": bid,
+          "title": info["title"] or mf_label or bid,
+          "year": info["year"],
+          "type": "book",
+          "lang": info["lang"],
+          "langs": info["langs"],
+          "authors": info["authors"],
+          "pageCount": pp,
+          "thumb": thumb or f"https://api.digitale-sammlungen.de/iiif/image/v2/{bid}_00001/full/320,/0/default.jpg",
+          "pdBasis": "pre1901" if (info["year"] is not None and info["year"] <= 1900) else ("pre1931" if (info["year"] is not None and info["year"] <= 1930) else "allowlist"),
+      }
+    except Exception:
+      return None
+
+  items: list[dict] = []
+  with ThreadPoolExecutor(max_workers=14) as ex:
+    for rec in ex.map(verify_bsb, cands.values()):
+      if rec and f"bsb:{rec['sourceId']}" not in seen_ids:
+        seen_ids.add(f"bsb:{rec['sourceId']}")
+        items.append(rec)
+  print(f"  [bsb] +{len(items)} verified IIIF+hOCR books (from {len(eu_items)} Europeana candidates)")
+  return items
+
+
+def harvest_onb_austria(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
+  """Discovers Austrian National Library (ÖNB) Kerala/Malabar books via Europeana and verifies CORS IIIF."""
+  eu_items = _query_europeana_provider("Austrian National Library", max_rows=200)
+  cands: dict[str, dict] = {}
+  for it in eu_items:
+    shown_at = " ".join(str(x) for x in (it.get("edmIsShownAt") or []))
+    m = re.search(r"ABO/(?:%2B|\+)?(Z[A-Za-z0-9]+)", shown_at, re.I)
+    if not m:
+      continue
+    abo_id = "+" + m.group(1)
+    if f"onb:{abo_id}" in seen_ids or abo_id in cands:
+      continue
+    title = clean_title_text((it.get("title") or [abo_id])[0])
+    authors = [str(x).strip() for x in (it.get("dcCreator") or []) if str(x).strip()][:3]
+    year = extract_year(it.get("year")) or extract_year(title)
+    if year is not None and year > 1930:
+      continue
+    desc = " ".join(str(x) for x in (it.get("dcDescription") or []))
+    subjs = " ".join(str(x) for x in (it.get("dcSubject") or []))
+    if not is_european_kerala_relevant(title, authors, f"{subjs} {desc[:400]}"):
+      continue
+    dk = norm_dedup_key(title)
+    if (dk, year) in gpura_keys:
+      continue
+    lang, langs = normalize_lang(it.get("dcLanguage") or it.get("language"), title)
+    cands[abo_id] = {
+        "abo_id": abo_id,
+        "title": title,
+        "year": year,
+        "authors": authors,
+        "lang": lang,
+        "langs": langs,
+    }
+
+  def verify_onb(info: dict) -> dict | None:
+    aid = info["abo_id"]
+    try:
+      mf = fetch_json(f"https://iiif.onb.ac.at/presentation/ABO/{aid}/manifest", timeout=18)
+      pp, thumb, mf_label = _extract_iiif_summary(mf)
+      if pp <= 0:
+        return None
+      return {
+          "source": "onb",
+          "sourceId": aid,
+          "title": info["title"] or mf_label or aid,
+          "year": info["year"],
+          "type": "book",
+          "lang": info["lang"],
+          "langs": info["langs"],
+          "authors": info["authors"],
+          "pageCount": pp,
+          "thumb": thumb,
+          "pdBasis": "pre1901" if (info["year"] is not None and info["year"] <= 1900) else ("pre1931" if (info["year"] is not None and info["year"] <= 1930) else "allowlist"),
+      }
+    except Exception:
+      return None
+
+  items: list[dict] = []
+  with ThreadPoolExecutor(max_workers=10) as ex:
+    for rec in ex.map(verify_onb, cands.values()):
+      if rec and f"onb:{rec['sourceId']}" not in seen_ids:
+        seen_ids.add(f"onb:{rec['sourceId']}")
+        items.append(rec)
+  print(f"  [onb] +{len(items)} verified IIIF books (from {len(eu_items)} Europeana candidates)")
+  return items
+
+
+def harvest_heidelberg(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
+  """Harvests Heidelberg University Library historic Malabar/South-India IIIF volumes (unwrapping Collections)."""
+  eu_items = _query_europeana_provider("Heidelberg University Library", max_rows=100)
+  cands: dict[str, dict] = {
+      # Flagship 17th-century Malabar classic on Heidelberg IIIF
+      "baldaeus1672": {
+          "slug": "baldaeus1672",
+          "title": "Wahrhaftige ausführliche Beschreibung der berühmten Ost-Indischen Kusten Malabar und Coromandel",
+          "year": 1672,
+          "authors": ["Philippus Baldaeus"],
+          "lang": "de",
+          "langs": ["de"],
+      },
+      "buchanan1807ga": {
+          "slug": "buchanan1807ga",
+          "title": "A Journey from Madras through the Countries of Mysore, Canara, and Malabar",
+          "year": 1807,
+          "authors": ["Francis Buchanan"],
+          "lang": "en",
+          "langs": ["en"],
+      },
+  }
+  for it in eu_items:
+    shown_at = " ".join(str(x) for x in (it.get("edmIsShownAt") or []))
+    m = re.search(r"digi\.ub\.uni-heidelberg\.de/diglit/([A-Za-z0-9_.-]+)", shown_at)
+    if not m:
+      continue
+    slug = m.group(1)
+    if slug in cands:
+      continue
+    title = clean_title_text((it.get("title") or [slug])[0])
+    authors = [str(x).strip() for x in (it.get("dcCreator") or []) if str(x).strip()][:3]
+    year = extract_year(it.get("year")) or extract_year(title) or extract_year(slug)
+    if year is not None and year > 1930:
+      continue
+    desc = " ".join(str(x) for x in (it.get("dcDescription") or []))
+    subjs = " ".join(str(x) for x in (it.get("dcSubject") or []))
+    if not is_european_kerala_relevant(title, authors, f"{slug} {subjs} {desc[:400]}"):
+      continue
+    lang, langs = normalize_lang(it.get("dcLanguage") or it.get("language"), title)
+    cands[slug] = {
+        "slug": slug,
+        "title": title,
+        "year": year,
+        "authors": authors,
+        "lang": lang,
+        "langs": langs,
+    }
+
+  items: list[dict] = []
+
+  def expand_slug(info: dict) -> list[dict]:
+    slug = info["slug"]
+    out: list[dict] = []
+    try:
+      mf = fetch_json(f"https://digi.ub.uni-heidelberg.de/diglit/iiif/{slug}/manifest.json", timeout=15)
+    except Exception:
+      return out
+    raw_type = str(mf.get("@type") or mf.get("type") or "")
+    # Unwrap multi-volume IIIF Collection (e.g., buchanan1807ga -> bd1, bd2, bd3)
+    if "Collection" in raw_type:
+      child_list = mf.get("manifests") or mf.get("items") or []
+      for child in child_list:
+        cid = str(child.get("@id") or child.get("id") or "")
+        cm = re.search(r"/diglit/iiif/([A-Za-z0-9_.-]+)/manifest\.json", cid)
+        if not cm:
+          continue
+        c_slug = cm.group(1)
+        c_lbl = str(child.get("label") or "").strip()
+        try:
+          cmf = fetch_json(cid, timeout=15)
+          pp, thumb, mf_lbl = _extract_iiif_summary(cmf)
+          if pp <= 0:
+            continue
+          vol_title = mf_lbl or (f"{info['title']} ({c_lbl})" if c_lbl else info["title"])
+          out.append({
+              "source": "hei",
+              "sourceId": c_slug,
+              "title": vol_title,
+              "year": info["year"] or extract_year(vol_title),
+              "type": "book",
+              "lang": info["lang"],
+              "langs": info["langs"],
+              "authors": info["authors"],
+              "pageCount": pp,
+              "thumb": thumb,
+              "pdBasis": "pre1901" if (info["year"] is not None and info["year"] <= 1900) else "pre1931",
+          })
+        except Exception:
+          continue
+      return out
+
+    pp, thumb, mf_lbl = _extract_iiif_summary(mf)
+    if pp > 0:
+      title = info["title"] or mf_lbl or slug
+      out.append({
+          "source": "hei",
+          "sourceId": slug,
+          "title": title,
+          "year": info["year"] or extract_year(title),
+          "type": "book",
+          "lang": info["lang"],
+          "langs": info["langs"],
+          "authors": info["authors"],
+          "pageCount": pp,
+          "thumb": thumb,
+          "pdBasis": "pre1901" if (info["year"] is not None and info["year"] <= 1900) else "pre1931",
+      })
+    return out
+
+  with ThreadPoolExecutor(max_workers=8) as ex:
+    for recs in ex.map(expand_slug, cands.values()):
+      for rec in recs:
+        dk = norm_dedup_key(rec["title"])
+        if f"hei:{rec['sourceId']}" in seen_ids or (dk, rec["year"]) in gpura_keys:
+          continue
+        seen_ids.add(f"hei:{rec['sourceId']}")
+        items.append(rec)
+  print(f"  [hei] +{len(items)} verified Heidelberg IIIF volumes")
+  return items
+
+
+def harvest_erara_swiss(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
+  """Harvests Swiss Rare Books & Manuscripts (e-rara.ch & e-manuscripta.ch) via open SRU + CORS IIIF v2."""
+  hosts = [
+      ("www.e-rara.ch", "", "book"),
+      ("www.e-manuscripta.ch", "em:", "manuscript"),
+  ]
+  terms = ("Malabar", "Malayalam", "Travancore", "Cochin", "Calicut", "Gundert", "Tranquebar", "Hortus Malabaricus")
+  cands: dict[str, dict] = {}
+
+  for host, prefix, media_type in hosts:
+    for term in terms:
+      url = f"https://{host}/sru?version=1.2&operation=searchRetrieve&maximumRecords=50&query=" + urllib.parse.quote(term)
+      try:
+        xml_txt = fetch_text(url, timeout=15)
+        root = ET.fromstring(xml_txt)
+      except Exception:
+        continue
+      for rec_el in root.iter():
+        if not rec_el.tag.endswith("recordData"):
+          continue
+        # Extract all <vl:id> candidates (last is usually the leaf item; first may be parent)
+        vlids: list[str] = []
+        title = ""
+        year_txt = ""
+        authors: list[str] = []
+        lang_vals: list[str] = []
+        for el in rec_el.iter():
+          tag = el.tag.split("}")[-1]
+          txt = (el.text or "").strip()
+          if tag == "id" and "visuallibrary" in el.tag and txt.isdigit():
+            if txt not in vlids:
+              vlids.append(txt)
+          elif tag == "title" and txt and not title:
+            title = clean_title_text(txt)
+          elif tag in ("dateIssued", "dateCreated", "date") and txt and not year_txt:
+            year_txt = txt
+          elif tag == "namePart" and txt and len(txt) < 80:
+            if txt not in authors:
+              authors.append(txt)
+          elif tag == "languageTerm" and txt:
+            lang_vals.append(txt)
+        if not vlids:
+          continue
+        year = extract_year(year_txt) or extract_year(title)
+        if year is not None and year > 1930:
+          continue
+        if not is_european_kerala_relevant(title, authors, term):
+          continue
+        # Prefer the most-specific (last) vlid; fall back to earlier vlids during verification
+        vlid = vlids[-1]
+        sid = f"{prefix}{vlid}"
+        if f"erara:{sid}" in seen_ids or sid in cands:
+          continue
+        lang, langs = normalize_lang(lang_vals, title)
+        cands[sid] = {
+            "sid": sid,
+            "host": host,
+            "vlids": list(reversed(vlids)),
+            "title": title,
+            "year": year,
+            "authors": authors[:3],
+            "lang": lang,
+            "langs": langs,
+            "type": media_type,
+            "prefix": prefix,
+        }
+
+  def verify_erara(info: dict) -> dict | None:
+    for vlid in info["vlids"]:
+      try:
+        mf = fetch_json(f"https://{info['host']}/i3f/v20/{vlid}/manifest", timeout=15)
+        pp, thumb, mf_label = _extract_iiif_summary(mf)
+        if pp <= 0:
+          continue
+        title = info["title"] or clean_title_text(mf_label) or f"{info['prefix']}{vlid}"
+        if not is_european_kerala_relevant(title, info["authors"]):
+          return None
+        return {
+            "source": "erara",
+            "sourceId": f"{info['prefix']}{vlid}",
+            "title": title,
+            "year": info["year"] or extract_year(title),
+            "type": info["type"],
+            "lang": info["lang"],
+            "langs": info["langs"],
+            "authors": info["authors"],
+            "pageCount": pp,
+            "thumb": thumb,
+            "pdBasis": "pre1901" if (info["year"] is not None and info["year"] <= 1900) else ("pre1931" if (info["year"] is not None and info["year"] <= 1930) else "allowlist"),
+        }
+      except Exception:
+        continue
+    return None
+
+  items: list[dict] = []
+  with ThreadPoolExecutor(max_workers=10) as ex:
+    for rec in ex.map(verify_erara, cands.values()):
+      if not rec:
+        continue
+      dk = norm_dedup_key(rec["title"])
+      if f"erara:{rec['sourceId']}" in seen_ids or (dk, rec["year"]) in gpura_keys:
+        continue
+      seen_ids.add(f"erara:{rec['sourceId']}")
+      items.append(rec)
+  print(f"  [erara] +{len(items)} verified Swiss IIIF books & manuscripts (from {len(cands)} SRU hits)")
   return items
 
 
 def main() -> None:
   apply_seeds_only = "--apply-seeds" in sys.argv
+  enabled_sources: set[str] | None = None
+  for arg in sys.argv[1:]:
+    if arg.startswith("--sources="):
+      enabled_sources = {x.strip().lower() for x in arg.split("=", 1)[1].split(",") if x.strip()}
+
+  def want(src: str) -> bool:
+    return enabled_sources is None or src in enabled_sources
+
   all_items: list[dict] = []
   seen_ids: set[str] = set()
 
@@ -1166,13 +2430,30 @@ def main() -> None:
   else:
     gpura_keys = load_gpura_dedup_keys()
     print(f"Loaded {len(gpura_keys)} Granthappura dedup keys.")
-    # 2. Live harvesters
-    all_items.extend(harvest_internet_archive(seen_ids, gpura_keys))
-    all_items.extend(harvest_ml_wikisource(seen_ids, gpura_keys))
-    all_items.extend(harvest_wellcome(seen_ids, gpura_keys))
+    ws_commons_files: set[str] = set()
+    if want("ia"):
+      all_items.extend(harvest_internet_archive(seen_ids, gpura_keys))
+    if want("ws"):
+      all_items.extend(harvest_wikisource(seen_ids, gpura_keys, ws_commons_files))
+    if want("commons"):
+      all_items.extend(harvest_wikimedia_commons(seen_ids, gpura_keys, ws_commons_files))
+    if want("wc"):
+      all_items.extend(harvest_wellcome(seen_ids, gpura_keys))
+    if want("eap"):
+      all_items.extend(harvest_bl_eap(seen_ids))
+    if want("bsb"):
+      all_items.extend(harvest_bsb_mdz(seen_ids, gpura_keys))
+    if want("onb"):
+      all_items.extend(harvest_onb_austria(seen_ids, gpura_keys))
+    if enabled_sources is not None and "hei" in enabled_sources:
+      all_items.extend(harvest_heidelberg(seen_ids, gpura_keys))
+    if want("erara"):
+      all_items.extend(harvest_erara_swiss(seen_ids, gpura_keys))
 
   # 3. Enforce strict dual-PD CI gate & hard cap
-  validated = [it for it in all_items if it.get("pdBasis") in {"gov-pre1941", "pre1901", "allowlist"}]
+  validated = [
+      it for it in all_items if it.get("pdBasis") in {"gov-pre1941", "pre1901", "pre1931", "allowlist"}
+  ]
   if len(validated) != len(all_items):
     raise SystemExit("PD gate failure: item missing valid pdBasis")
 

@@ -469,7 +469,10 @@
       const it = items[i];
       if (!it) continue;
       if (it.source === 'ws') {
-        wsByFile.set(it.sourceId, it);
+        const rawSid = String(it.sourceId || '');
+        if (!/^(en|ta|sa|kn|hi|de|fr|commons):/i.test(rawSid)) {
+          wsByFile.set(rawSid.replace(/ /g, '_'), it);
+        }
       } else if (it.source === 'ia') {
         perBookQueue.push(it);
       } else if (
@@ -504,7 +507,7 @@
         const grouped = new Map();
         for (let i = 0; i < wsHits.length; i++) {
           const h = wsHits[i];
-          const item = wsByFile.get(h.fileName);
+          const item = wsByFile.get(h.fileName) || wsByFile.get(String(h.fileName || '').replace(/ /g, '_'));
           if (!item) continue;
           if (!grouped.has(item.id)) grouped.set(item.id, { item, hits: [] });
           grouped.get(item.id).hits.push({

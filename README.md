@@ -6,13 +6,16 @@ A fast, modular, zero-backend web reader and annotator for Kerala historical arc
 
 All cataloged records merge transparently into one unified bilingual search and reading experience, with a direct link to the original repository inside every item's details header:
 
-- **Granthappura (`gpura.org`)** + **Gpura Corpus** side-by-side curated OCR (`9,242+` items, live incremental background sync)
-- **Internet Archive (`archive.org`)**: Travancore Archaeological Series (TAS), State Central Library Kerala Rare Books (`pli.kerala.rare`), pre-1901 Google-digitized Kerala public-domain scans (`scanner:google`), Digital Library of India, and Servants of Knowledge (IIIF v3 + browser-decompressed page OCR)
-- **Malayalam Wikisource (`ml.wikisource.org`) & Wikimedia Commons**: proofread public-domain books including `GundertLegacyProject` Tübingen University Library scans (width-bucketed page renders + proofread side-by-side text)
-- **Wellcome Collection (`wellcomecollection.org`)**: Kerala, Travancore, Malabar, and Malayalam historical IIIF works
-- **British Library Endangered Archives Programme (`eap.bl.uk`)**: Central Kerala palm-leaf and paper manuscript bundles (IIIF v3)
-- **Bavarian State Library / MDZ (`digitale-sammlungen.de`)**: Malabar & South Asian historical prints (IIIF v2 + per-page bounding-box hOCR)
-- **University of Tübingen OpenDigi & Universal IIIF / PDF URLs**: open and annotate any IIIF Presentation v2/v3 manifest, Gallica, Bodleian, Cambridge CUDL, Staatsbibliothek zu Berlin, or direct CORS PDF URL on demand (plus a 1-click Internet Archive mirror lookup when pasting a Google Books URL)
+- **Granthappura (`gpura.org`)** + **Gpura Corpus** side-by-side curated OCR (`9,295+` items, live incremental background sync)
+- **Internet Archive (`archive.org`)**: Travancore Archaeological Series (TAS), State Central Library Kerala Rare Books (`pli.kerala.rare`), Google-digitized Kerala public-domain scans (`scanner:google`), Digital Library of India, Servants of Knowledge, Hermann Gundert holdings, and open pre-1931 Malayalam & Kerala works (IIIF v3 + browser-decompressed page OCR)
+- **Multilingual Wikisource (`wikisource.org`)**: proofread public-domain books from Malayalam and English Wikisource (`ml`/`en`/`ta`/`sa`/`kn`, width-bucketed page renders + proofread side-by-side text)
+- **Wikimedia Commons (`commons.wikimedia.org`)**: standalone public-domain and CC-licensed Kerala, Malayalam, and Tübingen Hermann Gundert Collection PDF & DjVu scans
+- **British Library Endangered Archives Programme (`eap.bl.uk`)**: Kerala palm-leaf, paper, and Arabi-Malayalam manuscript bundles across `EAP208`, `EAP908`, `EAP1039`, `EAP1304`, `EAP1320`, and `EAP1390` (IIIF v3)
+- **Bavarian State Library / MDZ (`digitale-sammlungen.de`)**: Malabar, Malayalam, and South Asian historical prints (IIIF v2 + per-page bounding-box hOCR)
+- **Wellcome Collection (`wellcomecollection.org`)**: Kerala, Travancore, Malabar, Cochin, and Malayalam historical IIIF works
+- **Austrian National Library (`onb.ac.at`)**: historic Malayalam dictionaries, grammars, translations, and Malabar accounts (IIIF v2)
+- **Swiss Rare Books & Manuscripts (`e-rara.ch` / `e-manuscripta.ch`)**: historical Malabar maps, voyages, and Basel/Swiss archival prints (IIIF v2)
+- **University of Tübingen OpenDigi & Universal IIIF / PDF URLs**: open and annotate any IIIF Presentation v2/v3 manifest, Heidelberg, Gallica, Bodleian, Cambridge CUDL, Staatsbibliothek zu Berlin, or direct CORS PDF URL on demand (plus a 1-click Internet Archive mirror lookup when pasting a Google Books URL)
 
 ## Architecture
 

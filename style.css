@@ -44,6 +44,10 @@
   --chart-4: var(--saff);
   --chart-5: var(--green);
   --chart-6: #7c5ba6;
+  --chart-7: #c26a3c;
+  --chart-8: #5b7c8d;
+  --chart-9: #9a5b73;
+  --chart-10: #7f8c3a;
 
   /* Chart & timeline tokens */
   --bar-bg: #dfd8ca;
@@ -109,6 +113,10 @@
   --chart-4: #e6a94e;
   --chart-5: #68b88e;
   --chart-6: #b794f4;
+  --chart-7: #f09567;
+  --chart-8: #8cb4c9;
+  --chart-9: #d68aa8;
+  --chart-10: #b2c25d;
 
   --bar-bg: #24344d;
   --bar-active: var(--teal);

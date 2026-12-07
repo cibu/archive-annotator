@@ -208,10 +208,14 @@
 
   /**
    * Resolves a Malayalam (or multilingual) Wikisource Index / Wikimedia Commons
-   * multi-page PDF or DjVu (`ws:<file>`).
+   * multi-page PDF or DjVu (`ws:<file>` or `commons:<file>`).
    */
   async function resolveWikisource(item) {
-    const ws = Sources.parseWikisourceId(item.sourceId);
+    const rawSid =
+      item.source === 'commons' && !/^commons:/i.test(String(item.sourceId || ''))
+        ? `commons:${item.sourceId}`
+        : item.sourceId;
+    const ws = Sources.parseWikisourceId(rawSid);
     const fileTitle = `File:${ws.file}`;
     const commonsUrl =
       'https://commons.wikimedia.org/w/api.php?' +
@@ -329,7 +333,7 @@
 
     const link = Sources.getArchiveLink(item);
     return {
-      source: 'ws',
+      source: item.source || 'ws',
       title: resolvedTitle,
       year: extractYearNum(idxFields.year) || item.year || extractYearNum(ws.file) || null,
       authors: item.authors && item.authors.length ? item.authors : idxAuthors.length ? idxAuthors : artist ? [artist] : [],
@@ -393,6 +397,14 @@
           );
           if (hit) manifestUrl = hit.url;
         }
+        // Fallback for Wellcome single-plate IIIF Image API records (e.g., Hortus Malabaricus engravings)
+        for (let i = 0; i < items.length && !manifestUrl; i++) {
+          const locs = Array.isArray(items[i].locations) ? items[i].locations : [];
+          const hit = locs.find(
+            (l) => l && l.locationType && l.locationType.id === 'iiif-image' && l.url
+          );
+          if (hit) manifestUrl = hit.url;
+        }
       }
       if (!manifestUrl) {
         throw new Error('This Wellcome Collection record has no online IIIF manifest.');
@@ -405,7 +417,48 @@
       manifestCache.set(manifestUrl, rawManifest);
     }
 
-    let parsed = Iiif.parseIiifManifest(rawManifest);
+    let parsed;
+    if (
+      /\/info\.json(?:$|\?)/i.test(manifestUrl) ||
+      (rawManifest &&
+        Number(rawManifest.width) > 0 &&
+        Number(rawManifest.height) > 0 &&
+        !rawManifest.sequences &&
+        !rawManifest.items)
+    ) {
+      const imgBase = String((rawManifest && (rawManifest.id || rawManifest['@id'])) || manifestUrl)
+        .replace(/\/info\.json(?:$|\?.*)/i, '')
+        .replace(/\/+$/, '');
+      const ctxStr = String((rawManifest && rawManifest['@context']) || '');
+      const maxToken = /iiif\.io\/api\/image\/3/i.test(ctxStr) ? 'max' : 'full';
+      const w = Number(rawManifest.width) || 1200;
+      const h = Number(rawManifest.height) || 1600;
+      parsed = {
+        isCollection: false,
+        manifests: [],
+        pages: [
+          {
+            base: imgBase,
+            staticUrl: `${imgBase}/full/${maxToken}/0/default.jpg`,
+            maxToken,
+            width: w,
+            height: h,
+            label: resolvedTitle || 'Plate 1',
+            ocrUrl: '',
+            ocrFormat: '',
+          },
+        ],
+        toc: [],
+        title: resolvedTitle || sid,
+        summary: resolvedAbstract || '',
+        attribution: '',
+        metadata: [],
+        renderings: [],
+        thumbnail: `${imgBase}/full/320,/0/default.jpg`,
+      };
+    } else {
+      parsed = Iiif.parseIiifManifest(rawManifest);
+    }
     const externalLinks = [];
 
     // If the URL points to a multi-volume IIIF Collection (e.g. Wellcome Travancore State Manual),
@@ -498,7 +551,7 @@
   async function resolveExternalDocument(item) {
     if (!item || !item.source || item.source === 'gpura') return null;
     if (item.source === 'ia') return resolveInternetArchive(item);
-    if (item.source === 'ws') return resolveWikisource(item);
+    if (item.source === 'ws' || item.source === 'commons') return resolveWikisource(item);
     if (item.source === 'pdf') return resolveDirectPdf(item);
     return resolveIiifBackedArchive(item);
   }

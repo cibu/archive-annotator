@@ -42,9 +42,9 @@
     ws: {
       code: 'ws',
       v5Kind: 1,
-      name: 'Malayalam Wikisource',
-      shortHost: 'ml.wikisource.org',
-      homeUrl: 'https://ml.wikisource.org',
+      name: 'Wikisource',
+      shortHost: 'wikisource.org',
+      homeUrl: 'https://wikisource.org',
       prefetchConcurrency: 1,
       supportsSuggest: false,
     },
@@ -99,6 +99,42 @@
       name: 'Direct PDF Document',
       shortHost: 'PDF',
       homeUrl: '',
+      prefetchConcurrency: 1,
+      supportsSuggest: false,
+    },
+    commons: {
+      code: 'commons',
+      v5Kind: 8,
+      name: 'Wikimedia Commons',
+      shortHost: 'commons.wikimedia.org',
+      homeUrl: 'https://commons.wikimedia.org',
+      prefetchConcurrency: 1,
+      supportsSuggest: false,
+    },
+    onb: {
+      code: 'onb',
+      v5Kind: 9,
+      name: 'Austrian National Library (ÖNB)',
+      shortHost: 'onb.ac.at',
+      homeUrl: 'https://digital.onb.ac.at',
+      prefetchConcurrency: 1,
+      supportsSuggest: false,
+    },
+    hei: {
+      code: 'hei',
+      v5Kind: 10,
+      name: 'Heidelberg University Library',
+      shortHost: 'ub.uni-heidelberg.de',
+      homeUrl: 'https://digi.ub.uni-heidelberg.de',
+      prefetchConcurrency: 1,
+      supportsSuggest: false,
+    },
+    erara: {
+      code: 'erara',
+      v5Kind: 11,
+      name: 'Swiss Rare Books (e-rara)',
+      shortHost: 'e-rara.ch',
+      homeUrl: 'https://www.e-rara.ch',
       prefetchConcurrency: 1,
       supportsSuggest: false,
     },
@@ -243,6 +279,26 @@
       const url = item.itemUrl || `https://opendigi.ub.uni-tuebingen.de/opendigi/${encodeURIComponent(sid)}`;
       return { url, label: 'opendigi.ub.uni-tuebingen.de', name: meta.name };
     }
+    if (source === 'commons') {
+      const file = sid.replace(/^commons:/i, '').replace(/^File:/i, '').replace(/ /g, '_');
+      const url = item.itemUrl || `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(file)}`;
+      return { url, label: 'commons.wikimedia.org', name: meta.name };
+    }
+    if (source === 'onb') {
+      const url = item.itemUrl || `https://data.onb.ac.at/ABO/${encodeURIComponent(sid)}`;
+      return { url, label: 'onb.ac.at', name: meta.name };
+    }
+    if (source === 'hei') {
+      const url = item.itemUrl || `https://digi.ub.uni-heidelberg.de/diglit/${encodeURIComponent(sid)}`;
+      return { url, label: 'ub.uni-heidelberg.de', name: meta.name };
+    }
+    if (source === 'erara') {
+      const isManu = /^em:/i.test(sid);
+      const rawId = isManu ? sid.slice(3) : sid;
+      const host = isManu ? 'e-manuscripta.ch' : 'e-rara.ch';
+      const url = item.itemUrl || `https://www.${host}/id/${encodeURIComponent(rawId)}`;
+      return { url, label: host, name: isManu ? 'Swiss Manuscripts (e-manuscripta)' : meta.name };
+    }
     const url = item.itemUrl || sid;
     const host = safeHostname(url) || meta.shortHost;
     return { url, label: host, name: host || meta.name };
@@ -264,6 +320,19 @@
     }
     if (source === 'tueb') {
       return `https://idb.ub.uni-tuebingen.de/opendigi/${encodeURIComponent(sid)}/manifest`;
+    }
+    if (source === 'onb') {
+      const enc = encodeURIComponent(sid).replace(/^%2B/i, '+');
+      return `https://iiif.onb.ac.at/presentation/ABO/${enc}/manifest`;
+    }
+    if (source === 'hei') {
+      return `https://digi.ub.uni-heidelberg.de/diglit/iiif/${encodeURIComponent(sid)}/manifest.json`;
+    }
+    if (source === 'erara') {
+      const isManu = /^em:/i.test(sid);
+      const rawId = isManu ? sid.slice(3) : sid;
+      const host = isManu ? 'www.e-manuscripta.ch' : 'www.e-rara.ch';
+      return `https://${host}/i3f/v20/${encodeURIComponent(rawId)}/manifest`;
     }
     if (source === 'iiif') return sid;
     return '';
@@ -297,6 +366,8 @@
       };
     }
     if (source === 'ws') {
+      const ws = parseWikisourceId(item.sourceId);
+      if (!ws.wikiHost) return { kind: 'none', label: '', url: '', title: '' };
       const link = getArchiveLink(item);
       return {
         kind: 'external',
@@ -564,6 +635,55 @@
           itemUrl: `https://opendigi.ub.uni-tuebingen.de/opendigi/${encodeURIComponent(id)}`,
           manifestUrl: getDefaultManifestUrl('tueb', id),
           label: 'opendigi.ub.uni-tuebingen.de',
+        };
+      }
+    }
+
+    // 9b. Austrian National Library (ÖNB ABO), Heidelberg University Library, and Swiss e-rara/e-manuscripta
+    if (host === 'data.onb.ac.at' || host === 'iiif.onb.ac.at') {
+      const m = path.match(/^\/(?:presentation\/)?ABO\/([^/]+)/i);
+      if (m && m[1]) {
+        const id = decodeURIComponent(m[1]);
+        return {
+          ok: true,
+          source: 'onb',
+          sourceId: id,
+          key: `onb:${id}`,
+          itemUrl: `https://data.onb.ac.at/ABO/${encodeURIComponent(id)}`,
+          manifestUrl: getDefaultManifestUrl('onb', id),
+          label: 'onb.ac.at',
+        };
+      }
+    }
+    if (host === 'digi.ub.uni-heidelberg.de') {
+      const m = path.match(/^\/diglit\/(?:iiif\/)?([A-Za-z0-9._-]+)(?:\/manifest\.json)?\/?$/i);
+      if (m && m[1]) {
+        const id = m[1];
+        return {
+          ok: true,
+          source: 'hei',
+          sourceId: id,
+          key: `hei:${id}`,
+          itemUrl: `https://digi.ub.uni-heidelberg.de/diglit/${encodeURIComponent(id)}`,
+          manifestUrl: getDefaultManifestUrl('hei', id),
+          label: 'ub.uni-heidelberg.de',
+        };
+      }
+    }
+    if (host === 'e-rara.ch' || host === 'www.e-rara.ch' || host === 'e-manuscripta.ch' || host === 'www.e-manuscripta.ch') {
+      const m = path.match(/^\/(?:i3f\/v20|id)\/(\d+)/i);
+      if (m && m[1]) {
+        const isManu = host.includes('e-manuscripta.ch');
+        const id = isManu ? `em:${m[1]}` : m[1];
+        const link = getArchiveLink({ source: 'erara', sourceId: id });
+        return {
+          ok: true,
+          source: 'erara',
+          sourceId: id,
+          key: `erara:${id}`,
+          itemUrl: link.url,
+          manifestUrl: getDefaultManifestUrl('erara', id),
+          label: link.label,
         };
       }
     }
