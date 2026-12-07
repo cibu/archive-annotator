@@ -1253,4 +1253,134 @@ assert.equal(blankF.seriesLabel, '');
   );
 }
 
-console.log(`All ${cases.length + 222} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, pinch-zoom, garbled-OCR, prefetch, and Unicode assertions passed!`);
+// 14. Relevance-first default sorting & search relevance scoring
+{
+  const qNewton = P.parseWithGrammar('newton');
+  assert.equal(qNewton.sortBy, 'relevance');
+  assert.equal(qNewton.sortOrder, 'desc');
+  assert.equal(qNewton.sortExplicit, false);
+
+  const qNewtonOldest = P.parseWithGrammar('newton oldest first');
+  assert.equal(qNewtonOldest.sortBy, 'year');
+  assert.equal(qNewtonOldest.sortOrder, 'asc');
+  assert.equal(qNewtonOldest.sortExplicit, true);
+
+  const qNewtonRelExplicit = P.parseWithGrammar('books about newton by relevance');
+  assert.equal(qNewtonRelExplicit.sortBy, 'relevance');
+  assert.equal(qNewtonRelExplicit.sortOrder, 'desc');
+  assert.equal(qNewtonRelExplicit.sortExplicit, true);
+
+  const qFilterOnly = P.parseWithGrammar('Malayalam books before 1900');
+  assert.equal(qFilterOnly.sortBy, 'year');
+  assert.equal(qFilterOnly.sortOrder, 'asc');
+
+  const newtonBook = {
+    id: '38871',
+    title: 'സർ ഐസക്ക് ന്യൂട്ടൻ - പി. ശ്രീധരൻ പിള്ള',
+    displayTitle: 'സർ ഐസക്ക് ന്യൂട്ടൻ - പി. ശ്രീധരൻ പിള്ള',
+    altTitle: 'Sir Isaac Newton - P. Sreedharan Pillai',
+    authors: ['പി. ശ്രീധരൻ പിള്ള'],
+    normAuthors: P.normalizeSearchText('പി. ശ്രീധരൻ പിള്ള'),
+  };
+  const passingMention = {
+    id: 'ia:lettresparunoffi00leco',
+    title: 'Lettres par un officier du Centième régiment, contenant un détail exact de la guerre dernière sur la côte de Malabar',
+    displayTitle: 'Lettres par un officier du Centième régiment, contenant un détail exact de la guerre dernière sur la côte de Malabar',
+    altTitle: '',
+    authors: ['Le Couteur, John'],
+    normAuthors: P.normalizeSearchText('Le Couteur, John'),
+  };
+  const multiPageOcrOnly = {
+    id: 'ia:physics_reader',
+    title: 'Elements of Natural Philosophy for Indian Schools',
+    displayTitle: 'Elements of Natural Philosophy for Indian Schools',
+    altTitle: '',
+    authors: ['Smith, A.'],
+    normAuthors: P.normalizeSearchText('Smith, A.'),
+  };
+  const longTitleMention = {
+    id: 'ia:long_title',
+    title: 'A Complete Historical Survey of Mathematics Astronomy Optics and Classical European Science Including Notes on Newton and Contemporaries in Malabar',
+    displayTitle: 'A Complete Historical Survey of Mathematics Astronomy Optics and Classical European Science Including Notes on Newton and Contemporaries in Malabar',
+    altTitle: '',
+    authors: [],
+    normAuthors: '',
+  };
+
+  const scNewton = P.computeSearchRelevance(newtonBook, {
+    rawKeywords: ['newton'],
+    normKeywords: ['newton'],
+    ocrHit: { pageCountHits: 8, totalHits: 12 },
+  });
+  const scPassing = P.computeSearchRelevance(passingMention, {
+    rawKeywords: ['newton'],
+    normKeywords: ['newton'],
+    ocrHit: { pageCountHits: 1, totalHits: 1 },
+  });
+  const scMultiOcr = P.computeSearchRelevance(multiPageOcrOnly, {
+    rawKeywords: ['newton'],
+    normKeywords: ['newton'],
+    ocrHit: { pageCountHits: 12, totalHits: 20 },
+  });
+  const scLongTitle = P.computeSearchRelevance(longTitleMention, {
+    rawKeywords: ['newton'],
+    normKeywords: ['newton'],
+    ocrHit: null,
+  });
+
+  assert.ok(scNewton > scLongTitle, `Focused title + OCR (${scNewton}) should outrank verbose title (${scLongTitle})`);
+  assert.ok(scNewton > scMultiOcr, `Title + OCR (${scNewton}) should outrank OCR-only multi-page (${scMultiOcr})`);
+  assert.ok(scMultiOcr > scPassing, `Multi-page OCR (${scMultiOcr}) should outrank 1-page passing mention (${scPassing})`);
+
+  // Cross-script Manglish phonetic title match ("angaganitham" -> "അങ്കഗണിതം")
+  const mathBook = {
+    id: '101',
+    title: 'അങ്കഗണിതം',
+    displayTitle: 'അങ്കഗണിതം',
+    altTitle: '',
+    authors: [],
+    normAuthors: '',
+    phoneticProfile: P.buildPhoneticProfile('അങ്കഗണിതം'),
+  };
+  const scPhonetic = P.computeSearchRelevance(mathBook, {
+    rawKeywords: ['angaganitham'],
+    normKeywords: ['angaganitham'],
+    ocrHit: null,
+  });
+  assert.ok(scPhonetic >= 350, `Cross-script phonetic title match should score strongly (got ${scPhonetic})`);
+}
+
+// 15. OCR coverage & script category bucket classification + 3-state cross-axis filtering
+{
+  const lotNative = { id: 'ia:Anangarangam', pageCount: 152, ocr: { p: 152, s: ['ml'] } };
+  const lotUnkPages = { id: 'ia:dli_full', pageCount: null, ocr: { p: 0, s: ['en'], f: 1 } };
+  const someSpecimen = { id: '123', pageCount: 167, ocr: { p: 25, t: 167, s: ['ml', 'en'] } };
+  const fullShortBook = { id: '124', pageCount: 33, ocr: { p: 33, t: 33, s: ['ml'] } };
+  const eurOcr = { id: 'bsb:1', pageCount: 220, ocr: { p: 220, s: ['de'] } };
+  const noOcr = { id: 'eap:1', pageCount: 90, ocr: null };
+  const gpuraWithIaMirror = {
+    id: '999',
+    pageCount: 180,
+    ocr: null,
+    editionCopies: [{ id: '999', ocr: null }, { id: 'ia:mirror', pageCount: 180, ocr: { p: 180, s: ['en'] } }],
+  };
+
+  assert.deepEqual(P.classifyItemOcrBuckets(lotNative), ['lot', 'native']);
+  assert.deepEqual(P.classifyItemOcrBuckets(lotUnkPages), ['lot', 'english']);
+  assert.deepEqual(P.classifyItemOcrBuckets(someSpecimen), ['some', 'native', 'english']);
+  assert.deepEqual(P.classifyItemOcrBuckets(fullShortBook), ['lot', 'native']);
+  assert.deepEqual(P.classifyItemOcrBuckets(eurOcr), ['lot', 'european']);
+  assert.deepEqual(P.classifyItemOcrBuckets(noOcr), ['none']);
+  assert.deepEqual(P.classifyItemOcrBuckets(gpuraWithIaMirror), ['lot', 'english']);
+
+  // Cross-axis AND (coverage + script) vs within-axis OR
+  assert.equal(P.matchesOcrFilter(lotNative, ['lot', 'native'], []), true);
+  assert.equal(P.matchesOcrFilter(lotUnkPages, ['lot', 'native'], []), false);
+  assert.equal(P.matchesOcrFilter(someSpecimen, ['lot', 'native'], []), false);
+  assert.equal(P.matchesOcrFilter(someSpecimen, ['some', 'native'], []), true);
+  assert.equal(P.matchesOcrFilter(someSpecimen, ['lot', 'some'], []), true);
+  assert.equal(P.matchesOcrFilter(noOcr, [], ['none']), false);
+  assert.equal(P.matchesOcrFilter(someSpecimen, [], ['none']), true);
+}
+
+console.log(`All ${cases.length + 247} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, pinch-zoom, garbled-OCR, prefetch, and Unicode assertions passed!`);

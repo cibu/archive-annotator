@@ -168,6 +168,7 @@
   let ITEMS_BY_SLUG = new Map();
   let SERIES_MAP_ALL = new Map();
   let TOC_BY_ID = new Map();
+  let GPURA_OCR_SUMMARY = new Map();
   let phoneticHydratedCount = 0;
 
   function getCollectionMeta(cid) {
@@ -240,6 +241,7 @@
       manifestUrl: '',
       pdfUrl: '',
       mirrors: [],
+      ocr: (slug && GPURA_OCR_SUMMARY.get(slug)) || null,
       normTitle: P.normalizeSearchText(title + (altTitle ? ' ' + altTitle : '')),
       normAuthors: P.normalizeSearchText(authors.join(' ')),
       seriesInfo: P.extractSeriesInfo(title, id),
@@ -292,6 +294,7 @@
       manifestUrl: String(entry.manifestUrl || Sources.getDefaultManifestUrl(source, sourceId) || ''),
       pdfUrl: String(entry.pdfUrl || ''),
       mirrors: Array.isArray(entry.mirrors) ? entry.mirrors : [],
+      ocr: entry.ocr && typeof entry.ocr === 'object' ? entry.ocr : null,
       ephemeral: Boolean(entry.ephemeral),
       normTitle: P.normalizeSearchText(title + (altTitle ? ' ' + altTitle : '')),
       normAuthors: P.normalizeSearchText(authors.join(' ')),
@@ -367,6 +370,27 @@
     rebuildSeriesAndCopyLinks();
     phoneticHydratedCount = 0;
     scheduleIdlePhoneticIndexing();
+  }
+
+  function applyGpuraOcrSummary(summaryObj) {
+    if (!summaryObj || typeof summaryObj !== 'object') return false;
+    let changed = false;
+    const keys = Object.keys(summaryObj);
+    for (let i = 0; i < keys.length; i++) {
+      const slug = keys[i];
+      const rec = summaryObj[slug];
+      if (!slug || !rec || typeof rec !== 'object') continue;
+      GPURA_OCR_SUMMARY.set(slug, rec);
+      const it = ITEMS_BY_SLUG.get(slug);
+      if (it && !it.ocr) {
+        it.ocr = rec;
+        changed = true;
+      } else if (it && it.ocr && (Number(rec.p) || 0) > (Number(it.ocr.p) || 0)) {
+        it.ocr = rec;
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   /**
@@ -474,6 +498,8 @@
     ocrHitsByItem: new Map(),
     ocrHitsPending: false,
     ocrHitsMeta: null,
+    ocrOnlyIds: new Set(),
+    relevanceScores: new Map(),
     insideSearchPanelOpen: false,
     insideSearchAborts: new Map(),
     untypedMatchesCount: 0,
@@ -1632,6 +1658,8 @@
     if (!Array.isArray(f.excludeCollections)) f.excludeCollections = [];
     if (!Array.isArray(f.sources)) f.sources = [];
     if (!Array.isArray(f.excludeSources)) f.excludeSources = [];
+    if (!Array.isArray(f.ocr)) f.ocr = [];
+    if (!Array.isArray(f.excludeOcr)) f.excludeOcr = [];
     if (typeof f.pagesMin !== 'number' || Number.isNaN(f.pagesMin)) f.pagesMin = null;
     if (typeof f.pagesMax !== 'number' || Number.isNaN(f.pagesMax)) f.pagesMax = null;
     if (!Array.isArray(f.excludeAuthors)) f.excludeAuthors = [];
@@ -1664,6 +1692,8 @@
         excludeCollections: f.excludeCollections,
         sources: f.sources,
         excludeSources: f.excludeSources,
+        ocr: f.ocr,
+        excludeOcr: f.excludeOcr,
         pagesMin: f.pagesMin,
         pagesMax: f.pagesMax,
         yearMin: f.yearMin,
@@ -1697,6 +1727,8 @@
     'xcol',
     'src',
     'xsrc',
+    'ocr',
+    'xocr',
     'minp',
     'maxp',
     'from',
@@ -1764,6 +1796,15 @@
     const xsrcStr = f.excludeSources.join(',');
     if (xsrcStr !== base.excludeSources.join(',')) {
       params.set('xsrc', xsrcStr || 'none');
+    }
+
+    const ocrStr = f.ocr.join(',');
+    if (ocrStr !== base.ocr.join(',')) {
+      params.set('ocr', ocrStr || 'all');
+    }
+    const xocrStr = f.excludeOcr.join(',');
+    if (xocrStr !== base.excludeOcr.join(',')) {
+      params.set('xocr', xocrStr || 'none');
     }
 
     if (f.pagesMin !== base.pagesMin) {
@@ -2090,6 +2131,14 @@
       const v = params.get('xsrc').trim();
       f.excludeSources = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     }
+    if (params.has('ocr')) {
+      const v = params.get('ocr').trim();
+      f.ocr = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
+    if (params.has('xocr')) {
+      const v = params.get('xocr').trim();
+      f.excludeOcr = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
     if (params.has('minp')) {
       const v = params.get('minp').trim();
       const n = parseInt(v, 10);
@@ -2220,6 +2269,11 @@
         return false;
       }
     }
+    if (ignoreFacet !== 'ocr') {
+      if ((f.ocr.length > 0 || f.excludeOcr.length > 0) && P.matchesOcrFilter) {
+        if (!P.matchesOcrFilter(item, f.ocr, f.excludeOcr)) return false;
+      }
+    }
     if (ignoreFacet !== 'pages') {
       if (f.pagesMin !== null && (item.pageCount === null || item.pageCount < f.pagesMin)) {
         return false;
@@ -2295,6 +2349,7 @@
         }
         if (!matchedViaContent && ctx.ocrHitsMap && ctx.ocrHitsMap.has(String(item.id))) {
           matchedViaContent = true;
+          if (ctx.ocrOnlyIds) ctx.ocrOnlyIds.add(String(item.id));
         }
         if (!matchedViaContent) return false;
       } else if (ctx.tocHitsMap && ContentSearch && TOC_BY_ID.has(item.id)) {
@@ -2367,6 +2422,7 @@
   }
 
   const SORT_LABELS = {
+    relevance: ['Relevance: Lowest first', 'Relevance'],
     year: ['Year: Oldest first', 'Year: Newest first'],
     title: ['Title: A to Z', 'Title: Z to A'],
     author: ['Author: A to Z', 'Author: Z to A'],
@@ -2409,7 +2465,11 @@
     const dir = sortOrder === 'desc' ? -1 : 1;
     items.sort((a, b) => {
       let cmp = 0;
-      if (sortBy === 'title') {
+      if (sortBy === 'relevance') {
+        const sa = state.relevanceScores.get(String(a.id)) || 0;
+        const sb = state.relevanceScores.get(String(b.id)) || 0;
+        if (sa !== sb) cmp = (sa - sb) * dir;
+      } else if (sortBy === 'title') {
         cmp = a.displayTitle.localeCompare(b.displayTitle, 'ml') * dir;
       } else if (sortBy === 'author') {
         cmp = compareNullableText(a.authors[0] || '', b.authors[0] || '', dir);
@@ -2460,11 +2520,26 @@
     return best;
   }
 
+  function groupRelevanceScore(group) {
+    let best = 0;
+    let matchingCount = 0;
+    for (let i = 0; i < group.items.length; i++) {
+      const sc = state.relevanceScores.get(String(group.items[i].id)) || 0;
+      if (sc > best) best = sc;
+      if (sc > 0) matchingCount++;
+    }
+    return best + (matchingCount > 1 ? Math.min(20, Math.round(Math.log2(matchingCount) * 6)) : 0);
+  }
+
   function sortGroupedList(groups, sortBy, sortOrder) {
     const dir = sortOrder === 'desc' ? -1 : 1;
     groups.sort((a, b) => {
       let cmp = 0;
-      if (sortBy === 'title') {
+      if (sortBy === 'relevance') {
+        const sa = groupRelevanceScore(a);
+        const sb = groupRelevanceScore(b);
+        if (sa !== sb) cmp = (sa - sb) * dir;
+      } else if (sortBy === 'title') {
         cmp = a.title.localeCompare(b.title, 'ml') * dir;
       } else if (sortBy === 'author') {
         const aa = [...a.authors][0] || '';
@@ -2618,11 +2693,13 @@
     const activeSortKeys = new Set(
       state.activeColumns.filter((c) => c.sortable).map((c) => c.key)
     );
+    const hasSearchRelevance = Array.isArray(f.keywords) && f.keywords.length > 0;
     activeSortKeys.add('pages');
     activeSortKeys.add('added');
+    if (hasSearchRelevance) activeSortKeys.add('relevance');
     if (!activeSortKeys.has(f.sortBy)) {
-      f.sortBy = 'year';
-      f.sortOrder = 'asc';
+      f.sortBy = hasSearchRelevance ? 'relevance' : 'year';
+      f.sortOrder = hasSearchRelevance ? 'desc' : 'asc';
     }
     sortItemsList(state.matchedItems, f.sortBy, f.sortOrder);
     state.groupedRows = P.groupSimilarItems(state.matchedItems);
@@ -2644,7 +2721,9 @@
 
     const ctx = compileFilterContext(f);
     const tocHitsMap = new Map();
+    const ocrOnlyIds = new Set();
     ctx.tocHitsMap = tocHitsMap;
+    ctx.ocrOnlyIds = ocrOnlyIds;
 
     const matched = [];
     const nonYearMatched = [];
@@ -2672,21 +2751,65 @@
       }
     }
 
+    const relScores = new Map();
+    if (ctx.normKeywords.length > 0 && P.computeSearchRelevance) {
+      for (let i = 0; i < matched.length; i++) {
+        const it = matched[i];
+        const sc = P.computeSearchRelevance(it, {
+          rawKeywords: ctx.rawKeywords,
+          normKeywords: ctx.normKeywords,
+          tocHits: tocHitsMap.get(it.id) || null,
+          ocrHit: ctx.ocrHitsMap ? ctx.ocrHitsMap.get(String(it.id)) || null : null,
+        });
+        relScores.set(String(it.id), sc);
+      }
+    }
+    state.relevanceScores = relScores;
+    state.ocrOnlyIds = ocrOnlyIds;
+
     sortItemsList(matched, f.sortBy, f.sortOrder);
 
     const coalescedMatched = P.coalesceEditionCopies(matched);
     const coalescedNonYear = P.coalesceEditionCopies(nonYearMatched);
 
-    // Preserve OCR hits attached to secondary copies folded into a primary edition row
-    if (ctx.ocrHitsMap && ctx.ocrHitsMap.size > 0) {
+    // Preserve OCR hits and highest relevance score across folded edition copies
+    if ((ctx.ocrHitsMap && ctx.ocrHitsMap.size > 0) || relScores.size > 0) {
       for (let i = 0; i < coalescedMatched.length; i++) {
         const it = coalescedMatched[i];
-        if (!ctx.ocrHitsMap.has(String(it.id)) && Array.isArray(it.copies)) {
-          const hitCopy = it.copies.find((c) => c && ctx.ocrHitsMap.has(String(c.id)));
-          if (hitCopy) {
-            ctx.ocrHitsMap.set(String(it.id), ctx.ocrHitsMap.get(String(hitCopy.id)));
+        const copyList = Array.isArray(it.editionCopies)
+          ? it.editionCopies
+          : Array.isArray(it.copies)
+            ? it.copies
+            : null;
+        if (copyList && copyList.length > 1) {
+          if (ctx.ocrHitsMap && !ctx.ocrHitsMap.has(String(it.id))) {
+            const hitCopy = copyList.find((c) => c && ctx.ocrHitsMap.has(String(c.id)));
+            if (hitCopy) {
+              ctx.ocrHitsMap.set(String(it.id), ctx.ocrHitsMap.get(String(hitCopy.id)));
+            }
+          }
+          if (relScores.size > 0 && P.computeSearchRelevance) {
+            let bestSc = P.computeSearchRelevance(it, {
+              rawKeywords: ctx.rawKeywords,
+              normKeywords: ctx.normKeywords,
+              tocHits: tocHitsMap.get(it.id) || null,
+              ocrHit: ctx.ocrHitsMap ? ctx.ocrHitsMap.get(String(it.id)) || null : null,
+            });
+            let anyMetaMatch = !ocrOnlyIds.has(String(it.id));
+            for (let ci = 0; ci < copyList.length; ci++) {
+              const cp = copyList[ci];
+              if (!cp) continue;
+              const cSc = relScores.get(String(cp.id)) || 0;
+              if (cSc > bestSc) bestSc = cSc;
+              if (!ocrOnlyIds.has(String(cp.id))) anyMetaMatch = true;
+            }
+            relScores.set(String(it.id), bestSc);
+            if (anyMetaMatch) ocrOnlyIds.delete(String(it.id));
           }
         }
+      }
+      if (f.sortBy === 'relevance') {
+        sortItemsList(coalescedMatched, f.sortBy, f.sortOrder);
       }
     }
 
@@ -2830,20 +2953,24 @@
     for (const ex of extraSortCols) {
       if (!allSortCols.some((c) => c.key === ex.key)) allSortCols.push(ex);
     }
-    const optsHtml = allSortCols
-      .map((col) => {
-        const [ascLbl, descLbl] = SORT_LABELS[col.key] || [
-          `${col.label}: A to Z`,
-          `${col.label}: Z to A`,
-        ];
-        if (col.defaultOrder === 'desc') {
-          return `<option value="${col.key}:desc">${escapeHtml(descLbl)}</option><option value="${col.key}:asc">${escapeHtml(ascLbl)}</option>`;
-        }
-        return `<option value="${col.key}:asc">${escapeHtml(ascLbl)}</option><option value="${col.key}:desc">${escapeHtml(descLbl)}</option>`;
-      })
-      .join('');
+    const hasSearchRelevance = (Array.isArray(f.keywords) && f.keywords.length > 0) || f.sortBy === 'relevance';
+    const relOptHtml = hasSearchRelevance ? '<option value="relevance:desc">Relevance</option>' : '';
+    const optsHtml =
+      relOptHtml +
+      allSortCols
+        .map((col) => {
+          const [ascLbl, descLbl] = SORT_LABELS[col.key] || [
+            `${col.label}: A to Z`,
+            `${col.label}: Z to A`,
+          ];
+          if (col.defaultOrder === 'desc') {
+            return `<option value="${col.key}:desc">${escapeHtml(descLbl)}</option><option value="${col.key}:asc">${escapeHtml(ascLbl)}</option>`;
+          }
+          return `<option value="${col.key}:asc">${escapeHtml(ascLbl)}</option><option value="${col.key}:desc">${escapeHtml(descLbl)}</option>`;
+        })
+        .join('');
     elSelSort.innerHTML = optsHtml;
-    elSelSort.value = `${f.sortBy}:${f.sortOrder}`;
+    elSelSort.value = f.sortBy === 'relevance' ? 'relevance:desc' : `${f.sortBy}:${f.sortOrder}`;
 
     elBtnGroupToggle.classList.toggle('is-active', state.grouped);
     elBtnGroupToggle.setAttribute('aria-pressed', String(state.grouped));
@@ -2971,6 +3098,32 @@
           f.excludeSources = f.excludeSources.filter((x) => x !== exS);
           if (f.sources.length === 0 && f.excludeSources.length === 0) {
             state.chartAnchoredFacets.delete('source');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
+    if (f.ocr.length > 0) {
+      const labels = P.OCR_BUCKET_LABELS || {};
+      const names = f.ocr.map((ok) => labels[ok] || ok).join(' + ');
+      addChip('OCR', names, () => {
+        f.ocr = [];
+        if (f.excludeOcr.length === 0) state.chartAnchoredFacets.delete('ocr');
+        executeFilter(true);
+      });
+    }
+
+    for (const exO of f.excludeOcr) {
+      const labels = P.OCR_BUCKET_LABELS || {};
+      addChip(
+        'Exclude OCR',
+        labels[exO] || exO,
+        () => {
+          f.excludeOcr = f.excludeOcr.filter((x) => x !== exO);
+          if (f.ocr.length === 0 && f.excludeOcr.length === 0) {
+            state.chartAnchoredFacets.delete('ocr');
           }
           executeFilter(true);
         },
@@ -3313,6 +3466,10 @@
       state.chartAnchoredFacets.has('source') ||
       f.sources.length > 0 ||
       f.excludeSources.length > 0;
+    const hasOcrInteract =
+      state.chartAnchoredFacets.has('ocr') ||
+      f.ocr.length > 0 ||
+      f.excludeOcr.length > 0;
     const hasPagesInteract =
       state.chartAnchoredFacets.has('pages') ||
       f.pagesMin !== null ||
@@ -3466,6 +3623,58 @@
           executeFilter(true);
         },
       });
+    }
+
+    // 2a-bis. OCR Coverage & Script -> 3-State Brushed Horizontal Bars
+    if (Array.isArray(P.OCR_BUCKET_DEFS) && P.classifyItemOcrBuckets) {
+      const ocrSource = hasOcrInteract ? computePeerItems('ocr') : matched;
+      const ocrBuckets = P.OCR_BUCKET_DEFS.map((b) => ({ ...b, items: [] }));
+      const ocrBucketByKey = new Map(ocrBuckets.map((b) => [b.key, b]));
+      let withOcrCount = 0;
+      for (let i = 0; i < ocrSource.length; i++) {
+        const it = ocrSource[i];
+        const tags = P.classifyItemOcrBuckets(it);
+        if (tags[0] !== 'none') withOcrCount++;
+        for (let ti = 0; ti < tags.length; ti++) {
+          const b = ocrBucketByKey.get(tags[ti]);
+          if (b) b.items.push(it);
+        }
+      }
+      const visibleOcrBuckets = ocrBuckets.filter(
+        (b) => b.items.length > 0 || f.ocr.includes(b.key) || f.excludeOcr.includes(b.key)
+      );
+      if (hasOcrInteract || visibleOcrBuckets.length >= 2) {
+        specs.push({
+          facetKey: 'ocr',
+          title: 'OCR',
+          widget: 'bars',
+          priority: hasOcrInteract ? 0 : 2.3,
+          hint: withOcrCount > 0 ? `${withOcrCount.toLocaleString()} with OCR` : '',
+          total: ocrSource.length,
+          entries: visibleOcrBuckets.map((b) => ({
+            key: b.key,
+            label: b.label,
+            desc: b.desc,
+            value: b.items.length,
+            items: b.items,
+            color: b.color,
+            state: f.ocr.includes(b.key)
+              ? 'selected'
+              : f.excludeOcr.includes(b.key)
+                ? 'excluded'
+                : 'neutral',
+          })),
+          onClick: (ocrKey) => {
+            cycleThreeStateList(f.ocr, f.excludeOcr, ocrKey);
+            if (f.ocr.length > 0 || f.excludeOcr.length > 0) {
+              state.chartAnchoredFacets.add('ocr');
+            } else {
+              state.chartAnchoredFacets.delete('ocr');
+            }
+            executeFilter(true);
+          },
+        });
+      }
     }
 
     // 2b. Curated Collections -> Scrollable 3-State Brushed Horizontal Bars
@@ -3814,7 +4023,7 @@
     return specs;
   }
 
-  const THREE_STATE_FACETS = new Set(['type', 'lang', 'source', 'collection', 'author', 'script']);
+  const THREE_STATE_FACETS = new Set(['type', 'lang', 'source', 'ocr', 'collection', 'author', 'script']);
 
   function formatFacetActionCue(itemState, isThreeState) {
     if (!isThreeState) {
@@ -4601,8 +4810,9 @@
           ? `<span class="hbar-span">${escapeHtml(e.span || '')}</span>`
           : '';
         const cue = formatFacetActionCue(e.state, Boolean(spec.isThreeState));
+        const descNote = e.desc ? ` · ${e.desc}` : '';
         return `
-          <button type="button" class="${cls}" data-key="${escapeHtml(e.key)}" title="${escapeHtml(e.label)} (${e.value.toLocaleString()} items${e.span ? ', ' + e.span : ''}) · ${cue}">
+          <button type="button" class="${cls}" data-key="${escapeHtml(e.key)}" title="${escapeHtml(e.label)}${escapeHtml(descNote)} (${e.value.toLocaleString()} items${e.span ? ', ' + e.span : ''}) · ${cue}">
             <span class="hbar-label">${formatScriptHtml(e.label)}</span>
             <span class="hbar-track"><span class="hbar-fill" style="width:${pct}%;background:${e.color}"></span></span>
             ${spanCol}
@@ -4612,7 +4822,8 @@
       })
       .join('');
 
-    container.innerHTML = `<div class="bar-chart-wrap">${rowsHtml}</div>`;
+    const compactCls = spec.facetKey === 'ocr' && entries.length <= 6 ? ' bar-chart-compact' : '';
+    container.innerHTML = `<div class="bar-chart-wrap${compactCls}">${rowsHtml}</div>`;
     bindScrollOverflowFade(container.querySelector('.bar-chart-wrap'));
 
     container.querySelectorAll('.hbar-row').forEach((btn) => {
@@ -5784,9 +5995,12 @@
         ? ` · <span class="results-num">${totalGroups.toLocaleString()}</span> ${totalGroups === 1 ? 'group' : 'groups'}`
         : '';
     let ocrMatchedCount = 0;
+    let ocrOnlyCount = 0;
     if (totalItems > 0 && state.ocrHitsByItem.size > 0) {
       for (let i = 0; i < state.matchedItems.length; i++) {
-        if (state.ocrHitsByItem.has(String(state.matchedItems[i].id))) ocrMatchedCount++;
+        const idKey = String(state.matchedItems[i].id);
+        if (state.ocrHitsByItem.has(idKey)) ocrMatchedCount++;
+        if (state.ocrOnlyIds.has(idKey)) ocrOnlyCount++;
       }
     }
     const hasOcrMatches = ocrMatchedCount > 0;
@@ -5794,7 +6008,7 @@
       state.ocrHitsPending && totalItems > 0
         ? ' · <span class="results-ocr-tag">searching OCR text…</span>'
         : hasOcrMatches
-          ? ocrMatchedCount === totalItems
+          ? ocrOnlyCount === totalItems
             ? ' · <span class="results-ocr-tag">from OCR text</span>'
             : ` · <span class="results-ocr-tag">${ocrMatchedCount} with OCR text hits</span>`
           : '';
@@ -6799,6 +7013,44 @@
         })
       );
       ocrIndexReady = { bySlug };
+      // Merge live gpura-corpus OCR page/language metadata into catalog items so
+      // any newly added corpus books appear immediately in the OCR category facet.
+      const liveSummary = {};
+      for (let i = 0; i < entries.length; i++) {
+        const ent = entries[i];
+        const cid = String((ent && ent.item) || '').trim();
+        const pgs = Number(ent && ent.pages) || 0;
+        if (!cid || pgs <= 0) continue;
+        const tot = Number(ent && ent.pages_total) || pgs;
+        const lg = String((ent && ent.language_group) || '').trim();
+        const sCodes =
+          lg === 'Malayalam'
+            ? ['ml']
+            : lg === 'English'
+              ? ['en']
+              : lg === 'Malayalam+English'
+                ? ['ml', 'en']
+                : lg === 'German'
+                  ? ['de']
+                  : null;
+        const matchedSlugs = [cid];
+        bySlug.forEach((val, sl) => {
+          if (val === cid && sl !== cid) matchedSlugs.push(sl);
+        });
+        for (let mi = 0; mi < matchedSlugs.length; mi++) {
+          const sl = matchedSlugs[mi];
+          const it = ITEMS_BY_SLUG.get(sl);
+          const langs =
+            sCodes ||
+            (it && Array.isArray(it.langs) && it.langs.filter((x) => x && x !== 'und').length
+              ? it.langs.filter((x) => x && x !== 'und')
+              : ['ml']);
+          liveSummary[sl] = tot > pgs ? { p: pgs, t: tot, s: langs } : { p: pgs, s: langs };
+        }
+      }
+      if (applyGpuraOcrSummary(liveSummary)) {
+        renderInsightsAndCharts();
+      }
       return ocrIndexReady;
     })();
     // A failed load is forgotten, so the next opened item tries again
@@ -16094,8 +16346,9 @@
             r.ok ? r.json() : null
           );
       const rows = Array.isArray(data && data.items) ? data.items : [];
-      if (!rows.length) return false;
-      appendExternalRows(rows);
+      const ocrUpdated = data && data.gpuraOcr ? applyGpuraOcrSummary(data.gpuraOcr) : false;
+      if (!rows.length && !ocrUpdated) return false;
+      if (rows.length) appendExternalRows(rows);
       updateHeaderStatus('');
       executeFilter(false, { preserveLimit: true });
       return true;

@@ -913,6 +913,101 @@ def _extract_iiif_summary(manifest: dict) -> tuple[int, str, str]:
   return 0, "", label
 
 
+IA_OCR_FORMATS = {
+    "DjVuTXT", "hOCR", "OCR Page Index", "OCR Search Text", "Abbyy GZ", "Djvu XML", "chOCR",
+}
+IA_TESS_LANG_MAP = {
+    "mal": "ml", "eng": "en", "enm": "en", "san": "sa", "tam": "ta", "kan": "kn",
+    "hin": "hi", "tel": "te", "ben": "bn", "ara": "ar", "urd": "ur", "mar": "mr",
+    "guj": "gu", "ori": "or", "pan": "pa", "sin": "si", "syr": "syr", "heb": "he",
+    "deu": "de", "ger": "de", "frk": "de", "deu_frak": "de", "fra": "fr", "fre": "fr",
+    "lat": "la", "por": "pt", "nld": "nl", "dut": "nl", "ita": "it", "spa": "es",
+    "ell": "el", "grc": "el", "rus": "ru",
+}
+IA_NATIVE_SCRIPTS = {
+    "Malayalam": "ml", "Tamil": "ta", "Kannada": "kn", "Devanagari": "sa",
+    "Telugu": "te", "Bengali": "bn", "Arabic": "ar", "Syriac": "syr", "Hebrew": "he",
+}
+
+
+def extract_ia_ocr_meta(doc: dict, langs: list[str], page_count: int | None) -> dict | None:
+  """Extracts compact OCR metadata `{p, s, f?}` from an IA Solr doc."""
+  fmts = doc.get("format") or []
+  if isinstance(fmts, str):
+    fmts = [fmts]
+  if not (set(fmts) & IA_OCR_FORMATS):
+    return None
+  params = str(doc.get("ocr_parameters") or "")
+  engine = str(doc.get("ocr") or "").lower()
+  det_script = str(doc.get("ocr_detected_script") or "")
+  det_lang = str(doc.get("ocr_detected_lang") or "").lower()
+  ocr_langs: list[str] = []
+  m = re.search(r"-l\s+([a-zA-Z0-9_+]+)", params)
+  if m:
+    for tok in m.group(1).split("+"):
+      code = IA_TESS_LANG_MAP.get(tok.lower())
+      if code and code not in ocr_langs:
+        ocr_langs.append(code)
+  if not ocr_langs:
+    eur_codes = ("en", "de", "fr", "la", "pt", "nl", "it", "es")
+    if "abbyy" in engine or "finereader" in engine:
+      ocr_langs = [lc for lc in langs if lc in eur_codes] or ["en"]
+    elif "tesseract" in engine:
+      if det_script in IA_NATIVE_SCRIPTS:
+        ocr_langs = [IA_NATIVE_SCRIPTS[det_script]]
+      elif det_lang in (*eur_codes, "ml", "ta", "kn", "sa", "hi"):
+        ocr_langs = [det_lang]
+      else:
+        ocr_langs = [lc for lc in langs if lc and lc != "und"] or ["en"]
+    else:
+      ocr_langs = [lc for lc in langs if lc in eur_codes]
+      if not ocr_langs:
+        ocr_langs = [IA_NATIVE_SCRIPTS[det_script]] if det_script in IA_NATIVE_SCRIPTS else ["en"]
+  p = page_count or 0
+  return {"p": p, "s": ocr_langs, "f": 1} if p == 0 else {"p": p, "s": ocr_langs}
+
+
+def fetch_gpura_ocr_summary() -> dict[str, dict]:
+  """Fetches compact Granthappura Corpus OCR page/language metadata keyed by gpura slug."""
+  try:
+    corpus = fetch_json("https://beniza.github.io/gpura-corpus/specimen/index.json", timeout=20)
+  except Exception as exc:
+    print(f"[warn] gpura-corpus OCR summary fetch failed: {exc}", file=sys.stderr)
+    return {}
+  if not isinstance(corpus, list):
+    return {}
+  aliases = {"american-aikyanadu-1971": "1971-american-aikyanadinte-charithram"}
+  out: dict[str, dict] = {}
+  for c in corpus:
+    cid = str((c or {}).get("item") or "").strip()
+    pages = int((c or {}).get("pages") or 0)
+    if not cid or pages <= 0:
+      continue
+    slug = aliases.get(cid, cid)
+    m = re.search(r"/iiif/\d+/([^/]+?)__$", str(c.get("image_base") or ""))
+    if m and slug == cid:
+      cand = urllib.parse.unquote(m.group(1))
+      if cand:
+        slug = cand
+    tot = int(c.get("pages_total") or pages)
+    lg = str(c.get("language_group") or "").strip()
+    if lg == "Malayalam":
+      s_codes = ["ml"]
+    elif lg == "English":
+      s_codes = ["en"]
+    elif lg == "Malayalam+English":
+      s_codes = ["ml", "en"]
+    elif lg == "German":
+      s_codes = ["de"]
+    else:
+      s_codes = ["ml"]
+    entry: dict = {"p": pages, "s": s_codes}
+    if tot and tot != pages:
+      entry["t"] = tot
+    out[slug] = entry
+  return out
+
+
 def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
   """Paginated harvester across open PD Kerala & Malayalam collections on Internet Archive."""
   blocked_cols = {
@@ -1060,6 +1155,11 @@ def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int 
                   "collection",
                   "subject",
                   "description",
+                  "format",
+                  "ocr",
+                  "ocr_parameters",
+                  "ocr_detected_script",
+                  "ocr_detected_lang",
               ],
               "rows": rows_per_page,
               "page": page,
@@ -1147,7 +1247,7 @@ def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int 
           pd_basis = "pre1931"
 
         seen_ids.add(f"ia:{ident}")
-        items.append({
+        ia_rec = {
             "source": "ia",
             "sourceId": ident,
             "title": title,
@@ -1159,7 +1259,11 @@ def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int 
             "pageCount": page_count,
             "thumb": f"https://archive.org/services/img/{urllib.parse.quote(ident)}",
             "pdBasis": pd_basis,
-        })
+        }
+        ia_ocr = extract_ia_ocr_meta(d, langs, page_count)
+        if ia_ocr:
+          ia_rec["ocr"] = ia_ocr
+        items.append(ia_rec)
         added += 1
       num_found = int(resp.get("numFound") or 0)
       if page * rows_per_page >= num_found:
@@ -2545,12 +2649,35 @@ def main() -> None:
   for it in validated:
     by_source[it["source"]] = by_source.get(it["source"], 0) + 1
 
+  existing_gpura_ocr: dict = {}
+  existing_ocr_by_key: dict[str, dict] = {}
+  if os.path.exists(OUTPUT_PATH):
+    try:
+      with open(OUTPUT_PATH, encoding="utf-8") as f:
+        prev_data = json.load(f)
+      if isinstance(prev_data.get("gpuraOcr"), dict):
+        existing_gpura_ocr = prev_data["gpuraOcr"]
+      for pit in prev_data.get("items", []):
+        if isinstance(pit.get("ocr"), dict):
+          existing_ocr_by_key[f"{pit['source']}:{pit['sourceId']}"] = pit["ocr"]
+    except Exception:
+      pass
+
+  for it in validated:
+    if "ocr" not in it:
+      prev_ocr = existing_ocr_by_key.get(f"{it['source']}:{it['sourceId']}")
+      if prev_ocr:
+        it["ocr"] = prev_ocr
+
+  gpura_ocr = existing_gpura_ocr if (apply_seeds_only or apply_native_only) and existing_gpura_ocr else (fetch_gpura_ocr_summary() or existing_gpura_ocr)
+
   os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
   payload = {
       "syncedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
       "totalCount": len(validated),
       "bySource": by_source,
       "items": validated,
+      "gpuraOcr": gpura_ocr,
   }
   with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
     json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))

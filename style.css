@@ -1433,6 +1433,25 @@ a:hover {
   gap: 5px;
 }
 
+.bar-chart-wrap.bar-chart-compact {
+  gap: 0;
+  max-height: none;
+  overflow-y: visible;
+  padding: 0;
+}
+
+.bar-chart-wrap.bar-chart-compact .hbar-row {
+  grid-template-columns: minmax(134px, 1.35fr) 1fr 42px;
+  padding: 0.5px 4px;
+  line-height: 1.25;
+}
+
+.bar-chart-wrap.bar-chart-compact .hbar-label,
+.bar-chart-wrap.bar-chart-compact .hbar-val {
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
 /* Subtle active-state exclude hint on 3-state facet items */
 .facet-is-3state .donut-leg-row.is-selected .donut-leg-label::after,
 .facet-is-3state .mosaic-tile.is-selected .mosaic-tile-label::after,
@@ -2548,6 +2567,49 @@ mark.match-hl {
   --stage-h: clamp(420px, calc(96vh - 300px), 680px);
   width: min(1280px, 96vw);
   max-height: 96vh;
+}
+
+/* Full-viewport document reader: use 100% of the browser window with zero wasted modal gutter */
+html:has(#item-modal-backdrop:not(.is-hidden)) {
+  overflow: hidden;
+  scrollbar-gutter: auto;
+}
+
+#item-modal-backdrop {
+  padding: 0;
+  background: var(--white);
+  backdrop-filter: none;
+  align-items: stretch;
+  justify-content: stretch;
+}
+
+#item-modal-backdrop > .item-modal,
+#item-modal-backdrop > .item-modal.is-expanded {
+  --stage-h: max(400px, calc(100vh - 300px));
+  --stage-h: max(400px, calc(100dvh - 300px));
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: 100vh;
+  max-height: 100dvh;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+#item-modal-backdrop > .item-modal .modal-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+#item-modal-backdrop > .item-modal .modal-meta-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px 20px;
+}
+
+#item-modal-backdrop > .item-modal .doc-pdf-frame {
+  height: max(480px, calc(100vh - 230px));
+  height: max(480px, calc(100dvh - 230px));
 }
 
 .modal-full-span {
@@ -6088,6 +6150,20 @@ mark.match-hl {
     max-height: 92vh;
     border-radius: 10px 10px 0 0;
     border-bottom: none;
+  }
+  #item-modal-backdrop > .item-modal,
+  #item-modal-backdrop > .item-modal.is-expanded {
+    --stage-h: max(320px, calc(100vh - 310px));
+    --stage-h: max(320px, calc(100dvh - 310px));
+    height: 100%;
+    max-height: 100vh;
+    max-height: 100dvh;
+    border-radius: 0;
+    border: none;
+  }
+  #item-modal-backdrop > .item-modal .modal-meta-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
   }
   .doc-bar-sep {
     display: none;

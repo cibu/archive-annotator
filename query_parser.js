@@ -1001,6 +1001,8 @@
       excludeCollections: [],
       sources: [],
       excludeSources: [],
+      ocr: [],
+      excludeOcr: [],
       pagesMin: null,
       pagesMax: null,
       yearMin: null,
@@ -1111,6 +1113,15 @@
       /\b(?:by\s+title\s+(?:descending|desc|z\s*(?:to|-)\s*a)|title\s+z\s*(?:to|-)\s*a|reverse\s+alphabetical(?:\s+order)?)\b/gi,
       () => {
         result.sortBy = 'title';
+        result.sortOrder = 'desc';
+        result.sortExplicit = true;
+      }
+    );
+    consumePattern(
+      state,
+      /\b(?:sorted\s+)?(?:by\s+relevance|most\s+relevant(?:\s+first)?|best\s+match(?:es)?(?:\s+first)?)\b/gi,
+      () => {
+        result.sortBy = 'relevance';
         result.sortOrder = 'desc';
         result.sortExplicit = true;
       }
@@ -1695,7 +1706,350 @@
     }
 
     result.keywords = [...quotedPhrases, ...residualTokens];
+    // Keyword queries rank by match relevance unless the user explicitly requested
+    // chronological, alphabetical, page-length, or date-added ordering.
+    if (!result.sortExplicit && result.keywords.length > 0) {
+      result.sortBy = 'relevance';
+      result.sortOrder = 'desc';
+    }
     return result;
+  }
+
+  // -------------------------------------------------------------------------
+  // Search Relevance Scoring (Title / AltTitle > Author > TOC > OCR Full Text)
+  // -------------------------------------------------------------------------
+
+  function escapeRegexLiteral(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function hasWordMatch(haystack, needle) {
+    if (!haystack || !needle) return false;
+    const isAscii = /^[a-z0-9\s]+$/.test(needle);
+    const esc = escapeRegexLiteral(needle);
+    if (isAscii) {
+      return new RegExp(`(?:^|[^a-z0-9])${esc}(?=$|[^a-z0-9])`).test(haystack);
+    }
+    // Indic/non-Latin scripts are agglutinative (e.g. "ന്യൂട്ടൻ" -> "ന്യൂട്ടന്റെ"),
+    // so matching at a word start boundary captures exact and inflected forms.
+    return new RegExp(`(?:^|[\\s\\-–—.,;:/()'"|])${esc}`).test(haystack);
+  }
+
+  function extractCoreTitleSegment(normTitleStr) {
+    const clean = String(normTitleStr || '').trim();
+    if (!clean) return '';
+    // Strip trailing " - Author Name" segment often appended on gpura titles
+    const parts = clean.split(/\s+[-–—]\s+/);
+    return (parts[0] && parts[0].length >= 2 ? parts[0] : clean).trim();
+  }
+
+  /**
+   * Computes a deterministic relevance score for a catalog item against the
+   * active keyword query, combining title/altTitle topicality, author match,
+   * TOC section hits, and Pagefind OCR full-text hit density.
+   *
+   * Example:
+   *   Query "newton":
+   *     - "സർ ഐസക്ക് ന്യൂട്ടൻ" (altTitle "Sir Isaac Newton", 8 OCR pages) -> ~1250
+   *     - 1787 travelogue with 1 passing OCR mention of "Newton"          -> ~76
+   */
+  function computeSearchRelevance(item, opts) {
+    if (!item || !opts) return 0;
+    const rawKeywords = Array.isArray(opts.rawKeywords) ? opts.rawKeywords.filter(Boolean) : [];
+    const normKeywords = Array.isArray(opts.normKeywords)
+      ? opts.normKeywords.filter(Boolean)
+      : rawKeywords.map((k) => normalizeSearchText(k)).filter(Boolean);
+    if (!normKeywords.length) return 0;
+
+    let score = 0;
+
+    // Direct exact item ID lookup always wins
+    if (normKeywords.length === 1 && String(item.id).toLowerCase() === normKeywords[0]) {
+      return 2500;
+    }
+
+    const pTitle = normalizeSearchText(item.displayTitle || item.title || '');
+    const aTitle = normalizeSearchText(item.altTitle || '');
+    const pCore = extractCoreTitleSegment(pTitle);
+    const aCore = extractCoreTitleSegment(aTitle);
+    const normAuthors =
+      typeof item.normAuthors === 'string'
+        ? item.normAuthors
+        : normalizeSearchText((item.authors || []).join(' '));
+    const phrase = normKeywords.join(' ').trim();
+
+    // 1. Whole-phrase match in title or alternate/English title
+    if (phrase) {
+      if (pCore === phrase || pTitle === phrase || (aCore && (aCore === phrase || aTitle === phrase))) {
+        score += 1000;
+      } else if (hasWordMatch(pCore, phrase)) {
+        score += 600;
+      } else if (hasWordMatch(pTitle, phrase)) {
+        score += 560;
+      } else if (aCore && hasWordMatch(aCore, phrase)) {
+        score += 540;
+      } else if (aTitle && hasWordMatch(aTitle, phrase)) {
+        score += 500;
+      } else if (pTitle.includes(phrase)) {
+        score += 400;
+      } else if (aTitle && aTitle.includes(phrase)) {
+        score += 360;
+      }
+    }
+
+    // 2. Per-keyword title, altTitle, phonetic title, and author matches
+    let titleHitCount = 0;
+    let matchedTitleChars = 0;
+    let bestCoreLen = 0;
+    let authorHitCount = 0;
+    let titlePhonetic = null;
+    const getTitlePhonetic = () => {
+      if (titlePhonetic === null) {
+        if (!item._phoneticTitle) {
+          item._phoneticTitle = buildPhoneticProfile(
+            (item.displayTitle || item.title || '') + (item.altTitle ? ' ' + item.altTitle : '')
+          );
+        }
+        titlePhonetic = item._phoneticTitle;
+      }
+      return titlePhonetic;
+    };
+
+    for (let i = 0; i < normKeywords.length; i++) {
+      const kw = normKeywords[i];
+      const rawKw = rawKeywords[i] || kw;
+      let tScore = 0;
+      let hitCoreLen = 0;
+
+      if (hasWordMatch(pCore, kw)) {
+        tScore = 190;
+        hitCoreLen = pCore.length;
+      } else if (hasWordMatch(pTitle, kw)) {
+        tScore = 175;
+        hitCoreLen = pTitle.length;
+      } else if (aCore && hasWordMatch(aCore, kw)) {
+        tScore = 175;
+        hitCoreLen = aCore.length;
+      } else if (aTitle && hasWordMatch(aTitle, kw)) {
+        tScore = 160;
+        hitCoreLen = aTitle.length;
+      } else if (pTitle.includes(kw)) {
+        tScore = 125;
+        hitCoreLen = pCore.length || pTitle.length;
+      } else if (aTitle && aTitle.includes(kw)) {
+        tScore = 115;
+        hitCoreLen = aCore.length || aTitle.length;
+      } else if (
+        item.phoneticProfile &&
+        matchesPhoneticQuery(rawKw, item.phoneticProfile) &&
+        matchesPhoneticQuery(rawKw, getTitlePhonetic())
+      ) {
+        tScore = 155;
+        hitCoreLen = (pCore || aCore || pTitle || aTitle).length;
+      }
+
+      if (tScore > 0) {
+        score += tScore;
+        titleHitCount++;
+        matchedTitleChars += kw.length;
+        if (hitCoreLen > 0 && (bestCoreLen === 0 || hitCoreLen < bestCoreLen)) {
+          bestCoreLen = hitCoreLen;
+        }
+      }
+
+      // Author scoring
+      if (normAuthors) {
+        if (hasWordMatch(normAuthors, kw)) {
+          score += 135;
+          authorHitCount++;
+        } else if (normAuthors.includes(kw)) {
+          score += 90;
+          authorHitCount++;
+        } else if (item.authors && item.authors.length > 0 && item.phoneticAuthors && matchesPhoneticQuery(rawKw, item.phoneticAuthors)) {
+          score += 105;
+          authorHitCount++;
+        }
+      }
+    }
+
+    // Topical focus & completeness bonuses
+    if (titleHitCount === normKeywords.length) {
+      score += 220;
+      if (bestCoreLen > 0) {
+        const focusRatio = Math.min(1, matchedTitleChars / Math.max(4, bestCoreLen));
+        score += Math.round(focusRatio * 160);
+      }
+    } else if (titleHitCount > 0) {
+      score += Math.round((titleHitCount / normKeywords.length) * 110);
+    }
+
+    if (authorHitCount === normKeywords.length && authorHitCount > 0) {
+      score += 120;
+    }
+
+    // 3. Table of Contents section title matches
+    const tocHits = opts.tocHits;
+    if (Array.isArray(tocHits) && tocHits.length > 0) {
+      score += 110 + Math.round(Math.min(70, Math.log2(1 + tocHits.length) * 28));
+    }
+
+    // 4. OCR full-text hit density (scales smoothly by distinct matching pages + total hits)
+    const ocrHit = opts.ocrHit;
+    if (ocrHit) {
+      const pages = Math.max(
+        0,
+        Number(ocrHit.pageCountHits || (Array.isArray(ocrHit.hits) ? ocrHit.hits.length : 0)) || 0
+      );
+      const totalHits = Math.max(pages, Number(ocrHit.totalHits) || 0);
+      if (pages > 0 || totalHits > 0) {
+        score +=
+          20 +
+          Math.round(Math.min(160, Math.log2(1 + pages) * 38)) +
+          Math.round(Math.min(80, Math.log2(1 + totalHits) * 18));
+      }
+    }
+
+    return score;
+  }
+
+  // -------------------------------------------------------------------------
+  // OCR Coverage & Script Classification
+  // -------------------------------------------------------------------------
+
+  const OCR_NATIVE_LANGS = new Set([
+    'ml', 'sa', 'ta', 'kn', 'hi', 'te', 'bn', 'ar', 'ur', 'mr', 'gu', 'or', 'pa', 'si', 'syr', 'he', 'kok',
+  ]);
+  const OCR_EUROPEAN_LANGS = new Set([
+    'de', 'fr', 'la', 'pt', 'nl', 'it', 'es', 'el', 'ru',
+  ]);
+  const OCR_COVERAGE_KEYS = new Set(['lot', 'some', 'none']);
+  const OCR_SCRIPT_KEYS = new Set(['native', 'english', 'european']);
+
+  const OCR_BUCKET_DEFS = [
+    {
+      key: 'lot',
+      label: 'Lot of OCR',
+      desc: '50+ OCR pages or full-volume OCR',
+      color: 'var(--chart-1)',
+    },
+    {
+      key: 'some',
+      label: 'Some OCR',
+      desc: '1 to 49 OCR pages or partial specimen OCR',
+      color: 'var(--chart-4)',
+    },
+    {
+      key: 'native',
+      label: 'OCR in native text',
+      desc: 'Malayalam, Sanskrit, Tamil, Kannada, Arabic, or other native scripts',
+      color: 'var(--chart-3)',
+    },
+    {
+      key: 'english',
+      label: 'OCR in English',
+      desc: 'English-language OCR text',
+      color: 'var(--chart-2)',
+    },
+    {
+      key: 'european',
+      label: 'OCR in other European',
+      desc: 'German, French, Latin, Portuguese, or Dutch OCR text',
+      color: 'var(--chart-5)',
+    },
+    {
+      key: 'none',
+      label: 'No OCR',
+      desc: 'Image-only scans without OCR text',
+      color: 'var(--mute)',
+    },
+  ];
+
+  const OCR_BUCKET_LABELS = Object.fromEntries(OCR_BUCKET_DEFS.map((b) => [b.key, b.label]));
+
+  function isLotOfOcr(ocrObj, itemPageCount) {
+    if (!ocrObj) return false;
+    const p = Number(ocrObj.p) || 0;
+    const t = Number(ocrObj.t) || Number(itemPageCount) || p;
+    if (p >= 50) return true;
+    if (p === 0 && Boolean(ocrObj.f)) return true;
+    if (t >= 25 && p >= 25 && p / t >= 0.75) return true;
+    return false;
+  }
+
+  /**
+   * Classifies a catalog item (including any folded edition copies) into OCR
+   * coverage and script/language buckets:
+   *   Coverage axis (mutually exclusive): 'lot' | 'some' | 'none'
+   *   Script axis (composable): 'native', 'english', 'european'
+   */
+  function classifyItemOcrBuckets(item) {
+    if (!item) return ['none'];
+    const sources = [];
+    if (item.ocr) sources.push({ ocr: item.ocr, pageCount: item.pageCount });
+    const copyList = Array.isArray(item.editionCopies)
+      ? item.editionCopies
+      : Array.isArray(item.copies)
+        ? item.copies
+        : null;
+    if (copyList) {
+      for (let i = 0; i < copyList.length; i++) {
+        const cp = copyList[i];
+        if (cp && cp !== item && cp.ocr) {
+          sources.push({ ocr: cp.ocr, pageCount: cp.pageCount });
+        }
+      }
+    }
+    if (!sources.length) return ['none'];
+
+    let hasLot = false;
+    let hasNative = false;
+    let hasEnglish = false;
+    let hasEuropean = false;
+
+    for (let i = 0; i < sources.length; i++) {
+      const { ocr, pageCount } = sources[i];
+      if (isLotOfOcr(ocr, pageCount)) hasLot = true;
+      const langs = Array.isArray(ocr.s) ? ocr.s : [];
+      for (let j = 0; j < langs.length; j++) {
+        const lc = String(langs[j] || '').toLowerCase();
+        if (lc === 'en') hasEnglish = true;
+        else if (OCR_NATIVE_LANGS.has(lc)) hasNative = true;
+        else if (OCR_EUROPEAN_LANGS.has(lc)) hasEuropean = true;
+      }
+    }
+
+    const out = [hasLot ? 'lot' : 'some'];
+    if (hasNative) out.push('native');
+    if (hasEnglish) out.push('english');
+    if (hasEuropean) out.push('european');
+    return out;
+  }
+
+  /**
+   * Evaluates 3-state OCR bucket filtering:
+   *   - Exclusions block any matching bucket.
+   *   - Selections use OR within the same axis (coverage or script) and AND
+   *     across axes, so "Lot of OCR" + "OCR in native text" intersects cleanly.
+   */
+  function matchesOcrFilter(item, selected, excluded) {
+    const sel = Array.isArray(selected) ? selected : [];
+    const exc = Array.isArray(excluded) ? excluded : [];
+    if (!sel.length && !exc.length) return true;
+    const tags = classifyItemOcrBuckets(item);
+    if (exc.length > 0 && tags.some((t) => exc.includes(t))) {
+      return false;
+    }
+    if (sel.length > 0) {
+      const covSel = sel.filter((k) => OCR_COVERAGE_KEYS.has(k));
+      const scriptSel = sel.filter((k) => OCR_SCRIPT_KEYS.has(k));
+      if (covSel.length > 0 && !tags.some((t) => covSel.includes(t))) {
+        return false;
+      }
+      if (scriptSel.length > 0 && !tags.some((t) => scriptSel.includes(t))) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // -------------------------------------------------------------------------
@@ -4391,6 +4745,10 @@
     findOcrLineMatchRanges,
     MEDIA_TYPE_LABELS,
     LANGUAGE_LABELS,
+    OCR_BUCKET_DEFS,
+    OCR_BUCKET_LABELS,
+    classifyItemOcrBuckets,
+    matchesOcrFilter,
     normalizeSearchText,
     phoneticKey,
     phoneticLoose,
@@ -4405,6 +4763,7 @@
     groupSimilarItems,
     emptyFilter,
     parseWithGrammar,
+    computeSearchRelevance,
     removeKeywordFromQuery,
     serializeAnnotations,
     parseAnnotations,
