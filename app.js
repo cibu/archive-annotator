@@ -854,22 +854,106 @@
     } catch (_) {}
   }
 
-  // "Adjust scan" slider values (see src/viewer/scan_filters.js): one personal setting for every book.
-  const STORAGE_KEY_SCAN_ADJUST = 'aa_scan_adjust_v1';
+  // "Adjust scan" slider values (see src/viewer/scan_filters.js): per-page and optional
+  // per-book overrides (LRU 80 books) plus a 2-slot recent history for "Copy previous".
+  const STORAGE_KEY_SCAN_ADJUST_LEGACY = 'aa_scan_adjust_v1';
+  const STORAGE_KEY_SCAN_ADJUST = 'aa_scan_adjust_v2';
+  const SCAN_ADJUST_BOOKS_MAX = 80;
 
-  function readStoredScanAdjust() {
+  function readScanAdjustStore() {
     try {
       const raw = safeReadStorage(STORAGE_KEY_SCAN_ADJUST);
-      return ScanFilters.normalizeAdjust(raw ? JSON.parse(raw) : null);
-    } catch (_) {
-      return ScanFilters.defaultAdjust();
-    }
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const books =
+          parsed && parsed.books && typeof parsed.books === 'object' && !Array.isArray(parsed.books)
+            ? parsed.books
+            : {};
+        const history = Array.isArray(parsed && parsed.history) ? parsed.history : [];
+        return { books, history };
+      }
+      // One-time seed from legacy global v1 setting into "Copy previous" history without
+      // forcing old copper-plate/palm-leaf sliders onto unrelated fresh books.
+      const legacyRaw = safeReadStorage(STORAGE_KEY_SCAN_ADJUST_LEGACY);
+      if (legacyRaw) {
+        const legacyAdj = ScanFilters.normalizeAdjust(JSON.parse(legacyRaw));
+        if (!ScanFilters.isDefaultAdjust(legacyAdj)) {
+          return {
+            books: {},
+            history: ScanFilters.recordAdjustHistory([], legacyAdj, { itemId: '', page: 0 }),
+          };
+        }
+      }
+    } catch (_) {}
+    return { books: {}, history: [] };
   }
 
-  function writeStoredScanAdjust(adj) {
+  function writeScanAdjustStore(store) {
     try {
-      safeWriteStorage(STORAGE_KEY_SCAN_ADJUST, JSON.stringify(ScanFilters.normalizeAdjust(adj)));
+      const books = store && store.books && typeof store.books === 'object' ? { ...store.books } : {};
+      const keys = Object.keys(books);
+      if (keys.length > SCAN_ADJUST_BOOKS_MAX) {
+        keys.sort((a, b) => ((books[a] && books[a].ts) || 0) - ((books[b] && books[b].ts) || 0));
+        for (let i = 0; i < keys.length - SCAN_ADJUST_BOOKS_MAX; i++) delete books[keys[i]];
+      }
+      safeWriteStorage(
+        STORAGE_KEY_SCAN_ADJUST,
+        JSON.stringify({
+          books,
+          history: Array.isArray(store && store.history) ? store.history.slice(0, 2) : [],
+        })
+      );
     } catch (_) {}
+  }
+
+  function loadBookScanAdjust(itemId) {
+    const store = readScanAdjustStore();
+    const rec = itemId && store.books ? store.books[String(itemId)] : null;
+    const pages = new Map();
+    let book = null;
+    if (rec && typeof rec === 'object') {
+      if (rec.book && typeof rec.book === 'object') {
+        book = ScanFilters.normalizeAdjust(rec.book);
+      }
+      if (rec.pages && typeof rec.pages === 'object') {
+        Object.keys(rec.pages).forEach((pg) => {
+          const idx = Number(pg) - 1;
+          if (Number.isInteger(idx) && idx >= 0 && rec.pages[pg]) {
+            const norm = ScanFilters.normalizeAdjust(rec.pages[pg]);
+            if (!ScanFilters.isDefaultAdjust(norm)) pages.set(idx, norm);
+          }
+        });
+      }
+    }
+    return { book, pages, history: store.history };
+  }
+
+  function saveBookScanAdjust(itemId, bookAdj, pageAdjMap, history) {
+    const store = readScanAdjustStore();
+    if (itemId) {
+      const pagesObj = {};
+      if (pageAdjMap instanceof Map) {
+        pageAdjMap.forEach((adj, idx) => {
+          const norm = ScanFilters.normalizeAdjust(adj);
+          if (Number.isInteger(idx) && idx >= 0 && !ScanFilters.isDefaultAdjust(norm)) {
+            pagesObj[String(idx + 1)] = norm;
+          }
+        });
+      }
+      const normBook = bookAdj ? ScanFilters.normalizeAdjust(bookAdj) : null;
+      const hasAnyPages = Object.keys(pagesObj).length > 0;
+      if (normBook || hasAnyPages) {
+        store.books[String(itemId)] = {
+          book: normBook,
+          pages: hasAnyPages ? pagesObj : undefined,
+          ts: Date.now(),
+        };
+      } else {
+        delete store.books[String(itemId)];
+      }
+    }
+    if (Array.isArray(history)) store.history = history.slice(0, 2);
+    writeScanAdjustStore(store);
   }
 
   function saveBookViewState(itemId, snap) {
@@ -7461,7 +7545,18 @@
       : '(PDF)';
 
     // ---- Scan display adjustments ("Adjust" panel; see src/viewer/scan_filters.js) ----
-    let scanAdjust = readStoredScanAdjust();
+    const initialAdjustState = loadBookScanAdjust(itemId);
+    let bookScanAdjust = initialAdjustState.book; // non-null when "Apply to all scans in this book" is active
+    const pageScanAdjusts = initialAdjustState.pages; // Map<0-based pageIdx, normalized adj>
+    let adjustHistory = initialAdjustState.history; // 2-slot recent non-default adjustments across pages/books
+    const effectiveAdjustForPage = (idx) => {
+      if (Number.isInteger(idx) && idx >= 0 && pageScanAdjusts.has(idx)) {
+        return pageScanAdjusts.get(idx);
+      }
+      return bookScanAdjust ? { ...bookScanAdjust } : ScanFilters.defaultAdjust();
+    };
+    let scanAdjust = effectiveAdjustForPage(activeIdx);
+    let syncAdjustPanel = () => {};
     const fmtAdjustVal = (ctrl, v) => (v > 0 && ctrl.min < 0 ? `+${v}` : v < 0 ? `\u2212${Math.abs(v)}` : String(v));
     const adjustRowsHtml = ScanFilters.ADJUST_CONTROLS.map(
       (c) => `
@@ -7624,8 +7719,13 @@
                     <button type="button" class="doc-adjust-close" id="doc-adjust-close" aria-label="Close scan adjustments" title="Close">×</button>
                   </div>
                   <div class="doc-adjust-rows">${adjustRowsHtml}</div>
+                  <label class="doc-adjust-scope" id="doc-adjust-scope" title="Use these slider values on every page of this book. Uncheck to adjust only the current page.">
+                    <input type="checkbox" id="doc-adjust-book"${bookScanAdjust ? ' checked' : ''} />
+                    <span>Apply to all scans in this book</span>
+                  </label>
                   <div class="doc-adjust-foot">
-                    <button type="button" class="doc-tool-btn doc-adjust-compare" id="doc-adjust-compare" title="Press and hold to see the scan exactly as the archive serves it, with no adjustments">Hold for original</button>
+                    <button type="button" class="doc-tool-btn doc-adjust-copy-prev" id="doc-adjust-copy-prev" disabled title="Adjust any scan first to reuse its settings on another page">Copy previous</button>
+                    <button type="button" class="doc-tool-btn doc-adjust-compare" id="doc-adjust-compare" title="Press and hold to see the scan exactly as the archive serves it, with no adjustments">Hold original</button>
                     <button type="button" class="doc-tool-btn doc-adjust-reset" id="doc-adjust-reset" title="Put every slider back to its starting value">Reset</button>
                   </div>
                 </div>
@@ -7909,6 +8009,12 @@
     const adoptRotationForPage = (idx) => {
       pageRotation = pageRotations.get(idx) || 0;
       syncRotationUi();
+    };
+
+    // Adopts the remembered adjustment (per-page override, book-wide setting, or default) for `idx`.
+    const adoptAdjustForPage = (idx) => {
+      scanAdjust = effectiveAdjustForPage(idx);
+      syncAdjustPanel();
     };
 
     // Turns the page on screen to `nextDeg`, keeping the same spot of the page in the middle of
@@ -11265,6 +11371,7 @@
         lastPdfRenderKey = renderKey;
         displayedIdx = safeIdx;
         adoptRotationForPage(safeIdx);
+        adoptAdjustForPage(safeIdx);
         scheduleScanFilterUpdate(0);
         pdfLoadingNote.classList.add('is-hidden');
         surfaceEl.classList.remove('is-hidden');
@@ -11947,6 +12054,7 @@
         zoomImg.alt = `${itemTitle} — page ${idx + 1}`;
         displayedIdx = idx;
         adoptRotationForPage(idx);
+        adoptAdjustForPage(idx);
         scheduleScanFilterUpdate(0);
         displayedReplAssumed = replAtRequest;
         if (typeof pageObj === 'object') {
@@ -12623,8 +12731,19 @@
     if (rotateLeftBtn) rotateLeftBtn.addEventListener('click', () => rotatePageBy(-90));
     if (rotateRightBtn) rotateRightBtn.addEventListener('click', () => rotatePageBy(90));
 
-    // ---- "Adjust scan" panel: eight sliders that rewrite the scan display filters live ----
-    const syncAdjustPanel = () => {
+    // ---- "Adjust scan" panel: eight sliders, per-page / book-wide scope, and Copy previous ----
+    const adjustBookCheckbox = adjustPopEl ? adjustPopEl.querySelector('#doc-adjust-book') : null;
+    const adjustScopeRow = adjustPopEl ? adjustPopEl.querySelector('#doc-adjust-scope') : null;
+    const adjustCopyPrevBtn = adjustPopEl ? adjustPopEl.querySelector('#doc-adjust-copy-prev') : null;
+    const currentAdjustPageIdx = () => (displayedIdx >= 0 ? displayedIdx : activeIdx);
+    const formatHistoryOrigin = (entry) => {
+      if (!entry) return '';
+      if (entry.itemId && entry.itemId === String(itemId)) {
+        return entry.page > 0 ? `from p. ${entry.page}` : 'from this book';
+      }
+      return entry.itemId ? 'from another book' : '';
+    };
+    syncAdjustPanel = () => {
       if (!adjustPopEl) return;
       adjustPopEl.querySelectorAll('[data-adjust-key]').forEach((inp) => {
         const v = scanAdjust[inp.dataset.adjustKey];
@@ -12635,21 +12754,69 @@
         out.textContent = fmtAdjustVal(ctrl, scanAdjust[ctrl.key]);
         out.classList.toggle('is-changed', scanAdjust[ctrl.key] !== ctrl.def);
       });
+      if (adjustScopeRow) {
+        const knownSinglePage = (mode === 'iiif' ? iiifTotal : totalPages) === 1;
+        adjustScopeRow.classList.toggle('is-hidden', knownSinglePage);
+      }
+      if (adjustBookCheckbox) {
+        adjustBookCheckbox.checked = Boolean(bookScanAdjust);
+      }
+      if (adjustCopyPrevBtn) {
+        const prev = ScanFilters.pickCopyableAdjust(adjustHistory, scanAdjust);
+        adjustCopyPrevBtn.disabled = !prev;
+        if (prev) {
+          const origin = formatHistoryOrigin(prev);
+          const diff = ScanFilters.summarizeAdjustDiff(prev.adj);
+          adjustCopyPrevBtn.title = `Copy previous adjustment${origin ? ' ' + origin : ''}${diff ? ' (' + diff + ')' : ''}`;
+        } else {
+          adjustCopyPrevBtn.title = 'Adjust any scan first to reuse its settings on another page';
+        }
+      }
       const resetBtn = adjustPopEl.querySelector('#doc-adjust-reset');
-      if (resetBtn) resetBtn.disabled = ScanFilters.isDefaultAdjust(scanAdjust);
+      if (resetBtn) resetBtn.disabled = ScanFilters.isDefaultAdjust(scanAdjust) && !bookScanAdjust;
     };
     let adjustSaveTimer = null;
-    const commitScanAdjust = (next) => {
-      scanAdjust = ScanFilters.normalizeAdjust(next);
+    const persistScanAdjustNow = () => {
+      clearTimeout(adjustSaveTimer);
+      adjustSaveTimer = null;
+      saveBookScanAdjust(itemId, bookScanAdjust, pageScanAdjusts, adjustHistory);
+    };
+    const schedulePersistScanAdjust = () => {
+      clearTimeout(adjustSaveTimer);
+      adjustSaveTimer = setTimeout(persistScanAdjustNow, 250);
+    };
+    const commitScanAdjust = (next, optsCommit) => {
+      const idx = currentAdjustPageIdx();
+      const norm = ScanFilters.normalizeAdjust(next);
+      scanAdjust = norm;
+      if (bookScanAdjust) {
+        bookScanAdjust = { ...norm };
+        pageScanAdjusts.clear();
+      } else if (ScanFilters.isDefaultAdjust(norm)) {
+        pageScanAdjusts.delete(idx);
+      } else {
+        pageScanAdjusts.set(idx, { ...norm });
+      }
+      if (!optsCommit || optsCommit.recordHistory !== false) {
+        adjustHistory = ScanFilters.recordAdjustHistory(adjustHistory, norm, {
+          itemId: String(itemId || ''),
+          page: bookScanAdjust ? 0 : idx + 1,
+        });
+      }
       syncAdjustPanel();
       scheduleScanFilterUpdate(0);
-      clearTimeout(adjustSaveTimer);
-      adjustSaveTimer = setTimeout(() => writeStoredScanAdjust(scanAdjust), 250);
+      schedulePersistScanAdjust();
     };
     const isAdjustPanelOpen = () => Boolean(adjustPopEl && !adjustPopEl.classList.contains('is-hidden'));
     const setAdjustPanelOpen = (open) => {
       if (!adjustPopEl || !adjustToggleBtn) return;
       const isOpen = Boolean(open) && !pdfUseNative;
+      if (isOpen) {
+        // Refresh history from storage in case another tab or book updated it.
+        const latestStore = readScanAdjustStore();
+        if (latestStore.history.length) adjustHistory = latestStore.history;
+        syncAdjustPanel();
+      }
       adjustPopEl.classList.toggle('is-hidden', !isOpen);
       adjustToggleBtn.classList.toggle('is-active', isOpen);
       adjustToggleBtn.setAttribute('aria-expanded', String(isOpen));
@@ -12658,6 +12825,14 @@
         scheduleScanFilterUpdate(0);
       }
     };
+    const onAdjustOutsidePointerDown = (e) => {
+      if (!isAdjustPanelOpen()) return;
+      const target = e.target;
+      if (adjustPopEl && target && adjustPopEl.contains(target)) return;
+      if (adjustToggleBtn && target && adjustToggleBtn.contains(target)) return;
+      setAdjustPanelOpen(false);
+    };
+    document.addEventListener('pointerdown', onAdjustOutsidePointerDown, true);
     if (adjustPopEl && adjustToggleBtn) {
       adjustToggleBtn.addEventListener('click', () => setAdjustPanelOpen(!isAdjustPanelOpen()));
       adjustPopEl.querySelector('#doc-adjust-close').addEventListener('click', () => setAdjustPanelOpen(false));
@@ -12665,6 +12840,34 @@
         const inp = e.target.closest ? e.target.closest('[data-adjust-key]') : null;
         if (inp) commitScanAdjust({ ...scanAdjust, [inp.dataset.adjustKey]: Number(inp.value) });
       });
+      if (adjustBookCheckbox) {
+        adjustBookCheckbox.addEventListener('change', () => {
+          const idx = currentAdjustPageIdx();
+          if (adjustBookCheckbox.checked) {
+            bookScanAdjust = { ...scanAdjust };
+            pageScanAdjusts.clear();
+            adjustHistory = ScanFilters.recordAdjustHistory(adjustHistory, scanAdjust, {
+              itemId: String(itemId || ''),
+              page: 0,
+            });
+          } else {
+            bookScanAdjust = null;
+            if (!ScanFilters.isDefaultAdjust(scanAdjust)) {
+              pageScanAdjusts.set(idx, { ...scanAdjust });
+            }
+          }
+          syncAdjustPanel();
+          scheduleScanFilterUpdate(0);
+          persistScanAdjustNow();
+        });
+      }
+      if (adjustCopyPrevBtn) {
+        adjustCopyPrevBtn.addEventListener('click', () => {
+          const prev = ScanFilters.pickCopyableAdjust(adjustHistory, scanAdjust);
+          if (!prev) return;
+          commitScanAdjust(prev.adj, { recordHistory: false });
+        });
+      }
       // Double-click a row to put that one slider back to its starting value.
       adjustPopEl.addEventListener('dblclick', (e) => {
         const row = e.target.closest ? e.target.closest('.doc-adjust-row') : null;
@@ -12675,7 +12878,9 @@
         commitScanAdjust({ ...scanAdjust, [ctrl.key]: ctrl.def });
       });
       adjustPopEl.querySelector('#doc-adjust-reset').addEventListener('click', () => {
-        commitScanAdjust(ScanFilters.defaultAdjust());
+        bookScanAdjust = null;
+        pageScanAdjusts.delete(currentAdjustPageIdx());
+        commitScanAdjust(ScanFilters.defaultAdjust(), { recordHistory: false });
       });
       // "Hold for original": while pressed, the scan is shown with no adjustments at all.
       const compareBtn = adjustPopEl.querySelector('#doc-adjust-compare');
@@ -14951,6 +15156,7 @@
     // Save the exact page, viewport, OCR scroll, and modal state whenever the user leaves this book
     const persistBookView = () => {
       if (destroyed) return;
+      persistScanAdjustNow();
       saveBookViewState(itemId, {
         mode: mode === 'iiif' ? 'iiif' : 'pdf',
         page: currentPageNum(),
@@ -15128,8 +15334,7 @@
         persistBookView();
         destroyed = true;
         clearTimeout(scanFilterTimer);
-        clearTimeout(adjustSaveTimer);
-        writeStoredScanAdjust(scanAdjust);
+        persistScanAdjustNow();
         hideCharPopover();
         if (popDragCancel) popDragCancel();
         closeAnyTextEditor(true);
@@ -15137,6 +15342,7 @@
         if (ocrSearchMozhi) ocrSearchMozhi.detach();
         clearTimeout(ocrSearchTimer);
         window.removeEventListener('pagehide', persistBookView);
+        document.removeEventListener('pointerdown', onAdjustOutsidePointerDown, true);
         document.removeEventListener('pointerdown', onTextEditorOutsidePointerDown, true);
         document.removeEventListener('click', onStageClickSuppress, true);
         document.removeEventListener('click', onDocOutsideClick);

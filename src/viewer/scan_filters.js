@@ -344,6 +344,86 @@
       .join('');
   }
 
+  function equalAdjust(a, b) {
+    const na = normalizeAdjust(a);
+    const nb = normalizeAdjust(b);
+    for (let i = 0; i < ADJUST_CONTROLS.length; i++) {
+      const k = ADJUST_CONTROLS[i].key;
+      if (na[k] !== nb[k]) return false;
+    }
+    return true;
+  }
+
+  /** Short human summary of sliders that differ from default, e.g. "Clarity +40, Shadows +60". */
+  function summarizeAdjustDiff(adj) {
+    const a = normalizeAdjust(adj);
+    const parts = [];
+    for (let i = 0; i < ADJUST_CONTROLS.length; i++) {
+      const c = ADJUST_CONTROLS[i];
+      const v = a[c.key];
+      if (v === c.def) continue;
+      const fmt = v > 0 && c.min < 0 ? `+${v}` : v < 0 ? `\u2212${Math.abs(v)}` : String(v);
+      parts.push(`${c.label} ${fmt}`);
+    }
+    return parts.join(', ');
+  }
+
+  /**
+   * Maintains a compact 2-slot recent adjustment history `[latest, prior]`.
+   * Updating sliders on the same `(itemId, page)` updates slot 0 in place so
+   * continuous dragging never wipes out the earlier page's adjustment in slot 1.
+   */
+  function recordAdjustHistory(history, adj, meta) {
+    const norm = normalizeAdjust(adj);
+    const list = Array.isArray(history)
+      ? history
+          .filter((e) => e && e.adj && !isDefaultAdjust(e.adj))
+          .map((e) => ({
+            adj: normalizeAdjust(e.adj),
+            itemId: String(e.itemId || ''),
+            page: Math.max(0, Math.round(Number(e.page) || 0)),
+          }))
+          .slice(0, 2)
+      : [];
+    if (isDefaultAdjust(norm)) return list;
+    const entry = {
+      adj: norm,
+      itemId: String((meta && meta.itemId) || ''),
+      page: Math.max(0, Math.round(Number(meta && meta.page) || 0)),
+    };
+    if (
+      list.length > 0 &&
+      list[0].itemId === entry.itemId &&
+      list[0].page === entry.page
+    ) {
+      return [entry, ...list.slice(1, 2)];
+    }
+    if (list.length > 0 && equalAdjust(list[0].adj, entry.adj)) {
+      return [entry, ...list.slice(1, 2)];
+    }
+    return [entry, ...list].slice(0, 2);
+  }
+
+  /** Picks the newest stored adjustment that actually differs from `currentAdj`, or null. */
+  function pickCopyableAdjust(history, currentAdj) {
+    if (!Array.isArray(history)) return null;
+    const cur = normalizeAdjust(currentAdj);
+    for (let i = 0; i < history.length; i++) {
+      const e = history[i];
+      if (!e || !e.adj) continue;
+      const cand = normalizeAdjust(e.adj);
+      if (isDefaultAdjust(cand)) continue;
+      if (!equalAdjust(cand, cur)) {
+        return {
+          adj: cand,
+          itemId: String(e.itemId || ''),
+          page: Math.max(0, Math.round(Number(e.page) || 0)),
+        };
+      }
+    }
+    return null;
+  }
+
   return {
     ADJUST_CONTROLS,
     CONTROL_BY_KEY,
@@ -352,6 +432,10 @@
     normalizeAdjust,
     isDefaultAdjust,
     isNeutralAdjust,
+    equalAdjust,
+    summarizeAdjustDiff,
+    recordAdjustHistory,
+    pickCopyableAdjust,
     monotoneCurve,
     toneAffine,
     buildToneFunction,

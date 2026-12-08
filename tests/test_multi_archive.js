@@ -1075,4 +1075,42 @@ check('v6 Malayalam, English, mixed, and non-Latin text codecs round-trip lossle
   assert.equal(PermV5.decodeDocPermalinkAny('~zzzzzzzz', { sources: Sources, parser: P }), null);
 });
 
+check('ScanFilters adjustment history, Copy previous picker, and diff summary handle per-page and cross-book reuse', () => {
+  const def = ScanFilters.defaultAdjust();
+  const plate60 = { ...def, clarity: 40, shadows: 60 };
+  const plate60Tweaked = { ...def, clarity: 45, shadows: 60 };
+  const palmLeaf = { ...def, dehaze: 30, exposure: -15 };
+
+  assert.equal(ScanFilters.equalAdjust(def, ScanFilters.defaultAdjust()), true);
+  assert.equal(ScanFilters.equalAdjust(def, plate60), false);
+  assert.equal(ScanFilters.summarizeAdjustDiff(def), '');
+  assert.equal(ScanFilters.summarizeAdjustDiff(plate60), 'Clarity +40, Shadows +60');
+  assert.equal(ScanFilters.summarizeAdjustDiff(palmLeaf), 'Dehaze +30, Exposure \u221215');
+
+  // Default values are never pushed into copyable history
+  let h = ScanFilters.recordAdjustHistory([], def, { itemId: 'ia:1', page: 60 });
+  assert.equal(h.length, 0);
+  assert.equal(ScanFilters.pickCopyableAdjust(h, def), null);
+
+  // Adjusting p.60 records slot 0; dragging again on p.60 updates slot 0 in place
+  h = ScanFilters.recordAdjustHistory(h, plate60, { itemId: 'ia:1', page: 60 });
+  h = ScanFilters.recordAdjustHistory(h, plate60Tweaked, { itemId: 'ia:1', page: 60 });
+  assert.equal(h.length, 1);
+  assert.equal(h[0].adj.clarity, 45);
+  assert.equal(h[0].page, 60);
+
+  // On p.60 itself, nothing differs so Copy previous is null; on fresh p.63, it picks p.60
+  assert.equal(ScanFilters.pickCopyableAdjust(h, plate60Tweaked), null);
+  const forP63 = ScanFilters.pickCopyableAdjust(h, def);
+  assert.ok(forP63 && forP63.page === 60 && forP63.adj.clarity === 45);
+
+  // Adjusting another book shifts p.60 into slot 1; while on the other book, Copy previous offers p.60
+  h = ScanFilters.recordAdjustHistory(h, palmLeaf, { itemId: 'eap:2', page: 6 });
+  assert.equal(h.length, 2);
+  assert.equal(h[0].itemId, 'eap:2');
+  assert.equal(h[1].itemId, 'ia:1');
+  const priorOnEap = ScanFilters.pickCopyableAdjust(h, palmLeaf);
+  assert.ok(priorOnEap && priorOnEap.itemId === 'ia:1' && priorOnEap.adj.clarity === 45);
+});
+
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);
