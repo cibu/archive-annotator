@@ -7071,7 +7071,7 @@
   const OCR_SOURCE_LABELS = {
     gpura: "Gpura's own text (machine-made)",
     sarvam: 'Sarvam AI (Sarvam Vision OCR)',
-    ai: 'AI reading of the line image',
+    ai: 'Vision LLM line-crop fallback (model not listed in corpus feed)',
     tesseract: 'Tesseract OCR only',
     reviewed: 'Checked line by line by an AI model',
   };
@@ -7465,6 +7465,7 @@
     let ocrLoadingTimer = null;
     let ocrHoverLineId = '';
     let ocrSelectedLineId = '';
+    let ocrSourceHighlight = '';
     let ocrErrorRetry = null;
     let ocrErrorLine = '';
     let ocrHoverRaf = 0;
@@ -7742,6 +7743,7 @@
                       <div id="doc-iiif-tile-layer" class="doc-iiif-tile-layer" aria-hidden="true"></div>
                       <canvas id="doc-pdf-canvas" class="doc-pdf-canvas${mode === 'pdf' ? '' : ' is-hidden'}"></canvas>
                       <div class="doc-ocr-layer" aria-hidden="true">
+                        <div class="doc-ocr-source-layer" id="doc-ocr-source-layer"></div>
                         <div class="doc-ocr-box is-hover" id="doc-ocr-box-hover"></div>
                         <div class="doc-ocr-box is-selected" id="doc-ocr-box-selected"></div>
                       </div>
@@ -7849,6 +7851,7 @@
     const bridgeAnnotSvg = container.querySelector('#doc-bridge-annot-svg');
     const charCardsLayerEl = container.querySelector('#doc-char-cards-layer');
     const ocrCharPopoverEl = container.querySelector('#ocr-char-popover');
+    const ocrSourceLayer = container.querySelector('#doc-ocr-source-layer');
     const ocrHoverBox = container.querySelector('#doc-ocr-box-hover');
     const ocrSelectedBox = container.querySelector('#doc-ocr-box-selected');
     const ocrFilterBarEl = container.querySelector('#doc-ocr-filter-bar');
@@ -13403,10 +13406,44 @@
       boxEl.style.top = `${((y / ocrPageData.height) * 100).toFixed(3)}%`;
       boxEl.style.width = `${((w / ocrPageData.width) * 100).toFixed(3)}%`;
       boxEl.style.height = `${((h / ocrPageData.height) * 100).toFixed(3)}%`;
+      if (line.src) boxEl.dataset.ocrSrc = line.src;
+      else delete boxEl.dataset.ocrSrc;
       boxEl.classList.add('is-shown');
+    };
+    const renderOcrSourceHighlight = () => {
+      if (ocrSourceLayer) ocrSourceLayer.textContent = '';
+      if (ocrLinesEl) {
+        ocrLinesEl.querySelectorAll('.ocr-line.is-source-match').forEach((el) => {
+          el.classList.remove('is-source-match');
+        });
+      }
+      if (!ocrSourceHighlight || !ocrPageData) return;
+      if (ocrLinesEl) {
+        ocrLinesEl.querySelectorAll('.ocr-line').forEach((el) => {
+          if (el.dataset.ocrSrc === ocrSourceHighlight) el.classList.add('is-source-match');
+        });
+      }
+      if (!ocrSourceLayer || !ocrBoxesUsable()) return;
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < ocrPageData.lines.length; i++) {
+        const line = ocrPageData.lines[i];
+        if (line.src !== ocrSourceHighlight || !line.bbox) continue;
+        const box = document.createElement('div');
+        box.className = 'doc-ocr-box is-source-match';
+        placeOcrBox(box, line);
+        frag.appendChild(box);
+      }
+      ocrSourceLayer.appendChild(frag);
+    };
+    const setOcrSourceHighlight = (src) => {
+      const next = src || '';
+      if (next === ocrSourceHighlight) return;
+      ocrSourceHighlight = next;
+      renderOcrSourceHighlight();
     };
     refreshSelectedOcrBox = () => {
       if (ocrSelectedLineId) placeOcrBox(ocrSelectedBox, ocrLineById(ocrSelectedLineId));
+      if (ocrSourceHighlight) renderOcrSourceHighlight();
     };
 
     // Client-space bounding box of an OCR line on the scan as it is shown now (the line's page
@@ -13448,11 +13485,15 @@
     const clearOcrLineState = () => {
       ocrHoverLineId = '';
       ocrSelectedLineId = '';
+      ocrSourceHighlight = '';
+      if (ocrSourceLayer) ocrSourceLayer.textContent = '';
       ocrHoverBox.classList.remove('is-shown');
       ocrSelectedBox.classList.remove('is-shown');
-      ocrLinesEl.querySelectorAll('.ocr-line.is-hover, .ocr-line.is-selected').forEach((el) => {
-        el.classList.remove('is-hover', 'is-selected');
-      });
+      ocrLinesEl
+        .querySelectorAll('.ocr-line.is-hover, .ocr-line.is-selected, .ocr-line.is-source-match')
+        .forEach((el) => {
+          el.classList.remove('is-hover', 'is-selected', 'is-source-match');
+        });
     };
 
     const setOcrAlignPads = (topPx, bottomPx) => {
@@ -14678,7 +14719,9 @@
           const ranges = searchHits.byLineId.get(line.id) || null;
           html += `<span class="ocr-line${line.uncertain ? ' is-uncertain' : ''}${
             ranges && ranges.length ? ' has-search-hit' : ''
-          }" data-line="${escapeHtml(line.id)}" title="${escapeHtml(tip)}">${formatOcrLineWithSearch(
+          }" data-line="${escapeHtml(line.id)}"${
+            line.src ? ` data-ocr-src="${escapeHtml(line.src)}"` : ''
+          } title="${escapeHtml(tip)}">${formatOcrLineWithSearch(
             line.text,
             ranges
           )}</span>`;
@@ -14771,6 +14814,10 @@
       ocrCopyBtn.disabled = true;
       clearRetrievalError({ itemId, source: OCR_ERROR_SOURCE });
       syncOcrFontSize();
+      updateModalOcrSourceCell(itemId, {
+        providerLabel: activeOcrProvider ? activeOcrProvider.sourceLabel : '',
+        corpusId: activeOcrProvider && activeOcrProvider.sourceLabel === 'Gpura Corpus' ? ocrCorpusItem : '',
+      });
       const { prev, next } = ocrNeighbourTextPages(canvas);
       let textPageCount = 0;
       for (let i = 0; i < ocrBook.textCanvases.length; i++) {
@@ -15461,6 +15508,9 @@
         fullscreen: isViewerFullscreen(),
       }),
       getSuggestContext: getViewerSuggestContext,
+      setOcrSourceHighlight: (src) => {
+        if (!destroyed) setOcrSourceHighlight(src);
+      },
       toggleAnnotTool: (tool) => {
         if (pdfUseNative) return false;
         const normalized = tool === 'l' ? 'u' : tool;
@@ -15782,7 +15832,7 @@
   const OCR_SOURCE_SHORT_LABELS = {
     gpura: 'Granthappura OCR',
     sarvam: 'Sarvam Vision',
-    ai: 'AI line-crop fallback',
+    ai: 'Vision LLM fallback',
     tesseract: 'Tesseract fallback',
     reviewed: 'AI-reviewed',
   };
@@ -15796,17 +15846,33 @@
     if (!entries.length) return null;
     const total = entries.reduce((sum, [, n]) => sum + n, 0);
     const showPct = Boolean(opts && opts.showPct) && entries.length > 1;
-    const text = entries
+    const interactive = Boolean(opts && opts.interactive);
+    const html = entries
       .map(([key, n]) => {
         const label = OCR_SOURCE_SHORT_LABELS[key] || OCR_SOURCE_LABELS[key] || key;
-        if (entries.length === 1) return label;
-        if (!showPct) return `${n.toLocaleString()} ${label}`;
-        const pct = (n * 100) / total;
-        const pctStr = pct < 1 ? '<1%' : `${Math.round(pct)}%`;
-        return `${n.toLocaleString()} ${label} (${pctStr})`;
+        const fullLabel = OCR_SOURCE_LABELS[key] || '';
+        let text = label;
+        if (entries.length > 1) {
+          if (!showPct) {
+            text = `${n.toLocaleString()} ${label}`;
+          } else {
+            const pct = (n * 100) / total;
+            const pctStr = pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+            text = `${n.toLocaleString()} ${label} (${pctStr})`;
+          }
+        }
+        const tipAttr = fullLabel ? ` title="${escapeHtml(fullLabel)}"` : '';
+        if (!interactive) {
+          return fullLabel && fullLabel !== label
+            ? `<span${tipAttr}>${escapeHtml(text)}</span>`
+            : escapeHtml(text);
+        }
+        const hasSwatch = Object.prototype.hasOwnProperty.call(OCR_SOURCE_SHORT_LABELS, key);
+        const dot = hasSwatch ? '<span class="meta-ocr-dot" aria-hidden="true"></span>' : '';
+        return `<span class="meta-ocr-src" tabindex="0" data-ocr-src="${escapeHtml(key)}"${tipAttr}>${dot}${escapeHtml(text)}</span>`;
       })
       .join(', ');
-    return { total, text };
+    return { total, html };
   }
 
   function updateModalOcrSourceCell(itemId, info) {
@@ -15815,14 +15881,14 @@
     if (!metaGrid) return;
     const corpusEntry =
       info.corpusId && ocrIndexReady && ocrIndexReady.byId ? ocrIndexReady.byId.get(info.corpusId) : null;
-    const pageInfo = formatOcrSourceCounts(info.pageSourceCounts);
+    const pageInfo = formatOcrSourceCounts(info.pageSourceCounts, { interactive: Boolean(info.corpusId) });
     const bookInfo = corpusEntry ? formatOcrSourceCounts(corpusEntry.sources, { showPct: true }) : null;
     const fmtLines = (n) => `${n.toLocaleString()} ${n === 1 ? 'line' : 'lines'}`;
 
     const lines = [];
     if (pageInfo) {
       lines.push(
-        `<div class="meta-v-line"><span class="meta-v-label">This page (${escapeHtml(fmtLines(pageInfo.total))}):</span> ${escapeHtml(pageInfo.text)}</div>`
+        `<div class="meta-v-line"><span class="meta-v-label">This page (${escapeHtml(fmtLines(pageInfo.total))}):</span> ${pageInfo.html}</div>`
       );
     }
     if (bookInfo) {
@@ -15832,7 +15898,7 @@
       }
       scope.push(fmtLines(Number(corpusEntry.lines) || bookInfo.total));
       lines.push(
-        `<div class="meta-v-line"><span class="meta-v-label">Whole book (${escapeHtml(scope.join(', '))}):</span> ${escapeHtml(bookInfo.text)}</div>`
+        `<div class="meta-v-line"><span class="meta-v-label">Whole book (${escapeHtml(scope.join(', '))}):</span> ${bookInfo.html}</div>`
       );
     } else if (!pageInfo && info.providerLabel) {
       lines.push(escapeHtml(info.providerLabel));
@@ -15858,7 +15924,20 @@
       cell = document.createElement('div');
       cell.className = 'meta-cell is-wide';
       cell.dataset.metaKey = 'ocr-source';
+      const applyHover = (target) => {
+        const chip = target && target.closest ? target.closest('.meta-ocr-src') : null;
+        if (activeViewerControls && activeViewerControls.setOcrSourceHighlight) {
+          activeViewerControls.setOcrSourceHighlight(chip && cell.contains(chip) ? chip.dataset.ocrSrc || '' : '');
+        }
+      };
+      cell.addEventListener('mouseover', (e) => applyHover(e.target));
+      cell.addEventListener('mouseout', (e) => applyHover(e.relatedTarget));
+      cell.addEventListener('focusin', (e) => applyHover(e.target));
+      cell.addEventListener('focusout', (e) => applyHover(e.relatedTarget));
       metaGrid.appendChild(cell);
+    }
+    if (activeViewerControls && activeViewerControls.setOcrSourceHighlight) {
+      activeViewerControls.setOcrSourceHighlight('');
     }
     cell.innerHTML = `<div class="meta-k">${headHtml}</div><div class="meta-v">${lines.join('')}</div>`;
   }
@@ -16609,6 +16688,9 @@
     const setDetailsPanelOpen = (open) => {
       if (!detailsPanelEl || !detailsToggleBtn) return;
       detailsPanelEl.classList.toggle('is-hidden', !open);
+      if (!open && activeViewerControls && activeViewerControls.setOcrSourceHighlight) {
+        activeViewerControls.setOcrSourceHighlight('');
+      }
       detailsToggleBtn.classList.toggle('is-open', open);
       detailsToggleBtn.setAttribute('aria-expanded', String(open));
       if (detailsToggleLbl) {

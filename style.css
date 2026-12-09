@@ -3194,6 +3194,41 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   color: var(--mute);
 }
 
+/* Per-source hues shared by the page OCR breakdown, OCR lines, and scan overlays */
+[data-ocr-src="sarvam"] { --ocr-src-color: var(--chart-1); }
+[data-ocr-src="gpura"] { --ocr-src-color: var(--chart-2); }
+[data-ocr-src="tesseract"] { --ocr-src-color: var(--chart-7); }
+[data-ocr-src="ai"] { --ocr-src-color: var(--chart-6); }
+[data-ocr-src="reviewed"] { --ocr-src-color: var(--chart-5); }
+
+.meta-ocr-src {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  border-radius: 2px;
+  padding: 0 2px;
+  margin: 0 -2px;
+  border-bottom: 1px dotted color-mix(in srgb, var(--ocr-src-color, var(--mute)) 45%, transparent);
+  cursor: default;
+}
+
+.meta-ocr-src:hover,
+.meta-ocr-src:focus-visible {
+  background: color-mix(in srgb, var(--ocr-src-color, var(--teal)) 14%, transparent);
+  border-bottom-color: color-mix(in srgb, var(--ocr-src-color, var(--teal)) 80%, transparent);
+  outline: none;
+}
+
+.meta-ocr-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ocr-src-color, var(--teal));
+  opacity: 0.8;
+  align-self: center;
+  flex-shrink: 0;
+}
+
 .meta-v {
   font-family: var(--font-body);
   font-size: 13px;
@@ -4980,6 +5015,15 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   background: var(--teal-l);
 }
 
+.ocr-line.is-hover[data-ocr-src] {
+  background: color-mix(in srgb, var(--ocr-src-color, var(--teal)) 15%, transparent);
+}
+
+.ocr-line.is-source-match {
+  background: color-mix(in srgb, var(--ocr-src-color, var(--teal)) 14%, transparent);
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--ocr-src-color, var(--teal)) 75%, transparent);
+}
+
 .ocr-line.is-selected {
   background: var(--saff-l);
   box-shadow: inset 2.5px 0 0 var(--saff-d);
@@ -5050,12 +5094,19 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 /* Line boxes over the scan. Fixed colours (not theme tokens): the scan itself is
    light paper in both themes. Sizes are in screen pixels at every zoom. */
-.doc-ocr-layer {
+.doc-ocr-layer,
+.doc-ocr-source-layer {
   position: absolute;
   inset: 0;
   pointer-events: none;
   touch-action: none;
 }
+
+.doc-ocr-layer [data-ocr-src="sarvam"] { --ocr-src-color: #1f7a8c; }
+.doc-ocr-layer [data-ocr-src="gpura"] { --ocr-src-color: #3d5a99; }
+.doc-ocr-layer [data-ocr-src="tesseract"] { --ocr-src-color: #c26a3c; }
+.doc-ocr-layer [data-ocr-src="ai"] { --ocr-src-color: #7c5ba6; }
+.doc-ocr-layer [data-ocr-src="reviewed"] { --ocr-src-color: #2e7d4f; }
 
 .doc-ocr-box {
   position: absolute;
@@ -5072,6 +5123,12 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 .doc-ocr-box.is-hover {
   background: rgba(31, 122, 140, 0.16);
   outline: 1.5px solid rgba(31, 122, 140, 0.9);
+}
+
+.doc-ocr-box.is-hover[data-ocr-src],
+.doc-ocr-box.is-source-match {
+  background: color-mix(in srgb, var(--ocr-src-color, #1f7a8c) 16%, transparent);
+  outline: 1.5px solid color-mix(in srgb, var(--ocr-src-color, #1f7a8c) 88%, transparent);
 }
 
 .doc-ocr-box.is-selected {
