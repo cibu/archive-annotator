@@ -3352,10 +3352,60 @@
     0x25cc: 'DOTTED CIRCLE',
   };
 
+  const UNICODE_SCRIPT_RANGES = [
+    [0x0d00, 0x0d7f, 'Malayalam'],
+    [0x0b80, 0x0bff, 'Tamil'],
+    [0x0900, 0x097f, 'Devanagari'],
+    [0x0980, 0x09ff, 'Bengali'],
+    [0x0a00, 0x0a7f, 'Gurmukhi'],
+    [0x0a80, 0x0aff, 'Gujarati'],
+    [0x0b00, 0x0b7f, 'Oriya'],
+    [0x0c00, 0x0c7f, 'Telugu'],
+    [0x0c80, 0x0cff, 'Kannada'],
+    [0x0d80, 0x0dff, 'Sinhala'],
+    [0x11300, 0x1137f, 'Grantha'],
+    [0x0700, 0x074f, 'Syriac'],
+    [0x0600, 0x06ff, 'Arabic'],
+    [0x0750, 0x077f, 'Arabic'],
+    [0x0590, 0x05ff, 'Hebrew'],
+    [0x0370, 0x03ff, 'Greek'],
+  ];
+
+  function unicodeScriptName(cp) {
+    for (let i = 0; i < UNICODE_SCRIPT_RANGES.length; i++) {
+      const [lo, hi, label] = UNICODE_SCRIPT_RANGES[i];
+      if (cp >= lo && cp <= hi) return label;
+    }
+    if (
+      (cp >= 0x0041 && cp <= 0x005a) ||
+      (cp >= 0x0061 && cp <= 0x007a) ||
+      (cp >= 0x00c0 && cp <= 0x024f && cp !== 0x00d7 && cp !== 0x00f7) ||
+      (cp >= 0x1e00 && cp <= 0x1eff)
+    ) {
+      return 'Latin';
+    }
+    return '';
+  }
+
+  function summarizeUnicodeScripts(items) {
+    if (!Array.isArray(items) || !items.length) return '';
+    const seen = [];
+    let hasAsciiDigit = false;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it) continue;
+      const sc = it.script || (Number.isInteger(it.cp) ? unicodeScriptName(it.cp) : '');
+      if (sc && !seen.includes(sc)) seen.push(sc);
+      if (it.cp >= 0x30 && it.cp <= 0x39) hasAsciiDigit = true;
+    }
+    if (seen.length) return seen.join(' + ');
+    return hasAsciiDigit ? 'ASCII' : '';
+  }
+
   /**
    * Breaks a Unicode string into codepoint descriptors with rendered glyph
    * (prefixed with dotted circle `◌` for combining marks, badge pill for
-   * invisible joiners/spaces) and concise short names.
+   * invisible joiners/spaces), concise short names, and Unicode script label.
    *
    * Example: `describeUnicodeChars('ൻ്റെ')` ->
    *   `ൻ [0D7B] CHILLU N`, `◌് [0D4D] VIRAMA`, `റ [0D31] RRA`, `◌െ [0D46] SIGN E`
@@ -3378,6 +3428,7 @@
           display: '',
           badge: fmt.badge,
           name: fmt.name,
+          script: '',
           isCombining: false,
           isFormat: true,
         });
@@ -3391,6 +3442,7 @@
           display: '',
           badge: `C${hex.slice(-2)}`,
           name: `CONTROL ${hex}`,
+          script: '',
           isCombining: false,
           isFormat: true,
         });
@@ -3407,7 +3459,9 @@
         else if (cp >= 0x61 && cp <= 0x7a) name = `latin ${ch}`;
         else if (cp >= 0x30 && cp <= 0x39) name = `DIGIT ${ch}`;
         else if (cp >= 0x0300 && cp <= 0x036f) name = `COMBINING ${hex}`;
+        else if (cp >= 0x0c66 && cp <= 0x0c6f) name = `DIGIT ${cp - 0x0c66}`;
         else if (cp >= 0x0c00 && cp <= 0x0c7f) name = `TELUGU ${hex}`;
+        else if (cp >= 0x0ce6 && cp <= 0x0cef) name = `DIGIT ${cp - 0x0ce6}`;
         else if (cp >= 0x0c80 && cp <= 0x0cff) name = `KANNADA ${hex}`;
         else if (cp >= 0x0600 && cp <= 0x06ff) name = `ARABIC ${hex}`;
         else name = `U+${hex}`;
@@ -3419,6 +3473,7 @@
         display: isCombining ? `\u25CC${ch}` : ch,
         badge: '',
         name,
+        script: unicodeScriptName(cp),
         isCombining,
         isFormat: false,
       });
@@ -4941,6 +4996,7 @@
     classifyItemOcrBuckets,
     matchesOcrFilter,
     describeRetrievalError,
+    summarizeUnicodeScripts,
     normalizeSearchText,
     phoneticKey,
     phoneticLoose,

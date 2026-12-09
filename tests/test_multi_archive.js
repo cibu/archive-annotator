@@ -395,6 +395,7 @@ check('v6 encodes double-headed arrows (a1) and ocrRange anchors losslessly with
         { page: 130, type: 'a', a1: true, target: 'scan', target2: 'ocr', x1: 298, y1: 796, ocrRange2: { lineIdx: 23, start: 34, end: 37 }, c: -55, ct: 12, color: 'r' },
         { page: 130, type: 'a', a1: true, x1: 100, y1: 200, x2: 300, y2: 200, color: 't' },
         { page: 130, type: 'a', target: 'ocr', target2: 'scan', ocrRange: { lineIdx: 5, start: 2, end: 6 }, x2: 400, y2: 500, c: 40, color: 's' },
+        { page: 130, type: 't', chars: true, target: 'ocr', ocrRange: { lineIdx: 23, start: 34, end: 37 }, text: 'റ്റ്', color: 'r' },
       ],
     },
     { sources: Sources, parser: P }
@@ -404,7 +405,22 @@ check('v6 encodes double-headed arrows (a1) and ocrRange anchors losslessly with
   assert.equal(dec.itemId, '38871');
   assert.equal(dec.page, 130);
   assert.equal(dec.ocrLineIdx, 23);
-  assert.equal(dec.annotations.length, 5);
+  assert.equal(dec.annotations.length, 6);
+  assert.equal(dec.annotations[5].type, 't');
+  assert.equal(dec.annotations[5].chars, true);
+  assert.equal(dec.annotations[5].target, 'ocr');
+  assert.deepEqual(dec.annotations[5].ocrRange, { lineIdx: 23, start: 34, end: 37 });
+  assert.equal(dec.annotations[5].text, 'റ്റ്');
+
+  // Script summary and Telugu digit short name for U+ Chars headers
+  assert.equal(P.summarizeUnicodeScripts(P.describeUnicodeChars('ന്തോ')), 'Malayalam');
+  assert.equal(P.summarizeUnicodeScripts(P.describeUnicodeChars('ந்தோ')), 'Tamil');
+  assert.equal(P.summarizeUnicodeScripts(P.describeUnicodeChars('मति')), 'Devanagari');
+  assert.equal(P.summarizeUnicodeScripts(P.describeUnicodeChars('അനുमति')), 'Malayalam + Devanagari');
+  const teThree = P.describeUnicodeChars('౩');
+  assert.equal(teThree[0].name, 'DIGIT 3');
+  assert.equal(P.summarizeUnicodeScripts(teThree), 'Telugu');
+  assert.equal(P.summarizeUnicodeScripts(P.describeUnicodeChars('3')), 'ASCII');
   assert.deepEqual(dec.annotations[1].ocrRange, { lineIdx: 23, start: 34, end: 37 });
   assert.equal(dec.annotations[1].target, 'ocr');
   assert.equal(dec.annotations[2].type, 'a');

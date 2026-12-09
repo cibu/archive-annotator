@@ -820,7 +820,10 @@
       if (a.type === 't') {
         const enc = encodeTextFn(a.text);
         if (!enc) continue;
-        cleanAnns.push({ page: apg, type: 't', color, isOcr1, isOcr2, x1, y1, enc, chars: Boolean(a.chars) });
+        const ocrRange = isOcr1 ? normalizeOcrRange(a.ocrRange) : null;
+        const item = { page: apg, type: 't', color, isOcr1, isOcr2, x1, y1, enc, chars: Boolean(a.chars) };
+        if (ocrRange) item.ocrRange = ocrRange;
+        cleanAnns.push(item);
       } else {
         const x2 = clampNormCoord(a.x2);
         const y2 = clampNormCoord(a.y2);
@@ -1577,7 +1580,7 @@
 
         const p1 = isOcr1 ? 1 : 0;
         const refX1 = hasPrev[p1] ? prevX[p1] : -1;
-        const rawX1 = readCoordOrSentinel(r, refX1, isOcr1 && type !== 't');
+        const rawX1 = readCoordOrSentinel(r, refX1, isOcr1);
         let x1 = 0;
         let y1 = 0;
         let ocrRange = null;
@@ -1607,6 +1610,7 @@
           if (text) {
             const ann = { page: apg, type: 't', x1, y1, color, text };
             if (isCharCard) ann.chars = true;
+            if (ocrRange) ann.ocrRange = ocrRange;
             if (isCross) {
               ann.target = isOcr1 ? 'ocr' : 'scan';
               ann.target2 = isOcr2 ? 'ocr' : 'scan';

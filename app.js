@@ -9215,6 +9215,10 @@
       const sampleStr =
         samplePts.length > 14 ? `${samplePts.slice(0, 14).join('')}…` : samplePts.join('');
       const countLabel = total > 0 ? `${total} ${total === 1 ? 'char' : 'chars'}` : '';
+      const scriptLabel = total > 0 && P.summarizeUnicodeScripts ? P.summarizeUnicodeScripts(items) : '';
+      const metaHtml = scriptLabel
+        ? `<span class="doc-char-script">${escapeHtml(scriptLabel)}</span><span aria-hidden="true"> · </span>${escapeHtml(countLabel)}`
+        : escapeHtml(countLabel);
       const rowsHtml = total
         ? items
             .map((c) => {
@@ -9231,7 +9235,7 @@
             })
             .join('')
         : '<div class="doc-text-char-empty">Type or paste text to inspect characters, codepoints, and short names</div>';
-      return { items, total, sampleStr, countLabel, rowsHtml };
+      return { items, total, sampleStr, countLabel, scriptLabel, metaHtml, rowsHtml };
     };
 
     const setCharWinColorClass = (el, colKey) => {
@@ -9248,7 +9252,7 @@
       const listEl = el.querySelector('.doc-char-win-list');
       if (sampleEl) sampleEl.textContent = data.sampleStr;
       if (countEl) {
-        countEl.textContent = data.countLabel;
+        countEl.innerHTML = data.metaHtml;
         countEl.classList.toggle('is-hidden', !data.countLabel);
       }
       if (listEl) listEl.innerHTML = data.rowsHtml;
@@ -9810,6 +9814,7 @@
           if (curMark) {
             curMark.x1 = dragPt.nx;
             curMark.y1 = dragPt.ny;
+            delete curMark.ocrRange;
             delete curMark._ax;
             delete curMark._ay;
             delete curMark.target2;
@@ -9939,23 +9944,48 @@
           positionAnchoredEditWin(el, charEditState);
           return;
         }
-        const pinPt =
-          t1 === 'ocr'
-            ? { x: sr.left + (ann.x1 / 1000) * sr.width, y: sr.top + (ann.y1 / 1000) * sr.height }
-            : scanNormToRectPoint(ann.x1, ann.y1, sr);
-        const px = pinPt.x - rowRect.left;
-        const py = pinPt.y - rowRect.top;
-        const w = el.offsetWidth || 268;
-        const offPane =
-          (t1 === 'scan' && (px + w < scanVisLeft - 8 || px > scanVisRight + 12)) ||
-          (t1 === 'ocr' && (px + w < ocrVisLeft - 12 || px > ocrVisRight + 8));
-        el.classList.toggle('is-offpane', offPane);
-        if (offPane) return;
+        let px;
+        let py;
+        let w;
+        if (t1 === 'ocr' && ann.ocrRange) {
+          const box = getOcrRangeClientBox(ann.ocrRange);
+          if (!box) {
+            el.classList.add('is-offpane');
+            return;
+          }
+          el.classList.remove('is-offpane');
+          fitPlacedCharWinHeight(el, ann);
+          w = el.offsetWidth || 240;
+          const h = el.offsetHeight || 140;
+          px = box.right + 12 - rowRect.left;
+          py = box.top - 4 - rowRect.top;
+          if (px + w > rowRect.width - 6) {
+            px = Math.max(ocrVisLeft + 6, Math.min(rowRect.width - w - 6, box.left - rowRect.left));
+            py = box.bottom + 8 - rowRect.top;
+          }
+          if (py + h > rowRect.height - 6) {
+            py = Math.max(4, box.top - rowRect.top - h - 8);
+          }
+          py = Math.max(4, Math.min(Math.max(4, rowRect.height - h - 4), py));
+        } else {
+          const pinPt =
+            t1 === 'ocr'
+              ? { x: sr.left + (ann.x1 / 1000) * sr.width, y: sr.top + (ann.y1 / 1000) * sr.height }
+              : scanNormToRectPoint(ann.x1, ann.y1, sr);
+          px = pinPt.x - rowRect.left;
+          py = pinPt.y - rowRect.top;
+          w = el.offsetWidth || 268;
+          const offPane =
+            (t1 === 'scan' && (px + w < scanVisLeft - 8 || px > scanVisRight + 12)) ||
+            (t1 === 'ocr' && (px + w < ocrVisLeft - 12 || px > ocrVisRight + 8));
+          el.classList.toggle('is-offpane', offPane);
+          if (offPane) return;
+        }
         el.style.left = `${Math.round(px)}px`;
         el.style.top = `${Math.round(py)}px`;
-        fitPlacedCharWinHeight(el, ann);
+        if (!(t1 === 'ocr' && ann.ocrRange)) fitPlacedCharWinHeight(el, ann);
 
-        if (sideBySide && el.dataset.draft !== '1') {
+        if (sideBySide && el.dataset.draft !== '1' && !ann.ocrRange) {
           if (w > 0 && px < divX && px + w > divX) {
             ann.target = t1;
             ann.target2 = t1 === 'scan' ? 'ocr' : 'scan';
@@ -13950,7 +13980,13 @@
           <div class="ocr-char-pop-title">
             <span class="ocr-char-pop-grip" aria-hidden="true">⋮⋮</span>
             <span class="ocr-char-pop-sample">${formatScriptHtml(raw)}</span>
-            <span class="ocr-char-pop-count">${items.length} ${items.length === 1 ? 'char' : 'chars'}</span>
+            <span class="ocr-char-pop-count">${(() => {
+              const sc = P.summarizeUnicodeScripts ? P.summarizeUnicodeScripts(items) : '';
+              const cnt = `${items.length} ${items.length === 1 ? 'char' : 'chars'}`;
+              return sc
+                ? `<span class="doc-char-script">${escapeHtml(sc)}</span><span aria-hidden="true"> · </span>${escapeHtml(cnt)}`
+                : escapeHtml(cnt);
+            })()}</span>
           </div>
           <div class="ocr-char-pop-actions">
             <button type="button" class="doc-tool-btn ocr-char-pop-btn" data-char-action="pin" title="Pin as persistent U+ Chars annotation">Pin</button>

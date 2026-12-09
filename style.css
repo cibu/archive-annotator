@@ -4079,6 +4079,12 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   white-space: nowrap;
 }
 
+.doc-char-script {
+  font-family: var(--font-body);
+  font-weight: 600;
+  color: var(--ink-muted, var(--ink));
+}
+
 .doc-char-win-count.is-hidden {
   display: none;
 }
