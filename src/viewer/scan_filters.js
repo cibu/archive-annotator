@@ -1,8 +1,8 @@
 /**
  * Scan display adjustments for the document viewer.
  *
- * Turns the nine "Adjust scan" sliders (exposure, highlights, shadows, whites,
- * contrast, clarity, sharpening, dehaze, vibrance) into a short chain of SVG filter
+ * Turns the ten "Adjust scan" sliders (exposure, highlights, shadows, whites,
+ * contrast, clarity, sharpening, clean paper, dehaze, vibrance) into a short chain of SVG filter
  * primitives. Every step is plain, repeatable image maths (blur, subtract,
  * tone curve): nothing here invents or redraws letter shapes.
  *
@@ -87,6 +87,15 @@
       max: 150,
       def: 45,
       hint: 'Edge crispness. Example: 45 (the default) firms up letter edges; 0 shows edges exactly as scanned.',
+    },
+    {
+      key: 'cleanPaper',
+      label: 'Clean paper',
+      group: 'Contrast & detail',
+      min: 0,
+      max: 100,
+      def: 0,
+      hint: 'Smooths paper grain and speckle while leaving dark ink untouched (for dark writing on lighter paper or palm leaf). Example: 60 to 100 on grainy aged scans.',
     },
     {
       key: 'dehaze',
@@ -346,6 +355,60 @@
         children: ['feFuncR', 'feFuncG', 'feFuncB'].map((tag) => ({ tag, attrs: { type: 'table', tableValues: table } })),
       });
       prev = result;
+    }
+
+    if (a.cleanPaper > 0) {
+      const t = a.cleanPaper / 100;
+      const src = prev;
+      // Dilate slightly before blurring so the smoothed paper estimate excludes adjacent dark
+      // strokes instead of casting grey halos around lines of text.
+      const dilated = `p${++seq}`;
+      prims.push({
+        tag: 'feMorphology',
+        attrs: { in: src, operator: 'dilate', radius: t < 0.4 ? '1' : '2', result: dilated },
+      });
+      const bg = `p${++seq}`;
+      prims.push({
+        tag: 'feGaussianBlur',
+        attrs: { in: dilated, stdDeviation: fmt(1.5 + 3.0 * t, 3), edgeMode: 'duplicate', result: bg },
+      });
+      // Luminance-to-alpha mask (0 on dark ink, smoothstep up to maxBlend on lighter paper) keeps
+      // thin glyph hairlines and diacritics untouched while replacing background speckle.
+      const lum = `p${++seq}`;
+      prims.push({
+        tag: 'feColorMatrix',
+        attrs: {
+          in: src,
+          type: 'matrix',
+          values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.2126 0.7152 0.0722 0 0',
+          result: lum,
+        },
+      });
+      const low = 0.72 - 0.24 * t;
+      const high = low + 0.14;
+      const maxBlend = Math.min(1, 0.45 + 0.55 * t);
+      const maskVals = [];
+      for (let i = 0; i < TONE_TABLE_SIZE; i++) {
+        const u = clamp01((i / (TONE_TABLE_SIZE - 1) - low) / (high - low));
+        maskVals.push(fmt(u * u * (3 - 2 * u) * maxBlend));
+      }
+      const mask = `p${++seq}`;
+      prims.push({
+        tag: 'feComponentTransfer',
+        attrs: { in: lum, result: mask },
+        children: [{ tag: 'feFuncA', attrs: { type: 'table', tableValues: maskVals.join(' ') } }],
+      });
+      const maskedBg = `p${++seq}`;
+      prims.push({
+        tag: 'feComposite',
+        attrs: { in: bg, in2: mask, operator: 'in', result: maskedBg },
+      });
+      const merged = `r${++seq}`;
+      prims.push({
+        tag: 'feComposite',
+        attrs: { in: maskedBg, in2: src, operator: 'over', result: merged },
+      });
+      prev = merged;
     }
     return prims;
   }
