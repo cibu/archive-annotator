@@ -6973,8 +6973,8 @@
         return;
       }
       extLinksContainer.innerHTML = `
-        <div class="modal-section">
-          <h3 class="modal-section-title">External Sources &amp; Links</h3>
+        <details class="modal-section modal-fold" open>
+          <summary class="modal-section-title modal-fold-summary">External Sources &amp; Links</summary>
           <div class="modal-ext-sources">
             ${list
               .map((r) => {
@@ -6986,7 +6986,7 @@
               })
               .join('')}
           </div>
-        </div>
+        </details>
       `;
     };
 
@@ -7024,14 +7024,14 @@
 
       const isLong = post.bodyHtml.length > 680;
       blogContainer.innerHTML = `
-        <article class="blog-card">
-          <div class="blog-head">
+        <details class="blog-card modal-fold" open>
+          <summary class="blog-head modal-fold-summary">
             <span class="blog-label">
               Curator’s Writeup
               <span class="blog-host-note">· ${escapeHtml(post.host)}${post.date ? ' · ' + escapeHtml(post.date) : ''}</span>
             </span>
             <a class="blog-ext-link" href="${escapeHtml(post.url)}" target="_blank" rel="noopener noreferrer">Read on ${escapeHtml(post.host)} ↗</a>
-          </div>
+          </summary>
           ${post.title ? `<div class="blog-post-title">${formatScriptHtml(post.title)}</div>` : ''}
           <div class="blog-post-body${isLong ? ' is-clamped' : ''}" id="blog-post-body">${post.bodyHtml}</div>
           ${
@@ -7039,7 +7039,7 @@
               ? '<button type="button" class="blog-toggle-btn" id="blog-toggle-btn">Read full writeup ▾</button>'
               : ''
           }
-        </article>
+        </details>
       `;
 
       const toggleBtn = blogContainer.querySelector('#blog-toggle-btn');
@@ -13440,7 +13440,14 @@
       if (next === ocrSourceHighlight) return;
       ocrSourceHighlight = next;
       renderOcrSourceHighlight();
+      syncModalOcrSourceButtons(ocrSourceHighlight);
     };
+    const onDocClickClearOcrSource = (e) => {
+      if (!ocrSourceHighlight) return;
+      if (e.target && e.target.closest && e.target.closest('.meta-ocr-src')) return;
+      setOcrSourceHighlight('');
+    };
+    document.addEventListener('click', onDocClickClearOcrSource, true);
     refreshSelectedOcrBox = () => {
       if (ocrSelectedLineId) placeOcrBox(ocrSelectedBox, ocrLineById(ocrSelectedLineId));
       if (ocrSourceHighlight) renderOcrSourceHighlight();
@@ -13487,6 +13494,7 @@
       ocrSelectedLineId = '';
       ocrSourceHighlight = '';
       if (ocrSourceLayer) ocrSourceLayer.textContent = '';
+      syncModalOcrSourceButtons('');
       ocrHoverBox.classList.remove('is-shown');
       ocrSelectedBox.classList.remove('is-shown');
       ocrLinesEl
@@ -15511,6 +15519,9 @@
       setOcrSourceHighlight: (src) => {
         if (!destroyed) setOcrSourceHighlight(src);
       },
+      toggleOcrSourceHighlight: (src) => {
+        if (!destroyed) setOcrSourceHighlight(src && src === ocrSourceHighlight ? '' : src);
+      },
       toggleAnnotTool: (tool) => {
         if (pdfUseNative) return false;
         const normalized = tool === 'l' ? 'u' : tool;
@@ -15672,6 +15683,7 @@
         document.removeEventListener('pointerdown', onAdjustOutsidePointerDown, true);
         document.removeEventListener('pointerdown', onTextEditorOutsidePointerDown, true);
         document.removeEventListener('click', onStageClickSuppress, true);
+        document.removeEventListener('click', onDocClickClearOcrSource, true);
         document.removeEventListener('click', onDocOutsideClick);
         document.removeEventListener('selectionchange', onSelectionChange);
         if (modalScrollEl) modalScrollEl.removeEventListener('scroll', onModalScroll);
@@ -15869,10 +15881,20 @@
         }
         const hasSwatch = Object.prototype.hasOwnProperty.call(OCR_SOURCE_SHORT_LABELS, key);
         const dot = hasSwatch ? '<span class="meta-ocr-dot" aria-hidden="true"></span>' : '';
-        return `<span class="meta-ocr-src" tabindex="0" data-ocr-src="${escapeHtml(key)}"${tipAttr}>${dot}${escapeHtml(text)}</span>`;
+        return `<button type="button" class="meta-ocr-src" aria-pressed="false" data-ocr-src="${escapeHtml(key)}"${tipAttr}>${dot}${escapeHtml(text)}</button>`;
       })
       .join(', ');
     return { total, html };
+  }
+
+  function syncModalOcrSourceButtons(activeSrc) {
+    const cell = document.querySelector('#modal-meta-grid [data-meta-key="ocr-source"]');
+    if (!cell) return;
+    cell.querySelectorAll('.meta-ocr-src').forEach((btn) => {
+      const on = Boolean(activeSrc) && btn.dataset.ocrSrc === activeSrc;
+      btn.classList.toggle('is-active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    });
   }
 
   function updateModalOcrSourceCell(itemId, info) {
@@ -15924,16 +15946,13 @@
       cell = document.createElement('div');
       cell.className = 'meta-cell is-wide';
       cell.dataset.metaKey = 'ocr-source';
-      const applyHover = (target) => {
-        const chip = target && target.closest ? target.closest('.meta-ocr-src') : null;
-        if (activeViewerControls && activeViewerControls.setOcrSourceHighlight) {
-          activeViewerControls.setOcrSourceHighlight(chip && cell.contains(chip) ? chip.dataset.ocrSrc || '' : '');
+      cell.addEventListener('click', (e) => {
+        const chip = e.target && e.target.closest ? e.target.closest('.meta-ocr-src') : null;
+        if (!chip || !cell.contains(chip)) return;
+        if (activeViewerControls && activeViewerControls.toggleOcrSourceHighlight) {
+          activeViewerControls.toggleOcrSourceHighlight(chip.dataset.ocrSrc || '');
         }
-      };
-      cell.addEventListener('mouseover', (e) => applyHover(e.target));
-      cell.addEventListener('mouseout', (e) => applyHover(e.relatedTarget));
-      cell.addEventListener('focusin', (e) => applyHover(e.target));
-      cell.addEventListener('focusout', (e) => applyHover(e.relatedTarget));
+      });
       metaGrid.appendChild(cell);
     }
     if (activeViewerControls && activeViewerControls.setOcrSourceHighlight) {
@@ -16025,10 +16044,10 @@
     const rendered = sanitizeRichTextHtml(abstractText, { inline: false });
     if (!rendered) return '';
     return `
-      <div class="modal-abstract">
-        <div class="modal-abstract-label">Abstract</div>
+      <details class="modal-abstract modal-fold" open>
+        <summary class="modal-abstract-label modal-fold-summary">Abstract</summary>
         <div class="modal-abstract-text">${rendered}</div>
-      </div>
+      </details>
     `;
   }
 
@@ -16906,8 +16925,8 @@
 
           if (extLinksSlot && Array.isArray(ext.externalLinks) && ext.externalLinks.length) {
             extLinksSlot.innerHTML = `
-              <div class="modal-ext-refs">
-                <span class="modal-ext-refs-label">Related volumes &amp; links</span>
+              <details class="modal-ext-refs modal-fold" open>
+                <summary class="modal-ext-refs-label modal-fold-summary">Related volumes &amp; links</summary>
                 <div class="modal-ext-refs-list">
                   ${ext.externalLinks
                     .map((lnk) =>
@@ -16917,7 +16936,7 @@
                     )
                     .join('')}
                 </div>
-              </div>
+              </details>
             `;
             extLinksSlot.querySelectorAll('[data-open-inapp-url]').forEach((btn) => {
               btn.addEventListener('click', () => {

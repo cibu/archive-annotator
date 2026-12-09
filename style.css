@@ -3202,6 +3202,12 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 [data-ocr-src="reviewed"] { --ocr-src-color: var(--chart-5); }
 
 .meta-ocr-src {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  line-height: inherit;
   display: inline-flex;
   align-items: baseline;
   gap: 4px;
@@ -3209,14 +3215,20 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   padding: 0 2px;
   margin: 0 -2px;
   border-bottom: 1px dotted color-mix(in srgb, var(--ocr-src-color, var(--mute)) 45%, transparent);
-  cursor: default;
+  cursor: pointer;
 }
 
 .meta-ocr-src:hover,
-.meta-ocr-src:focus-visible {
+.meta-ocr-src:focus-visible,
+.meta-ocr-src.is-active {
   background: color-mix(in srgb, var(--ocr-src-color, var(--teal)) 14%, transparent);
   border-bottom-color: color-mix(in srgb, var(--ocr-src-color, var(--teal)) 80%, transparent);
   outline: none;
+}
+
+.meta-ocr-src.is-active {
+  background: color-mix(in srgb, var(--ocr-src-color, var(--teal)) 20%, transparent);
+  border-bottom-style: solid;
 }
 
 .meta-ocr-dot {
@@ -3253,6 +3265,66 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 #modal-abstract-slot:empty,
 #modal-blog-slot:empty {
   display: none;
+}
+
+.modal-fold-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.modal-fold-summary::-webkit-details-marker {
+  display: none;
+}
+
+.modal-fold-summary::before {
+  content: '';
+  width: 0;
+  height: 0;
+  border-top: 3.5px solid transparent;
+  border-bottom: 3.5px solid transparent;
+  border-left: 5px solid currentColor;
+  opacity: 0.7;
+  flex-shrink: 0;
+  transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+
+.modal-fold-summary:hover::before {
+  opacity: 1;
+}
+
+.modal-fold[open] > .modal-fold-summary::before {
+  transform: rotate(90deg);
+}
+
+.modal-fold-summary:focus-visible {
+  outline: 1.5px solid var(--teal);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.modal-fold:not([open]) > .modal-fold-summary {
+  margin-bottom: 0;
+}
+
+.blog-head.modal-fold-summary {
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.blog-head.modal-fold-summary .blog-ext-link {
+  margin-left: auto;
+}
+
+.modal-ext-refs.modal-fold {
+  display: block;
+}
+
+.modal-ext-refs.modal-fold[open] > .modal-ext-refs-list {
+  margin-top: 6px;
 }
 
 .modal-abstract {
