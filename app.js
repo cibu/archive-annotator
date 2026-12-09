@@ -7562,14 +7562,31 @@
     let scanAdjust = effectiveAdjustForPage(activeIdx);
     let syncAdjustPanel = () => {};
     const fmtAdjustVal = (ctrl, v) => (v > 0 && ctrl.min < 0 ? `+${v}` : v < 0 ? `\u2212${Math.abs(v)}` : String(v));
-    const adjustRowsHtml = ScanFilters.ADJUST_CONTROLS.map(
-      (c) => `
-        <label class="doc-adjust-row" title="${escapeHtml(c.hint)}">
-          <span class="doc-adjust-label">${c.label}</span>
-          <input type="range" class="doc-adjust-range" data-adjust-key="${c.key}" min="${c.min}" max="${c.max}" step="1" value="${scanAdjust[c.key]}" aria-label="${c.label}" />
-          <output class="doc-adjust-val" data-adjust-val="${c.key}">${fmtAdjustVal(c, scanAdjust[c.key])}</output>
-        </label>`
-    ).join('');
+    const adjustGroupBuckets = [];
+    for (let i = 0; i < ScanFilters.ADJUST_CONTROLS.length; i++) {
+      const c = ScanFilters.ADJUST_CONTROLS[i];
+      const prev = adjustGroupBuckets[adjustGroupBuckets.length - 1];
+      if (!prev || prev.name !== c.group) adjustGroupBuckets.push({ name: c.group, items: [c] });
+      else prev.items.push(c);
+    }
+    const adjustRowsHtml = adjustGroupBuckets
+      .map(
+        (g) => `
+        <div class="doc-adjust-group" role="group" aria-label="${escapeHtml(g.name)}">
+          <div class="doc-adjust-group-label" aria-hidden="true">${escapeHtml(g.name)}</div>
+          ${g.items
+            .map(
+              (c) => `
+          <label class="doc-adjust-row" title="${escapeHtml(c.hint)}">
+            <span class="doc-adjust-label">${c.label}</span>
+            <input type="range" class="doc-adjust-range" data-adjust-key="${c.key}" min="${c.min}" max="${c.max}" step="1" value="${scanAdjust[c.key]}" aria-label="${c.label}" />
+            <output class="doc-adjust-val" data-adjust-val="${c.key}">${fmtAdjustVal(c, scanAdjust[c.key])}</output>
+          </label>`
+            )
+            .join('')}
+        </div>`
+      )
+      .join('');
 
     const ICO_FIT_H =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h12M4.8 5.2 2 8l2.8 2.8M11.2 5.2 14 8l-2.8 2.8"/></svg>';

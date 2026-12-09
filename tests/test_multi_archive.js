@@ -895,12 +895,13 @@ check('computeIiifTilePlan never cuts tiles finer than a blown-up master really 
 
 check('Adjust scan defaults reproduce the approved look and adapt sharpening to magnification', () => {
   const def = ScanFilters.defaultAdjust();
-  assert.deepEqual(def, { clarity: 0, dehaze: 0, exposure: 0, contrast: 22, highlights: 0, shadows: 0, whites: 0, sharpen: 45 });
+  assert.deepEqual(def, { exposure: 0, highlights: 0, shadows: 0, whites: 0, contrast: 22, clarity: 0, sharpen: 45, dehaze: 0, vibrance: 0 });
   assert.equal(ScanFilters.isDefaultAdjust(def), true);
   assert.equal(ScanFilters.isNeutralAdjust(def), false);
   assert.deepEqual(ScanFilters.ADJUST_CONTROLS.map((c) => c.key), [
-    'clarity', 'dehaze', 'exposure', 'contrast', 'highlights', 'shadows', 'whites', 'sharpen',
+    'exposure', 'highlights', 'shadows', 'whites', 'contrast', 'clarity', 'sharpen', 'dehaze', 'vibrance',
   ]);
+  assert.ok(ScanFilters.ADJUST_CONTROLS.every((c) => typeof c.group === 'string' && c.group.length > 0));
 
   // Shown at its own resolution: the same two primitives the viewer shipped with.
   const atNative = ScanFilters.buildScanFilterPrimitives(def, { magnification: 1, dpr: 2 });
@@ -923,15 +924,23 @@ check('Adjust scan defaults reproduce the approved look and adapt sharpening to 
   assert.equal(ScanFilters.sharpenPlan({ ...def, sharpen: 0 }, 4).kind, 'none');
 
   // Every slider at zero: no filter at all, the scan is shown exactly as served.
-  const zero = ScanFilters.normalizeAdjust({ clarity: 0, dehaze: 0, exposure: 0, contrast: 0, highlights: 0, shadows: 0, whites: 0, sharpen: 0 });
+  const zero = ScanFilters.normalizeAdjust({ exposure: 0, highlights: 0, shadows: 0, whites: 0, contrast: 0, clarity: 0, sharpen: 0, dehaze: 0, vibrance: 0 });
   assert.equal(ScanFilters.isNeutralAdjust(zero), true);
   assert.deepEqual(ScanFilters.buildScanFilterPrimitives(zero, { magnification: 1, dpr: 1 }), []);
   assert.equal(ScanFilters.primitivesToMarkup([]), '');
+
+  // Vibrance -100 desaturates fully to grayscale (even alongside dehaze); +100 boosts gently to 1.8.
+  const gray = ScanFilters.buildScanFilterPrimitives({ ...zero, vibrance: -100 }, { magnification: 1, dpr: 1 });
+  assert.deepEqual(gray.map((p) => [p.tag, p.attrs.type, p.attrs.values]), [['feColorMatrix', 'saturate', '0']]);
+  const vivid = ScanFilters.buildScanFilterPrimitives({ ...zero, vibrance: 100 }, { magnification: 1, dpr: 1 });
+  assert.deepEqual(vivid.map((p) => [p.tag, p.attrs.type, p.attrs.values]), [['feColorMatrix', 'saturate', '1.8']]);
+  const grayDehaze = ScanFilters.buildScanFilterPrimitives({ ...zero, dehaze: 100, vibrance: -100 }, { magnification: 1, dpr: 1 });
+  assert.equal(grayDehaze[0].attrs.values, '0');
 });
 
 check('Adjust scan sliders are clamped and every tone curve stays monotone', () => {
-  const wild = ScanFilters.normalizeAdjust({ clarity: 999, dehaze: -999, exposure: 'x', contrast: 12.6, sharpen: -5, bogus: 3 });
-  assert.deepEqual(wild, { clarity: 100, dehaze: -100, exposure: 0, contrast: 13, highlights: 0, shadows: 0, whites: 0, sharpen: 0 });
+  const wild = ScanFilters.normalizeAdjust({ clarity: 999, dehaze: -999, vibrance: -250, exposure: 'x', contrast: 12.6, sharpen: -5, bogus: 3 });
+  assert.deepEqual(wild, { exposure: 0, highlights: 0, shadows: 0, whites: 0, contrast: 13, clarity: 100, sharpen: 0, dehaze: -100, vibrance: -100 });
 
   // Highlights / shadows / dehaze need a real curve: a 33-entry table from black to white.
   const curved = ScanFilters.buildScanFilterPrimitives({ ...ScanFilters.defaultAdjust(), shadows: 60, highlights: -60 }, { magnification: 1, dpr: 1 });
@@ -1144,8 +1153,8 @@ check('ScanFilters adjustment history, Copy previous picker, and diff summary ha
   assert.equal(ScanFilters.equalAdjust(def, ScanFilters.defaultAdjust()), true);
   assert.equal(ScanFilters.equalAdjust(def, plate60), false);
   assert.equal(ScanFilters.summarizeAdjustDiff(def), '');
-  assert.equal(ScanFilters.summarizeAdjustDiff(plate60), 'Clarity +40, Shadows +60');
-  assert.equal(ScanFilters.summarizeAdjustDiff(palmLeaf), 'Dehaze +30, Exposure \u221215');
+  assert.equal(ScanFilters.summarizeAdjustDiff(plate60), 'Shadows +60, Clarity +40');
+  assert.equal(ScanFilters.summarizeAdjustDiff(palmLeaf), 'Exposure \u221215, Dehaze +30');
 
   // Default values are never pushed into copyable history
   let h = ScanFilters.recordAdjustHistory([], def, { itemId: 'ia:1', page: 60 });

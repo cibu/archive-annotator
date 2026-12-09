@@ -4476,7 +4476,25 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .doc-adjust-rows {
   display: grid;
+  gap: 0;
+}
+
+.doc-adjust-group {
+  display: grid;
   gap: 4px;
+}
+
+.doc-adjust-group + .doc-adjust-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.doc-adjust-group-label {
+  font-size: 11px;
+  color: var(--mute);
+  line-height: 1.2;
+  margin-bottom: 1px;
 }
 
 /* Fixed label and value columns so nothing moves while a slider is dragged */

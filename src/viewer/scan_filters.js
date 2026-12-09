@@ -1,8 +1,8 @@
 /**
  * Scan display adjustments for the document viewer.
  *
- * Turns the eight "Adjust scan" sliders (clarity, dehaze, exposure, contrast,
- * highlights, shadows, whites, sharpening) into a short chain of SVG filter
+ * Turns the nine "Adjust scan" sliders (exposure, highlights, shadows, whites,
+ * contrast, clarity, sharpening, dehaze, vibrance) into a short chain of SVG filter
  * primitives. Every step is plain, repeatable image maths (blur, subtract,
  * tone curve): nothing here invents or redraws letter shapes.
  *
@@ -23,51 +23,30 @@
 })(typeof globalThis !== 'undefined' ? globalThis : window, function () {
   'use strict';
 
-  // Slider definitions, in the order they are shown. `def` is the value the viewer starts with.
+  // Slider definitions, grouped and ordered as shown. `def` is the value the viewer starts with.
   const ADJUST_CONTROLS = [
-    {
-      key: 'clarity',
-      label: 'Clarity',
-      min: -100,
-      max: 100,
-      def: 0,
-      hint: 'Local contrast: makes strokes stand out from the surface around them. Example: +40 lifts faint scratched letters off a palm leaf. Negative values soften.',
-    },
-    {
-      key: 'dehaze',
-      label: 'Dehaze',
-      min: -100,
-      max: 100,
-      def: 0,
-      hint: 'Cuts the flat grey veil of a faded scan by deepening the darks and enriching colour. Example: +50 on a washed-out photocopy.',
-    },
     {
       key: 'exposure',
       label: 'Exposure',
+      group: 'Light',
       min: -100,
       max: 100,
       def: 0,
       hint: 'Overall brightness, like a longer or shorter camera exposure. Example: +30 for a scan made too dark.',
     },
     {
-      key: 'contrast',
-      label: 'Contrast',
-      min: -100,
-      max: 100,
-      def: 22,
-      hint: 'Pushes darks darker and lights lighter around middle grey. Example: +22 (the default) makes ink a little bolder against paper.',
-    },
-    {
       key: 'highlights',
       label: 'Highlights',
+      group: 'Light',
       min: -100,
       max: 100,
       def: 0,
-      hint: 'Brightens or tames only the light areas. Example: -60 brings back detail in glare on a shiny copper plate.',
+      hint: 'Brightens or tames only the light areas. Example: \u221260 brings back detail in glare on a shiny copper plate.',
     },
     {
       key: 'shadows',
       label: 'Shadows',
+      group: 'Light',
       min: -100,
       max: 100,
       def: 0,
@@ -76,18 +55,56 @@
     {
       key: 'whites',
       label: 'Whites',
+      group: 'Light',
       min: -100,
       max: 100,
       def: 0,
       hint: 'Sets how bright the brightest tone is. Example: +40 turns yellowed paper closer to white.',
     },
     {
+      key: 'contrast',
+      label: 'Contrast',
+      group: 'Contrast & detail',
+      min: -100,
+      max: 100,
+      def: 22,
+      hint: 'Pushes darks darker and lights lighter around middle grey. Example: +22 (the default) makes ink a little bolder against paper.',
+    },
+    {
+      key: 'clarity',
+      label: 'Clarity',
+      group: 'Contrast & detail',
+      min: -100,
+      max: 100,
+      def: 0,
+      hint: 'Local contrast: makes strokes stand out from the surface around them. Example: +40 lifts faint scratched letters off a palm leaf. Negative values soften.',
+    },
+    {
       key: 'sharpen',
       label: 'Sharpening',
+      group: 'Contrast & detail',
       min: 0,
       max: 150,
       def: 45,
       hint: 'Edge crispness. Example: 45 (the default) firms up letter edges; 0 shows edges exactly as scanned.',
+    },
+    {
+      key: 'dehaze',
+      label: 'Dehaze',
+      group: 'Color & haze',
+      min: -100,
+      max: 100,
+      def: 0,
+      hint: 'Cuts the flat grey veil of a faded scan by deepening the darks and enriching color. Example: +50 on a washed-out photocopy.',
+    },
+    {
+      key: 'vibrance',
+      label: 'Vibrance',
+      group: 'Color & haze',
+      min: -100,
+      max: 100,
+      def: 0,
+      hint: 'Color intensity. Example: \u221260 tones down yellowed or orange aged paper; \u2212100 makes the page grayscale.',
     },
   ];
 
@@ -281,8 +298,14 @@
       prev = result;
     };
 
-    if (a.dehaze !== 0) {
-      push('feColorMatrix', { type: 'saturate', values: fmt(1 + 0.3 * (a.dehaze / 100)) });
+    if (a.dehaze !== 0 || a.vibrance !== 0) {
+      const dehazeSat = 1 + 0.3 * (a.dehaze / 100);
+      const vib = a.vibrance / 100;
+      const vibSat = vib >= 0 ? 1 + 0.8 * vib : 1 + vib;
+      const sat = Math.max(0, dehazeSat * vibSat);
+      if (Math.abs(sat - 1) > 1e-6) {
+        push('feColorMatrix', { type: 'saturate', values: fmt(sat) });
+      }
     }
     if (a.clarity !== 0) {
       const c = a.clarity / 100;
