@@ -15779,47 +15779,80 @@
     return `<div class="meta-cell${spanWide ? ' is-wide' : ''}"><div class="meta-k">${escapeHtml(label)}</div><div class="meta-v">${valueHtml}</div></div>`;
   }
 
-  function formatOcrSourceCounts(counts) {
-    if (!counts || typeof counts !== 'object') return '';
+  const OCR_SOURCE_SHORT_LABELS = {
+    gpura: 'Granthappura OCR',
+    sarvam: 'Sarvam Vision',
+    ai: 'AI line-crop fallback',
+    tesseract: 'Tesseract fallback',
+    reviewed: 'AI-reviewed',
+  };
+
+  function formatOcrSourceCounts(counts, opts) {
+    if (!counts || typeof counts !== 'object') return null;
     const entries = Object.entries(counts)
-      .filter(([, n]) => Number(n) > 0)
-      .sort((a, b) => Number(b[1]) - Number(a[1]));
-    if (!entries.length) return '';
-    return entries
+      .map(([key, n]) => [key, Number(n)])
+      .filter(([, n]) => n > 0)
+      .sort((a, b) => b[1] - a[1]);
+    if (!entries.length) return null;
+    const total = entries.reduce((sum, [, n]) => sum + n, 0);
+    const showPct = Boolean(opts && opts.showPct) && entries.length > 1;
+    const text = entries
       .map(([key, n]) => {
-        const label = OCR_SOURCE_LABELS[key] || key;
-        return entries.length === 1 ? label : `${label} (${Number(n).toLocaleString()})`;
+        const label = OCR_SOURCE_SHORT_LABELS[key] || OCR_SOURCE_LABELS[key] || key;
+        if (entries.length === 1) return label;
+        if (!showPct) return `${n.toLocaleString()} ${label}`;
+        const pct = (n * 100) / total;
+        const pctStr = pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+        return `${n.toLocaleString()} ${label} (${pctStr})`;
       })
       .join(', ');
+    return { total, text };
   }
 
   function updateModalOcrSourceCell(itemId, info) {
     if (state.modalItemId !== itemId || !info) return;
     const metaGrid = document.getElementById('modal-meta-grid');
     if (!metaGrid) return;
-    const parts = [];
-    const corpusEntry = info.corpusId && ocrIndexReady && ocrIndexReady.byId ? ocrIndexReady.byId.get(info.corpusId) : null;
-    const pageSummary = formatOcrSourceCounts(info.pageSourceCounts);
-    const bookSummary = corpusEntry ? formatOcrSourceCounts(corpusEntry.sources) : '';
-    if (bookSummary) {
-      const stats = [];
+    const corpusEntry =
+      info.corpusId && ocrIndexReady && ocrIndexReady.byId ? ocrIndexReady.byId.get(info.corpusId) : null;
+    const pageInfo = formatOcrSourceCounts(info.pageSourceCounts);
+    const bookInfo = corpusEntry ? formatOcrSourceCounts(corpusEntry.sources, { showPct: true }) : null;
+    const fmtLines = (n) => `${n.toLocaleString()} ${n === 1 ? 'line' : 'lines'}`;
+
+    const lines = [];
+    if (pageInfo) {
+      lines.push(
+        `<div class="meta-v-line"><strong>This page (${escapeHtml(fmtLines(pageInfo.total))}):</strong> ${escapeHtml(pageInfo.text)}</div>`
+      );
+    }
+    if (bookInfo) {
+      const scope = [];
       if (corpusEntry.pages && corpusEntry.pages_total) {
-        stats.push(`${corpusEntry.pages}/${corpusEntry.pages_total} pp.`);
+        scope.push(`${corpusEntry.pages}/${corpusEntry.pages_total} pp.`);
       }
-      if (corpusEntry.lines) stats.push(`${Number(corpusEntry.lines).toLocaleString()} lines`);
-      if (corpusEntry.automatic) stats.push('automatic');
-      parts.push(escapeHtml(bookSummary) + (stats.length ? ` <span class="meta-sub">(${escapeHtml(stats.join(' · '))})</span>` : ''));
-    } else if (info.providerLabel) {
-      parts.push(escapeHtml(info.providerLabel));
+      scope.push(fmtLines(Number(corpusEntry.lines) || bookInfo.total));
+      lines.push(
+        `<div class="meta-v-line"><strong>Whole book (${escapeHtml(scope.join(', '))}):</strong> ${escapeHtml(bookInfo.text)}</div>`
+      );
+    } else if (!pageInfo && info.providerLabel) {
+      lines.push(escapeHtml(info.providerLabel));
     }
-    if (pageSummary && pageSummary !== bookSummary) {
-      parts.push(`<span class="meta-sub">This page: ${escapeHtml(pageSummary)}</span>`);
-    }
+    if (!lines.length) return;
+
+    const headNotes = [];
     if (info.corpusId) {
       const corpusUrl = `${OCR_CORPUS_SITE}read/?b=${encodeURIComponent(info.corpusId)}`;
-      parts.push(`<a class="modal-inline-link" href="${escapeHtml(corpusUrl)}" target="_blank" rel="noopener noreferrer">Gpura Corpus ↗</a>`);
+      headNotes.push(
+        `via <a href="${escapeHtml(corpusUrl)}" target="_blank" rel="noopener noreferrer">Gpura Corpus ↗</a>`
+      );
     }
-    if (!parts.length) return;
+    if (corpusEntry && corpusEntry.automatic) {
+      headNotes.push('not human-reviewed');
+    }
+    const headHtml = headNotes.length
+      ? `OCR text source <span class="meta-k-note">(${headNotes.join(' · ')})</span>`
+      : 'OCR text source';
+
     let cell = metaGrid.querySelector('[data-meta-key="ocr-source"]');
     if (!cell) {
       cell = document.createElement('div');
@@ -15827,7 +15860,7 @@
       cell.dataset.metaKey = 'ocr-source';
       metaGrid.appendChild(cell);
     }
-    cell.innerHTML = `<div class="meta-k">OCR text source</div><div class="meta-v">${parts.join(' · ')}</div>`;
+    cell.innerHTML = `<div class="meta-k">${headHtml}</div><div class="meta-v">${lines.join('')}</div>`;
   }
 
   /**

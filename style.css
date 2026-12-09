@@ -3182,6 +3182,14 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   line-height: 1.25;
 }
 
+.meta-k-note {
+  font-weight: 400;
+}
+
+.meta-v-line + .meta-v-line {
+  margin-top: 2px;
+}
+
 .meta-v {
   font-family: var(--font-body);
   font-size: 13px;
