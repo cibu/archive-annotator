@@ -383,6 +383,50 @@ check('gpura numeric permalinks pick the shortest of legacy v1-v4 vs compact v6 
   assert.equal(decRot.annotations[0].text, 'ഇതേതാ അക്ഷരം?');
 });
 
+check('v6 encodes double-headed arrows (a1) and ocrRange anchors losslessly without breaking legacy tokens', () => {
+  const tok = PermV5.encodeDocPermalinkAny(
+    {
+      itemId: '38871',
+      page: 130,
+      ocrLineIdx: 23,
+      annotations: [
+        { page: 130, type: 'b', x1: 210, y1: 790, x2: 295, y2: 830, color: 'r' },
+        { page: 130, type: 'b', target: 'ocr', ocrRange: { lineIdx: 23, start: 34, end: 37 }, color: 'r' },
+        { page: 130, type: 'a', a1: true, target: 'scan', target2: 'ocr', x1: 298, y1: 796, ocrRange2: { lineIdx: 23, start: 34, end: 37 }, c: -55, ct: 12, color: 'r' },
+        { page: 130, type: 'a', a1: true, x1: 100, y1: 200, x2: 300, y2: 200, color: 't' },
+        { page: 130, type: 'a', target: 'ocr', target2: 'scan', ocrRange: { lineIdx: 5, start: 2, end: 6 }, x2: 400, y2: 500, c: 40, color: 's' },
+      ],
+    },
+    { sources: Sources, parser: P }
+  );
+  assert.ok(PermV5.isV6Permalink(tok), 'a1/ocrRange gpura link must use compact v6');
+  const dec = PermV5.decodeDocPermalinkAny(tok, { sources: Sources, parser: P });
+  assert.equal(dec.itemId, '38871');
+  assert.equal(dec.page, 130);
+  assert.equal(dec.ocrLineIdx, 23);
+  assert.equal(dec.annotations.length, 5);
+  assert.deepEqual(dec.annotations[1].ocrRange, { lineIdx: 23, start: 34, end: 37 });
+  assert.equal(dec.annotations[1].target, 'ocr');
+  assert.equal(dec.annotations[2].type, 'a');
+  assert.equal(dec.annotations[2].a1, true);
+  assert.equal(dec.annotations[2].target, 'scan');
+  assert.equal(dec.annotations[2].target2, 'ocr');
+  assert.deepEqual(dec.annotations[2].ocrRange2, { lineIdx: 23, start: 34, end: 37 });
+  assert.equal(dec.annotations[2].c, -55);
+  assert.equal(dec.annotations[2].ct, 12);
+  assert.equal(dec.annotations[3].a1, true);
+  assert.equal(dec.annotations[3].c, undefined);
+  assert.deepEqual(dec.annotations[4].ocrRange, { lineIdx: 5, start: 2, end: 6 });
+  assert.equal(dec.annotations[4].a1, undefined);
+  assert.equal(dec.annotations[4].c, 40);
+
+  // Pre-existing v6 links decode unchanged
+  const legacyNewton130 = PermV5.decodeDocPermalinkAny('~6AL60YwGu', { sources: Sources, parser: P });
+  assert.equal(legacyNewton130.itemId, '38871');
+  assert.equal(legacyNewton130.page, 130);
+  assert.equal(legacyNewton130.ocrLineIdx, 23);
+});
+
 // 6. TAS cross-archive series coalescing
 check('extractSeriesInfo coalesces TAS volumes across Granthappura and DLI spelling variants', () => {
   const a = P.extractSeriesInfo('Travancore Archeological Series Vol. III-Part. I- K.V. Subrahmanya Aiyar', '15039');

@@ -586,7 +586,6 @@
   const elModalNext = document.getElementById('modal-next');
   const elModalPos = document.getElementById('modal-pos');
   const elModalContent = document.getElementById('modal-content');
-  const elModalClose = document.getElementById('modal-close');
   const elCoverPeek = document.getElementById('cover-peek');
   const elToast = document.getElementById('toast');
 
@@ -2129,9 +2128,7 @@
     }
     if (elModalBack) {
       elModalBack.disabled = false;
-      elModalBack.title = canGoBack
-        ? 'Go back to previous state'
-        : 'Back to archive catalog';
+      elModalBack.title = 'Back to listing';
     }
   }
 
@@ -7073,7 +7070,7 @@
   // Where the text of a line comes from (the corpus records this per line)
   const OCR_SOURCE_LABELS = {
     gpura: "Gpura's own text (machine-made)",
-    sarvam: 'Sarvam Vision OCR',
+    sarvam: 'Sarvam AI (Sarvam Vision OCR)',
     ai: 'AI reading of the line image',
     tesseract: 'Tesseract OCR only',
     reviewed: 'Checked line by line by an AI model',
@@ -7216,11 +7213,13 @@
       const list = await fetchOcrJson(`${OCR_CORPUS_DATA}index.json`);
       const entries = Array.isArray(list) ? list : [];
       const bySlug = new Map();
+      const byId = new Map();
       const unresolved = [];
       for (let i = 0; i < entries.length; i++) {
         const corpusItem = String((entries[i] && entries[i].item) || '').trim();
         if (!corpusItem) continue;
         bySlug.set(corpusItem, corpusItem);
+        byId.set(corpusItem, entries[i]);
         if (ITEMS_BY_SLUG.has(corpusItem)) continue;
         // ".../iiif/3/<slug>__" -> "<slug>"
         const prefix = String(entries[i].image_base || '').match(/\/iiif\/\d+\/([^/]+?)__$/);
@@ -7246,7 +7245,7 @@
           } catch (_) {}
         })
       );
-      ocrIndexReady = { bySlug };
+      ocrIndexReady = { bySlug, byId };
       // Merge live gpura-corpus OCR page/language metadata into catalog items so
       // any newly added corpus books appear immediately in the OCR category facet.
       const liveSummary = {};
@@ -7490,7 +7489,11 @@
 
     // Shared normalized annotations across all pages of this item (scan and OCR text)
     const annotations = Array.isArray(deepLink && deepLink.annotations)
-      ? deepLink.annotations.map((a) => ({ ...a }))
+      ? deepLink.annotations.map((a) => ({
+          ...a,
+          ...(a && a.ocrRange ? { ocrRange: { ...a.ocrRange } } : {}),
+          ...(a && a.ocrRange2 ? { ocrRange2: { ...a.ocrRange2 } } : {}),
+        }))
       : [];
     const initialOcrHighlight = String((deepLink && deepLink.ocrHighlight) || '').trim();
     const deepLinkHasOcrAnns = Boolean(
@@ -7639,7 +7642,7 @@
                 ${ICO_ADJUST}<span>Adjust</span>
                 <span class="doc-adjust-dot" id="doc-adjust-dot" aria-hidden="true"></span>
               </button>
-              <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Open annotation tools (Box, Underline, Arrow, Text, U+ Chars; shortcuts B/U/A/T/C)">
+              <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Open annotation tools (Box, Line, Text, U+ Chars; shortcuts B/L/T/C)">
                 ${ICO_ANNOT}<span>Annotate</span>
                 <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
               </button>
@@ -7682,13 +7685,9 @@
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.2"/></svg>
                   Box
                 </button>
-                <button type="button" class="doc-tool-btn" data-annot-tool="u" aria-pressed="false" title="Underline tool (U): hold Shift for angled line">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2.2 12.2h11.6"/><path d="M4.5 3.8v3.6a3.5 3.5 0 0 0 7 0V3.8" stroke-width="1.3"/></svg>
-                  Underline
-                </button>
-                <button type="button" class="doc-tool-btn" data-annot-tool="a" aria-pressed="false" title="Arrow tool (A): drag across scan, OCR text, or both">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13 12.5 3.5"/><path d="M6.8 3.5h5.7v5.7"/></svg>
-                  Arrow
+                <button type="button" class="doc-tool-btn" data-annot-tool="u" aria-pressed="false" title="Line tool (L): drag on scan, OCR text, or across both (snaps horizontal; hold Shift for shallow angles; select to toggle arrowheads)">
+                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2.8 13.2 13.2 2.8"/></svg>
+                  Line
                 </button>
                 <button type="button" class="doc-tool-btn" data-annot-tool="t" aria-pressed="false" title="Text &amp; U+ Chars tool (T): click a line to add a note or Unicode breakdown, click placed box to edit">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3.5h10M8 3.5v9M5.8 12.5h4.4"/></svg>
@@ -8289,6 +8288,86 @@
     };
 
     const surfaceElForTarget = (target) => (target === 'ocr' ? ocrSurfaceEl : surfaceEl);
+    let getOcrRangeClientBox = () => null;
+    let refreshSelectedOcrBox = () => {};
+
+    const OCR_RANGE_PAD_X = 2.5;
+    const OCR_RANGE_PAD_Y = 1.5;
+
+    const pickOcrRangeAnchor = (box, otherPt, curveVal, isEnd) => {
+      const cx = (box.left + box.right) / 2;
+      const cy = (box.top + box.bottom) / 2;
+      const gap = OCR_RANGE_PAD_X + 2;
+      const h = Math.max(1, box.bottom - box.top);
+      const dx = otherPt.x - cx;
+      const dy = otherPt.y - cy;
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        const x = dx < 0 ? box.left - gap : box.right + gap;
+        const dirX = isEnd ? -dx : dx;
+        const arcY = (Number(curveVal) || 0) * (dirX >= 0 ? 1 : -1);
+        const fracY = arcY < -10 ? 0.18 : arcY > 10 ? 0.82 : 0.5;
+        return { x, y: box.top + h * fracY };
+      }
+      return { x: cx, y: dy < 0 ? box.top - OCR_RANGE_PAD_Y - 2 : box.bottom + OCR_RANGE_PAD_Y + 2 };
+    };
+
+    const resolveMarkClientPoints = (m, ocrReady) => {
+      const t1 = getMarkTarget1(m);
+      const t2 = getMarkTarget2(m);
+      if (m.type === 'b' && t1 === 'ocr' && t2 === 'ocr' && m.ocrRange) {
+        if (!ocrReady) return null;
+        const box = getOcrRangeClientBox(m.ocrRange);
+        if (!box) return null;
+        return {
+          p1: { x: box.left - OCR_RANGE_PAD_X, y: box.top - OCR_RANGE_PAD_Y },
+          p2: { x: box.right + OCR_RANGE_PAD_X, y: box.bottom + OCR_RANGE_PAD_Y },
+        };
+      }
+      const b1 = t1 === 'ocr' && m.ocrRange ? (ocrReady ? getOcrRangeClientBox(m.ocrRange) : null) : undefined;
+      const b2 = t2 === 'ocr' && m.ocrRange2 ? (ocrReady ? getOcrRangeClientBox(m.ocrRange2) : null) : undefined;
+      if (b1 === null || b2 === null) return null;
+      const rawP1 = b1 ? { x: (b1.left + b1.right) / 2, y: (b1.top + b1.bottom) / 2 } : targetNormToClient(m.x1, m.y1, t1);
+      const rawP2 = b2 ? { x: (b2.left + b2.right) / 2, y: (b2.top + b2.bottom) / 2 } : targetNormToClient(m.x2, m.y2, t2);
+      return {
+        p1: b1 ? pickOcrRangeAnchor(b1, rawP2, m.c, false) : rawP1,
+        p2: b2 ? pickOcrRangeAnchor(b2, rawP1, m.c, true) : rawP2,
+      };
+    };
+
+    const toggleLineArrowEnd = (mark, endName) => {
+      if (!mark || (mark.type !== 'u' && mark.type !== 'a')) return;
+      let hasStart = mark.type === 'a' && Boolean(mark.a1);
+      let hasEnd = mark.type === 'a';
+      if (endName === 'p1') hasStart = !hasStart;
+      else hasEnd = !hasEnd;
+      if (!hasStart && !hasEnd) {
+        mark.type = 'u';
+        delete mark.a1;
+      } else if (!hasStart && hasEnd) {
+        mark.type = 'a';
+        delete mark.a1;
+      } else if (hasStart && hasEnd) {
+        mark.type = 'a';
+        mark.a1 = true;
+      } else {
+        // Canonicalize start-only arrow to end-only by reversing endpoints and curve sign.
+        const t1 = getMarkTarget1(mark);
+        const t2 = getMarkTarget2(mark);
+        [mark.x1, mark.x2] = [mark.x2, mark.x1];
+        [mark.y1, mark.y2] = [mark.y2, mark.y1];
+        const r1 = mark.ocrRange;
+        const r2 = mark.ocrRange2;
+        if (r2) mark.ocrRange = r2;
+        else delete mark.ocrRange;
+        if (r1) mark.ocrRange2 = r1;
+        else delete mark.ocrRange2;
+        normalizeSpanTargets(mark, t2, t1);
+        if (mark.c) mark.c = -mark.c;
+        if (mark.ct) mark.ct = -mark.ct;
+        mark.type = 'a';
+        delete mark.a1;
+      }
+    };
 
     const targetNormToClient = (nx, ny, target) => {
       const surf = surfaceElForTarget(target);
@@ -8374,6 +8453,7 @@
           cy: midY,
           mx: midX,
           my: midY,
+          startAng: Math.atan2(-dy, -dx),
           endAng: Math.atan2(dy, dx),
         };
       }
@@ -8394,13 +8474,14 @@
         cy,
         mx,
         my,
+        startAng: Math.atan2(sy1 - cy, sx1 - cx),
         endAng: Math.atan2(sy2 - cy, sx2 - cx),
       };
     };
 
     // `uprightDeg`: rotation of the surrounding page, so a text note drawn inside the turned scan
     // layer is turned back about its anchor corner and reads upright.
-    const renderGeometrySvg = (m, idx, isDraft, sx1, sy1, sx2, sy2, uPerPx, extraCls = '', uprightDeg = 0) => {
+    const renderGeometrySvg = (m, idx, isDraft, sx1, sy1, sx2, sy2, uPerPx, extraCls = '', uprightDeg = 0, toggleBounds = null) => {
       const colKey = m.color || 'r';
       const pal = ANNOT_PALETTE[colKey] || ANNOT_PALETTE.r;
       const isSel = !isDraft && idx === selectedAnnotIdx;
@@ -8447,34 +8528,6 @@
         `;
       }
 
-      if (m.type === 'u') {
-        const haloW = (5.6 * uPerPx).toFixed(2);
-        const mainW = (2.8 * uPerPx).toFixed(2);
-        const cg = computeLineCurveGeom(sx1, sy1, sx2, sy2, m.c, m.ct);
-        const handles = isSel
-          ? renderHandle(sx1, sy1, 'p1') + renderMidHandle(cg.mx, cg.my, cg.curved) + renderHandle(sx2, sy2, 'p2')
-          : '';
-        if (cg.curved) {
-          const d = `M ${sx1.toFixed(1)} ${sy1.toFixed(1)} Q ${cg.cx.toFixed(1)} ${cg.cy.toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)}`;
-          return `
-            <g class="${cls} annot-underline-mark" ${dataAttr}>
-              <path d="${d}" fill="none" stroke="transparent" stroke-width="${hitW}" stroke-linecap="round" />
-              <path class="annot-halo" d="${d}" fill="none" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
-              <path class="annot-ink-stroke" d="${d}" fill="none" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
-              ${handles}
-            </g>
-          `;
-        }
-        return `
-          <g class="${cls} annot-underline-mark" ${dataAttr}>
-            <line x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${sx2.toFixed(1)}" y2="${sy2.toFixed(1)}" stroke="transparent" stroke-width="${hitW}" stroke-linecap="round" />
-            <line class="annot-halo" x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${sx2.toFixed(1)}" y2="${sy2.toFixed(1)}" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
-            <line class="annot-ink-stroke" x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${sx2.toFixed(1)}" y2="${sy2.toFixed(1)}" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
-            ${handles}
-          </g>
-        `;
-      }
-
       if (m.type === 't') {
         if (m.chars) return '';
         const lines = String(m.text || '')
@@ -8500,55 +8553,101 @@
         `;
       }
 
-      // Arrow ('a'): straight or quadratic Bezier shaft + crisp constant-screen-size triangular arrowhead
+      // Line ('u' or 'a'): straight or quadratic Bezier shaft with independent start/end arrowheads
+      const hasStart = m.type === 'a' && Boolean(m.a1);
+      const hasEnd = m.type === 'a';
       const cg = computeLineCurveGeom(sx1, sy1, sx2, sy2, m.c, m.ct);
       const dist = cg.dist;
-      const ang = cg.endAng;
-      const headLen = Math.min(16 * uPerPx, Math.max(7 * uPerPx, dist * 0.6));
+      const headLen = Math.min(15 * uPerPx, Math.max(7 * uPerPx, dist * (hasStart && hasEnd ? 0.35 : 0.6)));
       const headW = headLen * 0.44;
-      const lx = sx2 - Math.cos(ang) * headLen - Math.sin(ang) * headW;
-      const ly = sy2 - Math.sin(ang) * headLen + Math.cos(ang) * headW;
-      const rx = sx2 - Math.cos(ang) * headLen + Math.sin(ang) * headW;
-      const ry = sy2 - Math.sin(ang) * headLen - Math.cos(ang) * headW;
-      const pts = `${sx2.toFixed(1)},${sy2.toFixed(1)} ${lx.toFixed(1)},${ly.toFixed(1)} ${rx.toFixed(1)},${ry.toFixed(1)}`;
-      const haloW = (5.2 * uPerPx).toFixed(2);
+      const headPolyPts = (tipX, tipY, ang) => {
+        const lx = tipX - Math.cos(ang) * headLen - Math.sin(ang) * headW;
+        const ly = tipY - Math.sin(ang) * headLen + Math.cos(ang) * headW;
+        const rx = tipX - Math.cos(ang) * headLen + Math.sin(ang) * headW;
+        const ry = tipY - Math.sin(ang) * headLen - Math.cos(ang) * headW;
+        return `${tipX.toFixed(1)},${tipY.toFixed(1)} ${lx.toFixed(1)},${ly.toFixed(1)} ${rx.toFixed(1)},${ry.toFixed(1)}`;
+      };
+      const renderArrowToggle = (hx, hy, ang, endName, active) => {
+        const offset = 19 * uPerPx;
+        let tx = hx + Math.cos(ang) * offset;
+        let ty = hy + Math.sin(ang) * offset;
+        if (toggleBounds) {
+          tx = Math.max(toggleBounds.left, Math.min(toggleBounds.right, tx));
+          ty = Math.max(toggleBounds.top, Math.min(toggleBounds.bottom, ty));
+        }
+        const r = 6.6 * uPerPx;
+        const hitR = (10.5 * uPerPx).toFixed(2);
+        const triTipX = tx + Math.cos(ang) * (r * 0.56);
+        const triTipY = ty + Math.sin(ang) * (r * 0.56);
+        const triBaseX = tx - Math.cos(ang) * (r * 0.42);
+        const triBaseY = ty - Math.sin(ang) * (r * 0.42);
+        const triHalfW = r * 0.48;
+        const triPts = `${triTipX.toFixed(1)},${triTipY.toFixed(1)} ${(triBaseX - Math.sin(ang) * triHalfW).toFixed(1)},${(triBaseY + Math.cos(ang) * triHalfW).toFixed(1)} ${(triBaseX + Math.sin(ang) * triHalfW).toFixed(1)},${(triBaseY - Math.cos(ang) * triHalfW).toFixed(1)}`;
+        const bgFill = active ? '#1f7a8c' : '#faf7f2';
+        const fgFill = active ? '#faf7f2' : '#1f7a8c';
+        const tip = active ? 'Remove arrowhead' : 'Add arrowhead';
+        return `<g class="annot-arrow-toggle${active ? ' is-on' : ''}" data-annot-idx="${idx}" data-arrow-end="${endName}" role="button" aria-label="${tip}"><title>${tip}</title><circle cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="${hitR}" fill="transparent" /><circle class="annot-arrow-toggle-bg" cx="${tx.toFixed(1)}" cy="${ty.toFixed(1)}" r="${r.toFixed(2)}" fill="${bgFill}" stroke="#1f7a8c" stroke-width="${(1.4 * uPerPx).toFixed(2)}" /><polygon points="${triPts}" fill="${fgFill}" /></g>`;
+      };
+      const haloW = ((hasStart || hasEnd ? 5.2 : 5.6) * uPerPx).toFixed(2);
       const headHaloW = (2.4 * uPerPx).toFixed(2);
-      const mainW = (2.6 * uPerPx).toFixed(2);
-      const arrowHandles = isSel
-        ? renderHandle(sx1, sy1, 'p1') + renderMidHandle(cg.mx, cg.my, cg.curved) + renderHandle(sx2, sy2, 'p2')
+      const mainW = ((hasStart || hasEnd ? 2.6 : 2.8) * uPerPx).toFixed(2);
+      const headPtsList = [];
+      if (hasStart) headPtsList.push(headPolyPts(sx1, sy1, cg.startAng));
+      if (hasEnd) headPtsList.push(headPolyPts(sx2, sy2, cg.endAng));
+      const headHalos = headPtsList
+        .map((pts) => `<polygon class="annot-halo" points="${pts}" fill="rgba(255,255,255,0.78)" stroke="rgba(255,255,255,0.78)" stroke-width="${headHaloW}" stroke-linejoin="round" />`)
+        .join('');
+      const headFills = headPtsList
+        .map((pts) => `<polygon class="annot-ink-fill" points="${pts}" fill="${pal.stroke}" />`)
+        .join('');
+      const lineHandles = isSel
+        ? renderHandle(sx1, sy1, 'p1') +
+          renderMidHandle(cg.mx, cg.my, cg.curved) +
+          renderHandle(sx2, sy2, 'p2') +
+          renderArrowToggle(sx1, sy1, cg.startAng, 'p1', hasStart) +
+          renderArrowToggle(sx2, sy2, cg.endAng, 'p2', hasEnd)
         : '';
+      const markKindCls = hasStart || hasEnd ? 'annot-arrow-mark' : 'annot-underline-mark';
       if (cg.curved) {
-        // Trim curved shaft back along exact Bezier tangent via de Casteljau subdivision
+        const evalB = (t, p0, c, p2) => (1 - t) * (1 - t) * p0 + 2 * (1 - t) * t * c + t * t * p2;
+        const blossomB = (u, v, p0, c, p2) => (1 - u) * (1 - v) * p0 + ((1 - u) * v + u * (1 - v)) * c + u * v * p2;
+        const startTangLen = 2 * Math.hypot(sx1 - cg.cx, sy1 - cg.cy);
         const endTangLen = 2 * Math.hypot(sx2 - cg.cx, sy2 - cg.cy);
-        const dt = Math.min(0.35, (headLen * 0.72) / Math.max(1e-3, endTangLen));
-        const t = Math.max(0.05, 1 - dt);
-        const subCx = (1 - t) * sx1 + t * cg.cx;
-        const subCy = (1 - t) * sy1 + t * cg.cy;
-        const shaftEndX = (1 - t) * (1 - t) * sx1 + 2 * (1 - t) * t * cg.cx + t * t * sx2;
-        const shaftEndY = (1 - t) * (1 - t) * sy1 + 2 * (1 - t) * t * cg.cy + t * t * sy2;
+        const t0 = hasStart ? Math.min(0.35, (headLen * 0.72) / Math.max(1e-3, startTangLen)) : 0;
+        const t1 = hasEnd ? Math.max(t0 + 0.05, 1 - Math.min(0.35, (headLen * 0.72) / Math.max(1e-3, endTangLen))) : 1;
+        const s0x = evalB(t0, sx1, cg.cx, sx2);
+        const s0y = evalB(t0, sy1, cg.cy, sy2);
+        const scx = blossomB(t0, t1, sx1, cg.cx, sx2);
+        const scy = blossomB(t0, t1, sy1, cg.cy, sy2);
+        const s1x = evalB(t1, sx1, cg.cx, sx2);
+        const s1y = evalB(t1, sy1, cg.cy, sy2);
         const hitD = `M ${sx1.toFixed(1)} ${sy1.toFixed(1)} Q ${cg.cx.toFixed(1)} ${cg.cy.toFixed(1)} ${sx2.toFixed(1)} ${sy2.toFixed(1)}`;
-        const shaftD = `M ${sx1.toFixed(1)} ${sy1.toFixed(1)} Q ${subCx.toFixed(1)} ${subCy.toFixed(1)} ${shaftEndX.toFixed(1)} ${shaftEndY.toFixed(1)}`;
+        const shaftD = `M ${s0x.toFixed(1)} ${s0y.toFixed(1)} Q ${scx.toFixed(1)} ${scy.toFixed(1)} ${s1x.toFixed(1)} ${s1y.toFixed(1)}`;
         return `
-          <g class="${cls} annot-arrow-mark" ${dataAttr}>
+          <g class="${cls} ${markKindCls}" ${dataAttr}>
             <path d="${hitD}" fill="none" stroke="transparent" stroke-width="${hitW}" stroke-linecap="round" />
             <path class="annot-halo" d="${shaftD}" fill="none" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
-            <polygon class="annot-halo" points="${pts}" fill="rgba(255,255,255,0.78)" stroke="rgba(255,255,255,0.78)" stroke-width="${headHaloW}" stroke-linejoin="round" />
+            ${headHalos}
             <path class="annot-ink-stroke" d="${shaftD}" fill="none" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
-            <polygon class="annot-ink-fill" points="${pts}" fill="${pal.stroke}" />
-            ${arrowHandles}
+            ${headFills}
+            ${lineHandles}
           </g>
         `;
       }
-      const shaftEndX = sx2 - Math.cos(ang) * headLen * 0.72;
-      const shaftEndY = sy2 - Math.sin(ang) * headLen * 0.72;
+      const trimStart = hasStart ? Math.min(dist * 0.4, headLen * 0.72) : 0;
+      const trimEnd = hasEnd ? Math.min(dist * 0.4, headLen * 0.72) : 0;
+      const s0x = sx1 - Math.cos(cg.startAng) * trimStart;
+      const s0y = sy1 - Math.sin(cg.startAng) * trimStart;
+      const s1x = sx2 - Math.cos(cg.endAng) * trimEnd;
+      const s1y = sy2 - Math.sin(cg.endAng) * trimEnd;
       return `
-        <g class="${cls} annot-arrow-mark" ${dataAttr}>
+        <g class="${cls} ${markKindCls}" ${dataAttr}>
           <line x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${sx2.toFixed(1)}" y2="${sy2.toFixed(1)}" stroke="transparent" stroke-width="${hitW}" stroke-linecap="round" />
-          <line class="annot-halo" x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${shaftEndX.toFixed(1)}" y2="${shaftEndY.toFixed(1)}" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
-          <polygon class="annot-halo" points="${pts}" fill="rgba(255,255,255,0.78)" stroke="rgba(255,255,255,0.78)" stroke-width="${headHaloW}" stroke-linejoin="round" />
-          <line class="annot-ink-stroke" x1="${sx1.toFixed(1)}" y1="${sy1.toFixed(1)}" x2="${shaftEndX.toFixed(1)}" y2="${shaftEndY.toFixed(1)}" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
-          <polygon class="annot-ink-fill" points="${pts}" fill="${pal.stroke}" />
-          ${arrowHandles}
+          <line class="annot-halo" x1="${s0x.toFixed(1)}" y1="${s0y.toFixed(1)}" x2="${s1x.toFixed(1)}" y2="${s1y.toFixed(1)}" stroke="rgba(255,255,255,0.78)" stroke-width="${haloW}" stroke-linecap="round" />
+          ${headHalos}
+          <line class="annot-ink-stroke" x1="${s0x.toFixed(1)}" y1="${s0y.toFixed(1)}" x2="${s1x.toFixed(1)}" y2="${s1y.toFixed(1)}" stroke="${pal.stroke}" stroke-width="${mainW}" stroke-linecap="round" />
+          ${headFills}
+          ${lineHandles}
         </g>
       `;
     };
@@ -8649,19 +8748,44 @@
       const sideBySide = ocrPaneRect.width > 0 && ocrPaneRect.left >= stageRect.right - 20;
       const divX = (scanVisRight + ocrVisLeft) / 2;
 
+      const toggleBounds = {
+        left: 9,
+        top: 9,
+        right: Math.max(9, rowRect.width - 9),
+        bottom: Math.max(9, rowRect.height - 9),
+      };
       const parts = [];
       for (let i = 0; i < bridgeItems.length; i++) {
         const { ann, idx, isDraft } = bridgeItems[i];
         const t1 = getMarkTarget1(ann);
-        const p1 = toRowPt(ann.x1, ann.y1, t1);
         if (ann.type === 't') {
+          const p1 = toRowPt(ann.x1, ann.y1, t1);
           // Hide zoomed-out-of-view text notes whose anchor scrolled horizontally out of their own pane
           if (t1 === 'scan' && (p1.x < scanVisLeft - 8 || p1.x > scanVisRight + 12)) continue;
           if (t1 === 'ocr' && (p1.x < ocrVisLeft - 12 || p1.x > ocrVisRight + 8)) continue;
           parts.push(renderGeometrySvg(ann, idx, isDraft, p1.x, p1.y, p1.x, p1.y, 1, 'annot-bridge-mark'));
+        } else if (ann.ocrRange || ann.ocrRange2) {
+          const resolved = resolveMarkClientPoints(ann, ocrReady);
+          if (!resolved) continue;
+          parts.push(
+            renderGeometrySvg(
+              ann,
+              idx,
+              isDraft,
+              resolved.p1.x - rowRect.left,
+              resolved.p1.y - rowRect.top,
+              resolved.p2.x - rowRect.left,
+              resolved.p2.y - rowRect.top,
+              1,
+              'annot-bridge-mark',
+              0,
+              toggleBounds
+            )
+          );
         } else {
+          const p1 = toRowPt(ann.x1, ann.y1, t1);
           const p2 = toRowPt(ann.x2, ann.y2, getMarkTarget2(ann));
-          parts.push(renderGeometrySvg(ann, idx, isDraft, p1.x, p1.y, p2.x, p2.y, 1, 'annot-bridge-mark'));
+          parts.push(renderGeometrySvg(ann, idx, isDraft, p1.x, p1.y, p2.x, p2.y, 1, 'annot-bridge-mark', 0, toggleBounds));
         }
       }
       bridgeAnnotSvg.setAttribute(
@@ -8744,7 +8868,21 @@
         if (isBridgeRenderedMark(ann, ocrReady)) continue;
         if (isCrossPaneMark(ann)) continue;
         if (ann.target === 'ocr') {
-          if (ocrReady) ocrParts.push(renderMarkSvg(ann, i, false, ocrUPerPx, curOcrAspectH));
+          if (ocrReady) {
+            if (ann.ocrRange || ann.ocrRange2) {
+              const ocrRect = ocrSurfaceEl.getBoundingClientRect();
+              const resolved = ocrRect.width > 1 && ocrRect.height > 1 ? resolveMarkClientPoints(ann, true) : null;
+              if (resolved) {
+                const sx1 = ((resolved.p1.x - ocrRect.left) / ocrRect.width) * 1000;
+                const sy1 = ((resolved.p1.y - ocrRect.top) / ocrRect.height) * curOcrAspectH;
+                const sx2 = ((resolved.p2.x - ocrRect.left) / ocrRect.width) * 1000;
+                const sy2 = ((resolved.p2.y - ocrRect.top) / ocrRect.height) * curOcrAspectH;
+                ocrParts.push(renderGeometrySvg(ann, i, false, sx1, sy1, sx2, sy2, ocrUPerPx));
+              }
+            } else {
+              ocrParts.push(renderMarkSvg(ann, i, false, ocrUPerPx, curOcrAspectH));
+            }
+          }
         } else {
           scanParts.push(renderMarkSvg(ann, i, false, scanUPerPx, aspectH, pageRotation));
         }
@@ -8795,7 +8933,7 @@
             ? 'Click to edit · drag to move / resize'
             : 'Click to edit · drag to move';
         } else if (selMark && (selMark.type === 'a' || selMark.type === 'u')) {
-          annotHintEl.textContent = 'Drag ◆ to curve · dbl-click reset';
+          annotHintEl.textContent = 'Drag ends to move · click arrow tips to toggle heads · drag ◆ to curve';
         } else {
           annotHintEl.textContent = 'Drag to move · handles resize';
         }
@@ -8808,8 +8946,8 @@
             ? 'Click scan or OCR to add text / U+ Chars'
             : 'Click scan to add text / U+ Chars';
       } else if (activeTool !== 'pan') {
-        const names = { b: 'box', u: 'underline', a: 'arrow' };
-        annotHintEl.textContent = `Drag to draw ${names[activeTool]}`;
+        const names = { b: 'box', u: 'line' };
+        annotHintEl.textContent = `Drag to draw ${names[activeTool] || 'mark'}`;
       } else if (pageCount > 0) {
         annotHintEl.textContent =
           annotations.length > pageCount
@@ -8818,7 +8956,7 @@
       } else if (annotations.length > 0) {
         annotHintEl.textContent = `${annotations.length} total across book`;
       } else {
-        annotHintEl.textContent = 'Pick a tool (B/U/A/T)';
+        annotHintEl.textContent = 'Pick a tool (B/L/T)';
       }
 
       syncThumbAnnotBadges();
@@ -8831,6 +8969,7 @@
       if (nextH !== aspectH) {
         aspectH = nextH;
         syncRotationUi();
+        refreshSelectedOcrBox();
         if (fitMode === 'height') {
           applyFitHeight();
         } else {
@@ -10210,6 +10349,20 @@
     };
 
     const tryStartMarkInteraction = (captureEl, captureKey, e) => {
+      const arrowToggleG = e.target.closest('.annot-arrow-toggle');
+      if (arrowToggleG && arrowToggleG.dataset.annotIdx !== undefined) {
+        e.preventDefault();
+        e.stopPropagation();
+        lastMidTap = null;
+        const idx = Number(arrowToggleG.dataset.annotIdx);
+        const mark = annotations[idx];
+        if (mark) {
+          toggleLineArrowEnd(mark, arrowToggleG.dataset.arrowEnd);
+          renderAnnotations();
+          syncBrowserPermalinkIfAnnotated();
+        }
+        return true;
+      }
       const copyBtnG = e.target.closest('.annot-char-copy');
       if (copyBtnG && copyBtnG.dataset.annotIdx !== undefined) {
         e.preventDefault();
@@ -10254,8 +10407,9 @@
         selectedAnnotIdx = idx;
         const origT1 = getMarkTarget1(mark);
         const origT2 = getMarkTarget2(mark);
-        const origP1 = targetNormToClient(mark.x1, mark.y1, origT1);
-        const origP2 = targetNormToClient(mark.x2, mark.y2, origT2);
+        const resolvedOrig = resolveMarkClientPoints(mark, isOcrAnnotReady());
+        const origP1 = resolvedOrig ? resolvedOrig.p1 : targetNormToClient(mark.x1, mark.y1, origT1);
+        const origP2 = resolvedOrig ? resolvedOrig.p2 : targetNormToClient(mark.x2, mark.y2, origT2);
         // A box corner is named by where it sits on screen (it is drawn in page space, so on a
         // turned page the page's "nw" corner is no longer the top-left one).
         const grabbedHandle =
@@ -10301,8 +10455,9 @@
         });
         const origT1 = getMarkTarget1(mark);
         const origT2 = getMarkTarget2(mark);
-        const origP1 = targetNormToClient(mark.x1, mark.y1, origT1);
-        const origP2 = mark.type === 't' ? origP1 : targetNormToClient(mark.x2, mark.y2, origT2);
+        const resolvedOrig = mark.type === 't' ? null : resolveMarkClientPoints(mark, isOcrAnnotReady());
+        const origP1 = resolvedOrig ? resolvedOrig.p1 : targetNormToClient(mark.x1, mark.y1, origT1);
+        const origP2 = mark.type === 't' ? origP1 : (resolvedOrig ? resolvedOrig.p2 : targetNormToClient(mark.x2, mark.y2, origT2));
         markDragState = {
           mode: 'move',
           captureKey,
@@ -10381,6 +10536,8 @@
           mark.y1 = pt1.ny;
           mark.x2 = pt2.nx;
           mark.y2 = pt2.ny;
+          delete mark.ocrRange;
+          delete mark.ocrRange2;
           normalizeSpanTargets(mark, pt1.target, pt2.target);
         }
         renderAnnotations();
@@ -10404,34 +10561,41 @@
           mark.y1 = pt1.ny;
           mark.x2 = pt2.nx;
           mark.y2 = pt2.ny;
+          delete mark.ocrRange;
+          delete mark.ocrRange2;
           normalizeSpanTargets(mark, pt1.target, pt2.target);
         } else if (h === 'p1') {
           const otherT = getMarkTarget2(mark);
-          const otherPt = targetNormToClient(mark.x2, mark.y2, otherT);
+          const resolved = resolveMarkClientPoints(mark, ocrReady);
+          const otherPt = resolved ? resolved.p2 : targetNormToClient(mark.x2, mark.y2, otherT);
           const snapFlat = mark.type === 'u' && !e.shiftKey && Math.abs(e.clientY - otherPt.y) < 14;
           const pt = resolvePanePoint(e.clientX, snapFlat ? otherPt.y : e.clientY, getMarkTarget1(mark));
           mark.x1 = pt.nx;
           mark.y1 = pt.ny;
-          if (snapFlat && pt.target === otherT) {
+          delete mark.ocrRange;
+          if (snapFlat && pt.target === otherT && !mark.ocrRange2) {
             if (pt.target !== 'ocr' && isQuarterTurn()) mark.x1 = mark.x2;
             else mark.y1 = mark.y2;
           }
           normalizeSpanTargets(mark, pt.target, otherT);
         } else if (h === 'p2') {
           const otherT = getMarkTarget1(mark);
-          const otherPt = targetNormToClient(mark.x1, mark.y1, otherT);
+          const resolved = resolveMarkClientPoints(mark, ocrReady);
+          const otherPt = resolved ? resolved.p1 : targetNormToClient(mark.x1, mark.y1, otherT);
           const snapFlat = mark.type === 'u' && !e.shiftKey && Math.abs(e.clientY - otherPt.y) < 14;
           const pt = resolvePanePoint(e.clientX, snapFlat ? otherPt.y : e.clientY, getMarkTarget2(mark));
           mark.x2 = pt.nx;
           mark.y2 = pt.ny;
-          if (snapFlat && pt.target === otherT) {
+          delete mark.ocrRange2;
+          if (snapFlat && pt.target === otherT && !mark.ocrRange) {
             if (pt.target !== 'ocr' && isQuarterTurn()) mark.x2 = mark.x1;
             else mark.y2 = mark.y1;
           }
           normalizeSpanTargets(mark, otherT, pt.target);
         } else if (h === 'mid' && (mark.type === 'a' || mark.type === 'u')) {
-          const p1 = targetNormToClient(mark.x1, mark.y1, getMarkTarget1(mark));
-          const p2 = targetNormToClient(mark.x2, mark.y2, getMarkTarget2(mark));
+          const resolved = resolveMarkClientPoints(mark, ocrReady);
+          const p1 = resolved ? resolved.p1 : targetNormToClient(mark.x1, mark.y1, getMarkTarget1(mark));
+          const p2 = resolved ? resolved.p2 : targetNormToClient(mark.x2, mark.y2, getMarkTarget2(mark));
           const dx = p2.x - p1.x;
           const dy = p2.y - p1.y;
           const dist = Math.hypot(dx, dy);
@@ -10742,7 +10906,9 @@
       annotToggleBtn.addEventListener('click', () => {
         const next = !annotDrawerOpen;
         setAnnotDrawerOpen(next);
-        if (!next && activeTool !== 'pan') {
+        if (next && activeTool === 'pan') {
+          setActiveTool('b');
+        } else if (!next && activeTool !== 'pan') {
           setActiveTool('pan');
         }
       });
@@ -13209,6 +13375,9 @@
       boxEl.style.height = `${((h / ocrPageData.height) * 100).toFixed(3)}%`;
       boxEl.classList.add('is-shown');
     };
+    refreshSelectedOcrBox = () => {
+      if (ocrSelectedLineId) placeOcrBox(ocrSelectedBox, ocrLineById(ocrSelectedLineId));
+    };
 
     // Client-space bounding box of an OCR line on the scan as it is shown now (the line's page
     // box turns with the page). `pRect` is surfaceEl.getBoundingClientRect().
@@ -13313,17 +13482,18 @@
       const maxStageScroll = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
       const target = {};
 
+      let hitClamp = false;
       if (ocrIsSideBySide() && anchorEl) {
         const aRect = anchorEl.getBoundingClientRect();
         const anchorOffsetInStage = aRect.top + aRect.height / 2 - sRect.top;
         if (anchorOffsetInStage >= 14 && anchorOffsetInStage <= stageEl.clientHeight - 14) {
-          const desiredTop = Math.max(
-            0,
-            Math.min(maxStageScroll, Math.round(stageEl.scrollTop + lineCenterY - anchorOffsetInStage))
-          );
+          const rawDesiredTop = Math.round(stageEl.scrollTop + lineCenterY - anchorOffsetInStage);
+          const desiredTop = Math.max(0, Math.min(maxStageScroll, rawDesiredTop));
+          hitClamp = Math.abs(desiredTop - rawDesiredTop) > 2;
           if (Math.abs(desiredTop - stageEl.scrollTop) > 2) target.top = desiredTop;
         } else if (lineTop < 10 || lineBottom > stageEl.clientHeight - 10) {
           target.top = Math.max(0, Math.min(maxStageScroll, stageEl.scrollTop + lineCenterY - stageEl.clientHeight * 0.4));
+          hitClamp = true;
         }
       } else if (lineTop < 10 || lineBottom > stageEl.clientHeight - 10) {
         target.top = Math.max(0, Math.min(maxStageScroll, stageEl.scrollTop + lineCenterY - stageEl.clientHeight * 0.4));
@@ -13332,6 +13502,17 @@
       if (lineLeft < 0 || lineRight > stageEl.clientWidth) {
         // Zoomed in and wider than the view: start from the line's left edge
         target.left = Math.max(0, stageEl.scrollLeft + lineLeft - 16);
+      }
+      if (hitClamp && anchorEl) {
+        if (target.top !== undefined) {
+          markProgrammaticScroll('scan', target.top, 200);
+          stageEl.scrollTop = target.top;
+        }
+        if (target.left !== undefined) stageEl.scrollLeft = target.left;
+        // Scan hit its top/bottom scroll limit; shift OCR alignment pad so the pair stays level.
+        alignOcrTextToScanLine(anchorEl, line, true);
+        scheduleBridgeRender();
+        return;
       }
       if (target.top === undefined && target.left === undefined) return;
       if (target.top !== undefined) markProgrammaticScroll('scan', target.top);
@@ -13590,8 +13771,19 @@
       return null;
     };
 
-    const selectTextRangeInLine = (lineEl, startOff, endOff) => {
-      if (!lineEl || !(endOff > startOff) || !window.getSelection) return false;
+    const resolveOcrLineByIdx = (idx) => {
+      if (!(idx >= 0) || !ocrPageData) return null;
+      const ref = ocrPageRawData || ocrPageData;
+      const rawLn = ref && ref.lines[idx] ? ref.lines[idx] : null;
+      if (rawLn) {
+        const matched = ocrLineById(rawLn.id);
+        if (matched) return matched;
+      }
+      return ocrPageData.lines[idx] || null;
+    };
+
+    const buildOcrTextRange = (lineEl, startOff, endOff) => {
+      if (!lineEl || !(endOff > startOff)) return null;
       const walker = document.createTreeWalker(lineEl, NodeFilter.SHOW_TEXT);
       let pos = 0;
       let startNode = null;
@@ -13614,11 +13806,45 @@
         }
         pos += len;
       }
-      if (!startNode || !endNode) return false;
+      if (!startNode || !endNode) return null;
       try {
         const range = document.createRange();
         range.setStart(startNode, startNodeOff);
         range.setEnd(endNode, endNodeOff);
+        return range;
+      } catch (_) {
+        return null;
+      }
+    };
+
+    getOcrRangeClientBox = (spec) => {
+      if (!spec) return null;
+      const line = resolveOcrLineByIdx(spec.lineIdx);
+      const lineEl = line ? ocrLineEl(line.id) : null;
+      const range = buildOcrTextRange(lineEl, spec.start, spec.end);
+      if (!range) return null;
+      const rawRects = Array.from(range.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+      const rects = rawRects.length ? rawRects : [range.getBoundingClientRect()];
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      for (let i = 0; i < rects.length; i++) {
+        const r = rects[i];
+        if (!(r.width > 0.5 && r.height > 0.5)) continue;
+        if (r.left < left) left = r.left;
+        if (r.top < top) top = r.top;
+        if (r.right > right) right = r.right;
+        if (r.bottom > bottom) bottom = r.bottom;
+      }
+      return right > left && bottom > top ? { left, top, right, bottom } : null;
+    };
+
+    const selectTextRangeInLine = (lineEl, startOff, endOff) => {
+      if (!window.getSelection) return false;
+      const range = buildOcrTextRange(lineEl, startOff, endOff);
+      if (!range) return false;
+      try {
         const sel = window.getSelection();
         sel.removeAllRanges();
         sel.addRange(range);
@@ -13940,7 +14166,8 @@
         !ocrPageData ||
         ocrPageCanvas !== targetPage ||
         displayedIdx + 1 !== targetPage ||
-        !ocrTextUsable()
+        !ocrTextUsable() ||
+        (ocrPageData.width > 0 && ocrPageData.height > 0 && zoomImg && (!zoomImg.complete || !(zoomImg.naturalHeight > 0)))
       ) {
         return;
       }
@@ -13959,30 +14186,29 @@
             }
           }
           syncOcrFontSize();
-          const resolveDeepLine = (idx) => {
-            if (idx < 0) return null;
-            const ref = ocrPageRawData || ocrPageData;
-            const rawLn = ref && ref.lines[idx] ? ref.lines[idx] : null;
-            if (rawLn) {
-              const matched = ocrLineById(rawLn.id);
-              if (matched) return matched;
-            }
-            return ocrPageData.lines[idx] || null;
-          };
-          const deepLine = resolveDeepLine(lineIdx);
-          const deepSelLine = selSpec ? resolveDeepLine(selSpec.lineIdx) : null;
+          const deepLine = resolveOcrLineByIdx(lineIdx);
+          const deepSelLine = selSpec ? resolveOcrLineByIdx(selSpec.lineIdx) : null;
           const alignLine = deepLine || deepSelLine;
           if (deepLine) {
             const el = ocrLineEl(deepLine.id);
             ocrSelectedLineId = deepLine.id;
             if (el) el.classList.add('is-selected');
             placeOcrBox(ocrSelectedBox, deepLine);
-            if (el) alignOcrTextToScanLine(el, deepLine, true);
+            alignSearchMatchPair(deepLine, el);
           } else if (alignLine) {
             const el = ocrLineEl(alignLine.id);
-            if (el) alignOcrTextToScanLine(el, alignLine, true);
+            alignSearchMatchPair(alignLine, el);
           }
           renderAnnotations();
+          if (
+            document.fonts &&
+            document.fonts.ready &&
+            annotations.some((a) => a.page === targetPage && (a.ocrRange || a.ocrRange2))
+          ) {
+            document.fonts.ready.then(() => {
+              if (!destroyed && ocrPaneOpen && ocrPageCanvas === targetPage) renderAnnotations();
+            });
+          }
 
           if (selSpec && deepSelLine) {
             const selEl = ocrLineEl(deepSelLine.id);
@@ -14441,6 +14667,11 @@
       ocrScrollEl.scrollTop = opts.preserveScroll ? prevScrollTop : 0;
       ocrCopyBtn.disabled = data.lines.length === 0;
       syncOcrFontSize();
+      updateModalOcrSourceCell(itemId, {
+        providerLabel: activeOcrProvider ? activeOcrProvider.sourceLabel : '',
+        corpusId: activeOcrProvider && activeOcrProvider.sourceLabel === 'Gpura Corpus' ? ocrCorpusItem : '',
+        pageSourceCounts: rawData && rawData.sourceCounts,
+      });
       if (prevSelectedId) {
         const restoredLine = ocrLineById(prevSelectedId);
         const restoredEl = ocrLineEl(prevSelectedId);
@@ -14690,7 +14921,8 @@
                 if (ocrPaneOpen && ocrSelectedLineId) {
                   const selLine = ocrLineById(ocrSelectedLineId);
                   const selEl = ocrLineEl(ocrSelectedLineId);
-                  if (selLine && selEl) alignOcrTextToScanLine(selEl, selLine, true);
+                  placeOcrBox(ocrSelectedBox, selLine);
+                  if (selLine) alignSearchMatchPair(selLine, selEl);
                 }
                 renderAnnotations();
                 repositionCharPopoverIfOpen();
@@ -14751,6 +14983,10 @@
       if (!hasIiif) return;
       if (activeOcrProvider) {
         ocrCorpusItem = activeOcrProvider.id;
+        updateModalOcrSourceCell(itemId, {
+          providerLabel: activeOcrProvider.sourceLabel,
+          corpusId: activeOcrProvider.sourceLabel === 'Gpura Corpus' ? ocrCorpusItem : '',
+        });
         syncOcrToggle();
         // Auto-load book index in background for Wikisource/BSB; only auto-open
         // when trust tier, search-hit highlight, or saved preference requests it.
@@ -14777,6 +15013,10 @@
           loadFullText: (book) => loadOcrBookFullText(corpusId, book),
         };
         ensureOcrBook();
+        updateModalOcrSourceCell(itemId, {
+          providerLabel: activeOcrProvider.sourceLabel,
+          corpusId,
+        });
         syncOcrForMode();
         if (initialOcrHighlight) applyInitialOcrHighlight();
       };
@@ -15187,11 +15427,12 @@
       getSuggestContext: getViewerSuggestContext,
       toggleAnnotTool: (tool) => {
         if (pdfUseNative) return false;
-        if (tool === 'c') {
+        const normalized = tool === 'l' ? 'u' : tool;
+        if (normalized === 'c') {
           setActiveTool(activeTool === 't' && nextTextDefaultsToChars ? 'pan' : 'c');
           return true;
         }
-        setActiveTool(tool === activeTool && !nextTextDefaultsToChars ? 'pan' : tool);
+        setActiveTool(normalized === activeTool && !nextTextDefaultsToChars ? 'pan' : normalized);
         return true;
       },
       stepPage: (delta) => {
@@ -15500,6 +15741,57 @@
 
   function renderMetaCell(label, valueHtml, spanWide) {
     return `<div class="meta-cell${spanWide ? ' is-wide' : ''}"><div class="meta-k">${escapeHtml(label)}</div><div class="meta-v">${valueHtml}</div></div>`;
+  }
+
+  function formatOcrSourceCounts(counts) {
+    if (!counts || typeof counts !== 'object') return '';
+    const entries = Object.entries(counts)
+      .filter(([, n]) => Number(n) > 0)
+      .sort((a, b) => Number(b[1]) - Number(a[1]));
+    if (!entries.length) return '';
+    return entries
+      .map(([key, n]) => {
+        const label = OCR_SOURCE_LABELS[key] || key;
+        return entries.length === 1 ? label : `${label} (${Number(n).toLocaleString()})`;
+      })
+      .join(', ');
+  }
+
+  function updateModalOcrSourceCell(itemId, info) {
+    if (state.modalItemId !== itemId || !info) return;
+    const metaGrid = document.getElementById('modal-meta-grid');
+    if (!metaGrid) return;
+    const parts = [];
+    const corpusEntry = info.corpusId && ocrIndexReady && ocrIndexReady.byId ? ocrIndexReady.byId.get(info.corpusId) : null;
+    const pageSummary = formatOcrSourceCounts(info.pageSourceCounts);
+    const bookSummary = corpusEntry ? formatOcrSourceCounts(corpusEntry.sources) : '';
+    if (bookSummary) {
+      const stats = [];
+      if (corpusEntry.pages && corpusEntry.pages_total) {
+        stats.push(`${corpusEntry.pages}/${corpusEntry.pages_total} pp.`);
+      }
+      if (corpusEntry.lines) stats.push(`${Number(corpusEntry.lines).toLocaleString()} lines`);
+      if (corpusEntry.automatic) stats.push('automatic');
+      parts.push(escapeHtml(bookSummary) + (stats.length ? ` <span class="meta-sub">(${escapeHtml(stats.join(' · '))})</span>` : ''));
+    } else if (info.providerLabel) {
+      parts.push(escapeHtml(info.providerLabel));
+    }
+    if (pageSummary && pageSummary !== bookSummary) {
+      parts.push(`<span class="meta-sub">This page: ${escapeHtml(pageSummary)}</span>`);
+    }
+    if (info.corpusId) {
+      const corpusUrl = `${OCR_CORPUS_SITE}read/?b=${encodeURIComponent(info.corpusId)}`;
+      parts.push(`<a class="modal-inline-link" href="${escapeHtml(corpusUrl)}" target="_blank" rel="noopener noreferrer">Gpura Corpus ↗</a>`);
+    }
+    if (!parts.length) return;
+    let cell = metaGrid.querySelector('[data-meta-key="ocr-source"]');
+    if (!cell) {
+      cell = document.createElement('div');
+      cell.className = 'meta-cell is-wide';
+      cell.dataset.metaKey = 'ocr-source';
+      metaGrid.appendChild(cell);
+    }
+    cell.innerHTML = `<div class="meta-k">OCR text source</div><div class="meta-v">${parts.join(' · ')}</div>`;
   }
 
   /**
@@ -16239,7 +16531,7 @@
         );
       });
     });
-    pushFocusScope('item-modal', openModalCard || elModalBackdrop, elModalClose);
+    pushFocusScope('item-modal', openModalCard || elModalBackdrop, elModalBack);
 
     const detailsToggleBtn = document.getElementById('btn-modal-details');
     const detailsToggleLbl = document.getElementById('modal-details-toggle-label');
@@ -17314,7 +17606,7 @@
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Contextual Annotate Drawer &amp; Curves</h4>
-                <p class="guide-card-desc">Click <strong>✎ Annotate</strong> (or press <kbd>B</kbd>/<kbd>U</kbd>/<kbd>A</kbd>/<kbd>T</kbd>) for <strong>Box</strong>, <strong>Underline</strong>, <strong>Arrow</strong>, and <strong>Text</strong> annotations spanning scan, divider, and OCR text. Inside any text box, toggle <strong>U+ Chars</strong> for a vertically resizable Unicode breakdown card and <strong>മൊഴി</strong> for Malayalam typing. New arrows and underlines auto-select so you can drag the amber diamond (<span class="guide-mono">◆</span>) in 2D to curve (double-click to straighten).</p>
+                <p class="guide-card-desc">Click <strong>✎ Annotate</strong> (opens straight into <strong>Box</strong>, or press <kbd>B</kbd>/<kbd>L</kbd>/<kbd>T</kbd>) for <strong>Box</strong>, <strong>Line</strong>, and <strong>Text</strong> annotations spanning scan, divider, and OCR text. Select any line to toggle arrowheads on either end, drag its endpoint dots to reposition, or drag the amber diamond (<span class="guide-mono">◆</span>) in 2D to curve (double-click to straighten). Inside any text box, toggle <strong>U+ Chars</strong> for a vertically resizable Unicode breakdown card and <strong>മൊഴി</strong> for Malayalam typing.</p>
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Side-by-Side OCR &amp; Whole-Book Find</h4>
@@ -17322,7 +17614,7 @@
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Live Address Bar URLs &amp; Back History</h4>
-                <p class="guide-card-desc">Every search, filter, page turn, zoom, OCR selection, and annotation updates the browser URL live (<span class="guide-mono">?~…</span>) so you can copy and share it directly from the address bar. Use the <strong>Back</strong> button or browser Back/Forward to step cleanly through previous views.</p>
+                <p class="guide-card-desc">Every search, filter, page turn, zoom, OCR selection, and annotation updates the browser URL live (<span class="guide-mono">?~…</span>) so you can copy and share it directly from the address bar. Use <strong>Back to listing</strong> to return to results, or browser Back/Forward to step through previous views.</p>
               </div>
             </div>
 
@@ -17350,7 +17642,7 @@
             <div class="guide-kbd-grid">
               <div class="guide-kbd-item"><kbd>/</kbd><span>Focus main search box</span></div>
               <div class="guide-kbd-item"><kbd>?</kbd><span>Open or close this user guide</span></div>
-              <div class="guide-kbd-item"><kbd>B</kbd> <kbd>U</kbd> <kbd>A</kbd> <kbd>T</kbd> <kbd>C</kbd><span>Toggle Box, Underline, Arrow, Text, or U+ Chars mode</span></div>
+              <div class="guide-kbd-item"><kbd>B</kbd> <kbd>L</kbd> <kbd>T</kbd> <kbd>C</kbd><span>Toggle Box, Line, Text, or U+ Chars mode</span></div>
               <div class="guide-kbd-item"><kbd>←</kbd> <kbd>→</kbd><span>Turn book pages (<kbd>Shift+←</kbd>/<kbd>→</kbd> for prev/next record)</span></div>
               <div class="guide-kbd-item"><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd><span>Zoom in, zoom out, or toggle horizontal/vertical Fit</span></div>
               <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Scroll</kbd><span>Pointer-anchored smooth zoom</span></div>
@@ -18471,16 +18763,9 @@
       openItemModal(card.dataset.itemId);
     });
 
-    // Modal navigation, back, close & global keyboard shortcuts
-    elModalClose.addEventListener('click', () => closeModal(true));
+    // Modal navigation, back to listing & global keyboard shortcuts
     if (elModalBack) {
-      elModalBack.addEventListener('click', () => {
-        if (currentHistoryIdx > 0) {
-          history.back();
-        } else {
-          closeModal(true);
-        }
-      });
+      elModalBack.addEventListener('click', () => closeModal(true));
     }
     if (elModalPrev) elModalPrev.addEventListener('click', () => stepModalItem(-1));
     if (elModalNext) elModalNext.addEventListener('click', () => stepModalItem(1));
@@ -18572,7 +18857,7 @@
           if (noMod) {
             const k = e.key.toLowerCase();
             if (
-              (k === 'b' || k === 'u' || k === 'a' || k === 't' || k === 'c') &&
+              (k === 'b' || k === 'l' || k === 't' || k === 'c') &&
               activeViewerControls.toggleAnnotTool &&
               activeViewerControls.toggleAnnotTool(k)
             ) {

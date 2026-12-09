@@ -3919,6 +3919,18 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   cursor: grabbing;
 }
 
+.doc-annot-svg .annot-arrow-toggle,
+.doc-bridge-annot-svg .annot-arrow-toggle {
+  pointer-events: all;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.doc-annot-svg .annot-arrow-toggle:hover .annot-arrow-toggle-bg,
+.doc-bridge-annot-svg .annot-arrow-toggle:hover .annot-arrow-toggle-bg {
+  stroke: #134e5a;
+}
+
 .doc-annot-svg .annot-handle-mid:hover .annot-mid-diamond,
 .doc-bridge-annot-svg .annot-handle-mid:hover .annot-mid-diamond {
   fill: #fde68a;

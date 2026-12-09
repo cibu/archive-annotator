@@ -474,6 +474,58 @@
     return null;
   }
 
+  // Reserved 10-bit coordinate value (valid normalized coords are 0..1000) signaling
+  // that an OCR-pane endpoint or box is anchored to a UTF-16 text range within an OCR line.
+  const OCR_RANGE_SENTINEL = 1001;
+
+  function normalizeOcrRange(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const li = Math.round(Number(raw.lineIdx));
+    const st = Math.round(Number(raw.start));
+    const en = Math.round(Number(raw.end));
+    if (!Number.isFinite(li) || li < 0 || li > 66079) return null;
+    if (!Number.isFinite(st) || st < 0 || st > 65534) return null;
+    if (!Number.isFinite(en) || en <= st || en - st > 65535) return null;
+    return { lineIdx: li, start: st, end: en };
+  }
+
+  function writeOcrRange(w, range, defaultLineIdx) {
+    const sameLine = defaultLineIdx >= 0 && range.lineIdx === defaultLineIdx;
+    w.write(sameLine ? 1 : 0, 1);
+    if (!sameLine) writeCompactPos(w, range.lineIdx + 1);
+    writeCompactPos(w, range.start + 1);
+    writeCompactPos(w, range.end - range.start);
+  }
+
+  function readOcrRange(r, defaultLineIdx) {
+    const sameLine = r.read(1) === 1;
+    const lineIdx = sameLine && defaultLineIdx >= 0 ? defaultLineIdx : readCompactPos(r) - 1;
+    const start = readCompactPos(r) - 1;
+    const len = readCompactPos(r);
+    if (r.hasFailed() || lineIdx < 0 || start < 0 || len <= 0) return null;
+    return { lineIdx, start, end: start + len };
+  }
+
+  function writeCoordOrSentinel(w, val, ref) {
+    if (ref >= 0) {
+      if (val === OCR_RANGE_SENTINEL) {
+        w.write(1, 1);
+        w.write(OCR_RANGE_SENTINEL, 10);
+      } else {
+        writeCoordDelta(w, val, ref);
+      }
+    } else {
+      w.write(val, 10);
+    }
+  }
+
+  function readCoordOrSentinel(r, ref, allowSentinel) {
+    if (ref >= 0 && r.read(1) === 0) return clampNormCoord(ref + (r.read(7) - 64));
+    const raw = r.read(10);
+    if (allowSentinel && raw === OCR_RANGE_SENTINEL) return OCR_RANGE_SENTINEL;
+    return clampNormCoord(raw);
+  }
+
   function writeCoordDelta(w, val, ref) {
     const d = val - ref;
     if (d >= -64 && d <= 63) {
@@ -772,10 +824,16 @@
       } else {
         const x2 = clampNormCoord(a.x2);
         const y2 = clampNormCoord(a.y2);
-        if (!isCross && Math.hypot(x2 - x1, y2 - y1) < 5) continue;
+        const ocrRange = isOcr1 ? normalizeOcrRange(a.ocrRange) : null;
+        const ocrRange2 = isOcr2 && !(a.type === 'b' && isOcr1) ? normalizeOcrRange(a.ocrRange2) : null;
+        if (!isCross && !ocrRange && !ocrRange2 && Math.hypot(x2 - x1, y2 - y1) < 5) continue;
         const curve = a.type === 'a' || a.type === 'u' ? clampCurve(a.c) : 0;
         const curveT = curve ? clampCurve(a.ct) : 0;
-        cleanAnns.push({ page: apg, type: a.type, color, isOcr1, isOcr2, x1, y1, x2, y2, c: curve, ct: curveT });
+        const a1 = a.type === 'a' && Boolean(a.a1);
+        const item = { page: apg, type: a.type, color, isOcr1, isOcr2, x1, y1, x2, y2, c: curve, ct: curveT, a1 };
+        if (ocrRange) item.ocrRange = ocrRange;
+        if (ocrRange2) item.ocrRange2 = ocrRange2;
+        cleanAnns.push(item);
       }
     }
 
@@ -1273,16 +1331,22 @@
         }
 
         const p1 = a.isOcr1 ? 1 : 0;
-        if (hasPrev[p1]) {
-          writeCoordDelta(w, a.x1, prevX[p1]);
-          writeCoordDelta(w, a.y1, prevY[p1]);
+        const refX1 = hasPrev[p1] ? prevX[p1] : -1;
+        if (a.ocrRange && a.isOcr1) {
+          writeCoordOrSentinel(w, OCR_RANGE_SENTINEL, refX1);
+          writeOcrRange(w, a.ocrRange, st.ocrLineIdx);
         } else {
-          w.write(a.x1, 10);
-          w.write(a.y1, 10);
+          if (hasPrev[p1]) {
+            writeCoordDelta(w, a.x1, prevX[p1]);
+            writeCoordDelta(w, a.y1, prevY[p1]);
+          } else {
+            w.write(a.x1, 10);
+            w.write(a.y1, 10);
+          }
+          prevX[p1] = a.x1;
+          prevY[p1] = a.y1;
+          hasPrev[p1] = true;
         }
-        prevX[p1] = a.x1;
-        prevY[p1] = a.y1;
-        hasPrev[p1] = true;
 
         if (a.type === 't') {
           if (a.chars) w.write(3, 2);
@@ -1306,31 +1370,45 @@
         } else {
           const p2 = a.isOcr2 ? 1 : 0;
           const samePane = p1 === p2;
-          const refX2 = samePane ? a.x1 : (hasPrev[p2] ? prevX[p2] : -1);
-          const refY2 = samePane ? a.y1 : (hasPrev[p2] ? prevY[p2] : -1);
-          if (refX2 >= 0) writeCoordDelta(w, a.x2, refX2);
-          else w.write(a.x2, 10);
-
-          if (a.type === 'u') {
-            if (samePane && a.y2 === a.y1) {
-              w.write(1, 1);
+          const isOcrRangeBox = a.type === 'b' && a.isOcr1 && a.isOcr2 && Boolean(a.ocrRange);
+          if (!isOcrRangeBox) {
+            const refX2 = samePane && !a.ocrRange ? a.x1 : (hasPrev[p2] ? prevX[p2] : -1);
+            const refY2 = samePane && !a.ocrRange ? a.y1 : (hasPrev[p2] ? prevY[p2] : -1);
+            if (a.ocrRange2 && a.isOcr2) {
+              writeCoordOrSentinel(w, OCR_RANGE_SENTINEL, refX2);
+              writeOcrRange(w, a.ocrRange2, st.ocrLineIdx);
             } else {
-              w.write(0, 1);
-              if (refY2 >= 0) writeCoordDelta(w, a.y2, refY2);
-              else w.write(a.y2, 10);
-            }
-          } else {
-            if (refY2 >= 0) writeCoordDelta(w, a.y2, refY2);
-            else w.write(a.y2, 10);
-          }
+              if (refX2 >= 0) writeCoordDelta(w, a.x2, refX2);
+              else w.write(a.x2, 10);
 
-          if (!samePane) {
-            prevX[p2] = a.x2;
-            prevY[p2] = a.y2;
-            hasPrev[p2] = true;
+              if (a.type === 'u') {
+                if (samePane && !a.ocrRange && a.y2 === a.y1) {
+                  w.write(1, 1);
+                } else {
+                  w.write(0, 1);
+                  if (refY2 >= 0) writeCoordDelta(w, a.y2, refY2);
+                  else w.write(a.y2, 10);
+                }
+              } else {
+                if (refY2 >= 0) writeCoordDelta(w, a.y2, refY2);
+                else w.write(a.y2, 10);
+              }
+
+              if (!samePane || a.ocrRange) {
+                prevX[p2] = a.x2;
+                prevY[p2] = a.y2;
+                hasPrev[p2] = true;
+              }
+            }
           }
 
           if (a.type === 'a' || a.type === 'u') {
+            // Double-headed arrow escape: curve flag 1 followed by curve value 0 (never
+            // emitted by single-ended lines, which only write curve flag 1 when a.c !== 0).
+            if (a.type === 'a' && a.a1) {
+              w.write(1, 1);
+              writeCompactCurveVal(w, 0);
+            }
             if (a.c) {
               w.write(1, 1);
               writeCompactCurveVal(w, a.c);
@@ -1498,11 +1576,21 @@
         prevPage = apg;
 
         const p1 = isOcr1 ? 1 : 0;
-        const x1 = hasPrev[p1] ? readCoordDelta(r, prevX[p1]) : clampNormCoord(r.read(10));
-        const y1 = hasPrev[p1] ? readCoordDelta(r, prevY[p1]) : clampNormCoord(r.read(10));
-        prevX[p1] = x1;
-        prevY[p1] = y1;
-        hasPrev[p1] = true;
+        const refX1 = hasPrev[p1] ? prevX[p1] : -1;
+        const rawX1 = readCoordOrSentinel(r, refX1, isOcr1 && type !== 't');
+        let x1 = 0;
+        let y1 = 0;
+        let ocrRange = null;
+        if (rawX1 === OCR_RANGE_SENTINEL) {
+          ocrRange = readOcrRange(r, ocrLineIdx);
+          if (!ocrRange) return null;
+        } else {
+          x1 = rawX1;
+          y1 = hasPrev[p1] ? readCoordDelta(r, prevY[p1]) : clampNormCoord(r.read(10));
+          prevX[p1] = x1;
+          prevY[p1] = y1;
+          hasPrev[p1] = true;
+        }
 
         if (type === 't') {
           const rawCodec = r.read(2);
@@ -1530,36 +1618,60 @@
         } else {
           const p2 = isOcr2 ? 1 : 0;
           const samePane = p1 === p2;
-          const refX2 = samePane ? x1 : (hasPrev[p2] ? prevX[p2] : -1);
-          const refY2 = samePane ? y1 : (hasPrev[p2] ? prevY[p2] : -1);
-          const x2 = refX2 >= 0 ? readCoordDelta(r, refX2) : clampNormCoord(r.read(10));
-          let y2;
-          if (type === 'u') {
-            if (r.read(1) === 1) y2 = y1;
-            else y2 = refY2 >= 0 ? readCoordDelta(r, refY2) : clampNormCoord(r.read(10));
-          } else {
-            y2 = refY2 >= 0 ? readCoordDelta(r, refY2) : clampNormCoord(r.read(10));
-          }
-          if (!samePane) {
-            prevX[p2] = x2;
-            prevY[p2] = y2;
-            hasPrev[p2] = true;
+          const isOcrRangeBox = type === 'b' && isOcr1 && isOcr2 && Boolean(ocrRange);
+          let x2 = 0;
+          let y2 = 0;
+          let ocrRange2 = null;
+          if (!isOcrRangeBox) {
+            const refX2 = samePane && !ocrRange ? x1 : (hasPrev[p2] ? prevX[p2] : -1);
+            const refY2 = samePane && !ocrRange ? y1 : (hasPrev[p2] ? prevY[p2] : -1);
+            const rawX2 = readCoordOrSentinel(r, refX2, isOcr2);
+            if (rawX2 === OCR_RANGE_SENTINEL) {
+              ocrRange2 = readOcrRange(r, ocrLineIdx);
+              if (!ocrRange2) return null;
+            } else {
+              x2 = rawX2;
+              if (type === 'u') {
+                if (r.read(1) === 1) y2 = y1;
+                else y2 = refY2 >= 0 ? readCoordDelta(r, refY2) : clampNormCoord(r.read(10));
+              } else {
+                y2 = refY2 >= 0 ? readCoordDelta(r, refY2) : clampNormCoord(r.read(10));
+              }
+              if (!samePane || ocrRange) {
+                prevX[p2] = x2;
+                prevY[p2] = y2;
+                hasPrev[p2] = true;
+              }
+            }
           }
 
+          let a1 = false;
           let curve = 0;
           let curveT = 0;
           if ((type === 'a' || type === 'u') && r.read(1) === 1) {
-            const cVal = readCompactCurveVal(r);
+            let cVal = readCompactCurveVal(r);
             if (cVal === null) return null;
+            if (type === 'a' && cVal === 0) {
+              a1 = true;
+              if (r.read(1) === 1) {
+                cVal = readCompactCurveVal(r);
+                if (cVal === null) return null;
+              } else {
+                cVal = 0;
+              }
+            }
             curve = cVal;
-            if (r.read(1) === 1) {
+            if (curve && r.read(1) === 1) {
               const ctVal = readCompactCurveVal(r);
               if (ctVal === null) return null;
               curveT = ctVal;
             }
           }
-          if (isCross || Math.hypot(x2 - x1, y2 - y1) >= 5) {
+          if (isCross || ocrRange || ocrRange2 || Math.hypot(x2 - x1, y2 - y1) >= 5) {
             const ann = { page: apg, type, x1, y1, x2, y2, color };
+            if (a1) ann.a1 = true;
+            if (ocrRange) ann.ocrRange = ocrRange;
+            if (ocrRange2) ann.ocrRange2 = ocrRange2;
             if (curve) {
               ann.c = curve;
               if (curveT) ann.ct = curveT;
@@ -1629,8 +1741,12 @@
       : S && S.parseItemKey(opts.itemId);
     if (!parsed) return '';
     if (parsed.source === 'gpura' && parsed.numericId > 0) {
-      const legacy = P ? P.encodeDocPermalink(Object.assign({}, opts, { itemId: parsed.numericId })) : '';
       const v6 = encodeV6Permalink(opts, { sources: S });
+      const needsV6 = Array.isArray(opts.annotations) && opts.annotations.some(
+        (a) => a && ((a.type === 'a' && a.a1) || a.ocrRange || a.ocrRange2)
+      );
+      if (needsV6) return v6;
+      const legacy = P ? P.encodeDocPermalink(Object.assign({}, opts, { itemId: parsed.numericId })) : '';
       if (!legacy) return v6;
       if (!v6) return legacy;
       const rot = normalizeRotation(opts.rotation);
