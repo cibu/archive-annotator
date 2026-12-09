@@ -3190,6 +3190,10 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   margin-top: 2px;
 }
 
+.meta-v-label {
+  color: var(--mute);
+}
+
 .meta-v {
   font-family: var(--font-body);
   font-size: 13px;

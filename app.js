@@ -15822,7 +15822,7 @@
     const lines = [];
     if (pageInfo) {
       lines.push(
-        `<div class="meta-v-line"><strong>This page (${escapeHtml(fmtLines(pageInfo.total))}):</strong> ${escapeHtml(pageInfo.text)}</div>`
+        `<div class="meta-v-line"><span class="meta-v-label">This page (${escapeHtml(fmtLines(pageInfo.total))}):</span> ${escapeHtml(pageInfo.text)}</div>`
       );
     }
     if (bookInfo) {
@@ -15832,7 +15832,7 @@
       }
       scope.push(fmtLines(Number(corpusEntry.lines) || bookInfo.total));
       lines.push(
-        `<div class="meta-v-line"><strong>Whole book (${escapeHtml(scope.join(', '))}):</strong> ${escapeHtml(bookInfo.text)}</div>`
+        `<div class="meta-v-line"><span class="meta-v-label">Whole book (${escapeHtml(scope.join(', '))}):</span> ${escapeHtml(bookInfo.text)}</div>`
       );
     } else if (!pageInfo && info.providerLabel) {
       lines.push(escapeHtml(info.providerLabel));
