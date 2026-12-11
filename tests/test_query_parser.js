@@ -1251,6 +1251,24 @@ assert.equal(blankF.seriesLabel, '');
     P.cleanGarbledOcrSnippet('<img src=x onerror=alert(1)> <mark>Royal</mark> &lt;script&gt;x&lt;/script&gt; Society'),
     '<mark>Royal</mark> · Society'
   );
+
+  // Wrong-script Indic garble (e.g. English prose read by Tamil `-l tam`) is dropped,
+  // while genuine Tamil inscription lines (including editorial brackets & isolated digit slips)
+  // and clean Indic numeric tables are preserved intact.
+  const taCtx = P.analyzeOcrPageScripts
+    ? P.analyzeOcrPageScripts(['இலைஞத்துக்கு மேலெல்லை மேல்காணியார்'])
+    : { pageIsIndic: true, pageIsCyrillic: false };
+  assert.equal(P.cleanGarbledOcrLine('1970 மாகப710168 00 நா கரர்தம த ஏக்கப்\u200c', taCtx).keep, false);
+  assert.equal(P.cleanGarbledOcrLine('706, ஈமற்ர்ட/0ச0்\u200c /ரசமார்ற(௦ய 1௭ சரதா&௭60.', taCtx).keep, false);
+  assert.equal(P.cleanGarbledOcrLine('சீசா 20124௪: 7796 மரம்ச', taCtx).keep, false);
+  assert.equal(
+    P.cleanGarbledOcrLine('1]. இலைஞத்துக்கு மேலெல்லை மேல்காணியார் குளத்துக்கும் பிடாரி கோயிலுக்குங்-', taCtx).keep,
+    true
+  );
+  const taSlip = 'திக்சாணல்\u200c 2கரவாக இலை[ஞ] சதா ட சென்றுவருவன சிற்றிடைச்செ தென்வா.';
+  assert.deepEqual(P.cleanGarbledOcrLine(taSlip, taCtx), { keep: true, text: taSlip, trimmed: false });
+  const mlStats = 'തന്റെ 116, ന്യൂട്ടന്റെ 112, അദ്ദേഹത്തിന്റെ 41, അതിന്റെ 28';
+  assert.equal(P.cleanGarbledOcrLine(mlStats, { pageIsIndic: true, pageIsCyrillic: false }).keep, true);
 }
 
 // 14. Relevance-first default sorting & search relevance scoring

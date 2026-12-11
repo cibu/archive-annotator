@@ -5,6 +5,7 @@
   const Sources = window.ArchiveSources;
   const Iiif = window.ArchiveIiif;
   const ScanFilters = window.ArchiveScanFilters;
+  const ScriptTranslit = window.ArchiveScriptTranslit || null;
   const ScanGeo = window.ArchiveScanGeometry;
   const DocProviders = window.ArchiveDocuments;
   const OcrProviders = window.ArchiveOcr;
@@ -7653,6 +7654,21 @@
                 <button type="button" class="doc-tool-btn doc-ocr-toggle is-unavailable" id="doc-ocr-toggle" aria-pressed="false" aria-hidden="true" tabindex="-1" title="Show the machine-read (OCR) text of this page beside the scan">OCR text</button>
                 <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-next" disabled aria-label="Next page with OCR text">›</button>
                 <button type="button" class="doc-tool-btn doc-ocr-copy-btn is-hidden" id="doc-ocr-copy" disabled title="Copy the OCR text of this page">Copy OCR</button>
+                <div class="doc-script-wrap is-hidden" id="doc-script-wrap">
+                  <button type="button" class="doc-tool-btn doc-script-btn" id="doc-script-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="doc-script-pop" title="Show Malayalam or ISO 15919 romanized transliteration for Indic OCR text">
+                    <span id="doc-script-btn-label">Script ▾</span>
+                  </button>
+                  <div class="doc-script-pop is-hidden" id="doc-script-pop" role="menu">
+                    <button type="button" class="doc-more-item is-active" role="menuitemradio" aria-checked="true" data-ocr-script="orig">Original</button>
+                    <button type="button" class="doc-more-item" role="menuitemradio" aria-checked="false" data-ocr-script="ml">Malayalam (മലയാളം)</button>
+                    <button type="button" class="doc-more-item" role="menuitemradio" aria-checked="false" data-ocr-script="iso">Roman (ISO 15919)</button>
+                    <div class="doc-script-sep" role="separator"></div>
+                    <label class="doc-script-opt">
+                      <input type="checkbox" id="doc-script-replace" />
+                      <span>Replace original lines</span>
+                    </label>
+                  </div>
+                </div>
                 <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Search OCR text across the whole document">
                   <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
                   <span>Find</span>
@@ -7863,6 +7879,64 @@
     const ocrPrevBtn = container.querySelector('#doc-ocr-prev');
     const ocrNextBtn = container.querySelector('#doc-ocr-next');
     const ocrCopyBtn = container.querySelector('#doc-ocr-copy');
+    const ocrScriptWrapEl = container.querySelector('#doc-script-wrap');
+    const ocrScriptBtn = container.querySelector('#doc-script-btn');
+    const ocrScriptBtnLabelEl = container.querySelector('#doc-script-btn-label');
+    const ocrScriptPopEl = container.querySelector('#doc-script-pop');
+    const ocrScriptReplaceEl = container.querySelector('#doc-script-replace');
+    let ocrScriptMode = 'orig';
+    let ocrScriptReplace = false;
+    const setScriptMenuOpen = (open) => {
+      if (!ocrScriptPopEl || !ocrScriptBtn) return;
+      ocrScriptPopEl.classList.toggle('is-hidden', !open);
+      ocrScriptBtn.setAttribute('aria-expanded', String(Boolean(open)));
+    };
+    const getEffectiveOcrScriptMode = (data) => {
+      if (!ScriptTranslit || ocrScriptMode === 'orig' || !data || !data.lines || !data.lines.length) {
+        return 'orig';
+      }
+      const joined = data.lines.map((l) => l.text).join('\n');
+      return ScriptTranslit.hasTransliterableScript(joined, ocrScriptMode) ? ocrScriptMode : 'orig';
+    };
+    const syncOcrScriptControl = () => {
+      if (!ocrScriptWrapEl) return;
+      const joined =
+        ocrPageData && ocrPageData.lines && ocrPageData.lines.length
+          ? ocrPageData.lines.map((l) => l.text).join('\n')
+          : '';
+      const canTranslit = Boolean(
+        ScriptTranslit &&
+          activeOcrProvider &&
+          ocrPaneOpen &&
+          joined &&
+          ScriptTranslit.hasTransliterableScript(joined, 'iso')
+      );
+      ocrScriptWrapEl.classList.toggle('is-hidden', !canTranslit);
+      if (!canTranslit) {
+        setScriptMenuOpen(false);
+        return;
+      }
+      const canMl = ScriptTranslit.hasTransliterableScript(joined, 'ml');
+      const eff = canMl || ocrScriptMode !== 'ml' ? ocrScriptMode : 'orig';
+      if (ocrScriptBtn) ocrScriptBtn.classList.toggle('is-active', eff !== 'orig');
+      if (ocrScriptBtnLabelEl) {
+        ocrScriptBtnLabelEl.textContent =
+          eff === 'ml' ? 'Malayalam ▾' : eff === 'iso' ? 'Roman ▾' : 'Script ▾';
+      }
+      if (ocrScriptPopEl) {
+        ocrScriptPopEl.querySelectorAll('[data-ocr-script]').forEach((btn) => {
+          const val = btn.dataset.ocrScript;
+          if (val === 'ml') btn.classList.toggle('is-hidden', !canMl);
+          const active = val === eff;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-checked', String(active));
+        });
+      }
+      if (ocrScriptReplaceEl) {
+        ocrScriptReplaceEl.checked = ocrScriptReplace;
+        ocrScriptReplaceEl.disabled = eff === 'orig';
+      }
+    };
     const ocrScrollEl = container.querySelector('#doc-ocr-scroll');
     const ocrBodyEl = container.querySelector('#doc-ocr-body');
     const ocrSurfaceEl = container.querySelector('#doc-ocr-surface');
@@ -10991,6 +11065,11 @@
           setMoreMenuOpen(false);
         }
       }
+      if (ocrScriptPopEl && !ocrScriptPopEl.classList.contains('is-hidden')) {
+        if (!e.target.closest || !e.target.closest('.doc-script-wrap')) {
+          setScriptMenuOpen(false);
+        }
+      }
     };
     document.addEventListener('click', onDocOutsideClick);
 
@@ -13787,6 +13866,7 @@
           ? 'Show the machine-read (OCR) text of this page beside the scan'
           : 'This page has no OCR text yet. Open the text pane to jump to pages that do.';
       if (ocrCopyBtn) ocrCopyBtn.classList.toggle('is-hidden', !(available && ocrPaneOpen));
+      syncOcrScriptControl();
       if (ocrFindToggleBtn) ocrFindToggleBtn.classList.toggle('is-hidden', !available);
       if (!available && ocrSearchOpen) setOcrSearchOpen(false);
       if (ocrSearchWrapEl) ocrSearchWrapEl.classList.toggle('is-hidden', !(available && ocrSearchOpen));
@@ -14594,8 +14674,8 @@
         : `Auto-OCR: ${parts.join(', ')}`;
       const btnLabel = ocrShowRaw ? 'Hide garbled' : 'Show raw OCR';
       const tip = ocrShowRaw
-        ? 'Hide unreadable auto-OCR symbol noise again'
-        : 'Show raw auto-OCR text (including unreadable non-Latin glyphs misread as symbols)';
+        ? 'Hide unreadable auto-OCR noise again'
+        : 'Show raw auto-OCR text (including unreadable text from a mismatched OCR model)';
       ocrFilterBarEl.innerHTML = `
         <span class="doc-ocr-filter-msg" title="${escapeHtml(tip)}">${escapeHtml(msg)}</span>
         <button type="button" class="doc-ocr-filter-btn" data-ocr-action="toggle-raw" title="${escapeHtml(tip)}">${escapeHtml(btnLabel)}</button>
@@ -14731,6 +14811,7 @@
       ocrPageData = data;
       syncOcrFilterBar();
       clearRetrievalError({ itemId, source: OCR_ERROR_SOURCE });
+      const effScript = getEffectiveOcrScriptMode(data);
       const searchHits = ocrSearchQuery
         ? P.findOcrLineMatchRanges(data.lines, ocrSearchQuery)
         : { byLineId: new Map(), firstLineId: '', hitCount: 0 };
@@ -14744,15 +14825,28 @@
           const tip = `${OCR_SOURCE_LABELS[line.src] || line.src || 'Machine-read text'}${
             line.uncertain ? ' · uncertain reading' : ''
           }`;
-          const ranges = searchHits.byLineId.get(line.id) || null;
+          const translit =
+            effScript !== 'orig' && ScriptTranslit
+              ? ScriptTranslit.transliterateText(line.text, effScript)
+              : '';
+          const hasTranslit = Boolean(translit && translit !== line.text);
+          const displayText = hasTranslit && ocrScriptReplace ? translit : line.text;
+          const ranges =
+            hasTranslit && ocrScriptReplace && ocrSearchQuery
+              ? P.findOcrLineMatchRanges([{ id: line.id, text: displayText }], ocrSearchQuery).byLineId.get(line.id) || null
+              : searchHits.byLineId.get(line.id) || null;
           html += `<span class="ocr-line${line.uncertain ? ' is-uncertain' : ''}${
             ranges && ranges.length ? ' has-search-hit' : ''
           }" data-line="${escapeHtml(line.id)}"${
             line.src ? ` data-ocr-src="${escapeHtml(line.src)}"` : ''
           } title="${escapeHtml(tip)}">${formatOcrLineWithSearch(
-            line.text,
+            displayText,
             ranges
           )}</span>`;
+          if (hasTranslit && !ocrScriptReplace) {
+            const langAttr = effScript === 'ml' ? 'ml' : 'und-Latn';
+            html += `<span class="ocr-line-translit" lang="${langAttr}">${escapeHtml(translit)}</span>`;
+          }
         }
         html += '</div>';
       }
@@ -14760,7 +14854,7 @@
         ocrLinesEl.innerHTML = `
           <div class="doc-ocr-note">
             <p class="doc-ocr-note-lead">No readable auto-OCR text on page ${canvas}.</p>
-            <p>The upstream OCR text for this page (${ocrPageFilterStats.hiddenLines} ${ocrPageFilterStats.hiddenLines === 1 ? 'line' : 'lines'}) appears garbled, usually because non-Latin print was read by an English-only OCR engine.</p>
+            <p>The upstream OCR text for this page (${ocrPageFilterStats.hiddenLines} ${ocrPageFilterStats.hiddenLines === 1 ? 'line' : 'lines'}) appears garbled, usually because the page was read with the wrong script or language OCR model.</p>
             <p class="doc-ocr-note-actions">
               <button type="button" class="doc-tool-btn" data-ocr-action="toggle-raw">Show raw OCR</button>
             </p>
@@ -14773,6 +14867,7 @@
       suppressScrollSyncFor(200);
       ocrScrollEl.scrollTop = opts.preserveScroll ? prevScrollTop : 0;
       ocrCopyBtn.disabled = data.lines.length === 0;
+      syncOcrScriptControl();
       syncOcrFontSize();
       updateModalOcrSourceCell(itemId, {
         providerLabel: activeOcrProvider ? activeOcrProvider.sourceLabel : '',
@@ -14840,6 +14935,7 @@
       syncOcrFilterBar();
       ocrPageCanvas = canvas;
       ocrCopyBtn.disabled = true;
+      syncOcrScriptControl();
       clearRetrievalError({ itemId, source: OCR_ERROR_SOURCE });
       syncOcrFontSize();
       updateModalOcrSourceCell(itemId, {
@@ -15143,13 +15239,59 @@
     ocrNextBtn.addEventListener('click', () => jumpToOcrPage(Number(ocrNextBtn.dataset.ocrJump)));
     ocrCopyBtn.addEventListener('click', async () => {
       if (!ocrPageData || ocrPageData.lines.length === 0) return;
+      const effScript = getEffectiveOcrScriptMode(ocrPageData);
       const paragraphs = [];
       for (let r = 0; r < ocrPageData.regions.length; r++) {
-        paragraphs.push(ocrPageData.regions[r].lines.map((l) => l.text).join('\n'));
+        const outLines = [];
+        for (let i = 0; i < ocrPageData.regions[r].lines.length; i++) {
+          const orig = ocrPageData.regions[r].lines[i].text;
+          if (effScript !== 'orig' && ScriptTranslit) {
+            const xl = ScriptTranslit.transliterateText(orig, effScript);
+            if (xl && xl !== orig) {
+              if (ocrScriptReplace) {
+                outLines.push(xl);
+              } else {
+                outLines.push(orig, xl);
+              }
+              continue;
+            }
+          }
+          outLines.push(orig);
+        }
+        paragraphs.push(outLines.join('\n'));
       }
       await copyTextToClipboard(paragraphs.join('\n\n'));
       showViewerToast(`Text of page ${ocrPageCanvas} copied`);
     });
+
+    if (ocrScriptBtn && ocrScriptPopEl) {
+      ocrScriptBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setScriptMenuOpen(ocrScriptPopEl.classList.contains('is-hidden'));
+      });
+      ocrScriptPopEl.addEventListener('click', (e) => {
+        const itemBtn = e.target.closest('[data-ocr-script]');
+        if (!itemBtn) return;
+        const nextMode = itemBtn.dataset.ocrScript || 'orig';
+        ocrScriptMode = nextMode === 'ml' || nextMode === 'iso' ? nextMode : 'orig';
+        setScriptMenuOpen(false);
+        if (ocrPageRawData) {
+          renderOcrPage(ocrPageRawData, ocrPageCanvas, { preserveSelection: true, preserveScroll: true });
+        } else {
+          syncOcrScriptControl();
+        }
+      });
+    }
+    if (ocrScriptReplaceEl) {
+      ocrScriptReplaceEl.addEventListener('change', () => {
+        ocrScriptReplace = Boolean(ocrScriptReplaceEl.checked);
+        if (ocrPageRawData) {
+          renderOcrPage(ocrPageRawData, ocrPageCanvas, { preserveSelection: true, preserveScroll: true });
+        } else {
+          syncOcrScriptControl();
+        }
+      });
+    }
 
     // ---- Whole-document OCR search (with Mozhi 2 input + filtered carousel) ----
     let ocrSearchMozhi = null;
@@ -15655,6 +15797,10 @@
       closeTextEditorIfOpen: () => {
         if (moreMenu && !moreMenu.classList.contains('is-hidden')) {
           setMoreMenuOpen(false);
+          return true;
+        }
+        if (ocrScriptPopEl && !ocrScriptPopEl.classList.contains('is-hidden')) {
+          setScriptMenuOpen(false);
           return true;
         }
         if (isAdjustPanelOpen()) {

@@ -20,6 +20,7 @@ const ContentSearch = require('../src/sources/content_search.js');
 const PagefindSearch = require('../src/sources/pagefind_search.js');
 const ScanFilters = require('../src/viewer/scan_filters.js');
 const ScanGeo = require('../src/viewer/scan_geometry.js');
+const ScriptTranslit = require('../src/viewer/script_translit.js');
 
 let passed = 0;
 function check(label, fn) {
@@ -1250,6 +1251,35 @@ check('ContentSearch matches printed page spans and cross-edition concordance ra
   // In-book Contents drawer explicitly opts in with allowPageRange: true
   assert.equal(ContentSearch.tocEntryMatchesKeyword(rep[0], '278', '278', P, { allowPageRange: true }), true);
   assert.equal(ContentSearch.tocEntryMatchesKeyword(rep[0], '278', '278', P), false);
+});
+
+check('ScriptTranslit converts Indic scripts deterministically to everyday Malayalam and ISO 15919', () => {
+  assert.equal(ScriptTranslit.hasTransliterableScript('Plain English text 123', 'iso'), false);
+  assert.equal(ScriptTranslit.hasTransliterableScript('സർ ഐസക് ന്യൂട്ടൻ', 'iso'), true);
+  assert.equal(ScriptTranslit.hasTransliterableScript('സർ ഐസക് ന്യൂട്ടൻ', 'ml'), false);
+  assert.equal(ScriptTranslit.hasTransliterableScript('மேல்காணியார்', 'ml'), true);
+
+  // Tamil -> everyday Malayalam (ந & ன -> ന, atomic chillus, geminate/homorganic conjuncts kept, ZWNJ after pulli handled)
+  assert.equal(
+    ScriptTranslit.transliterateText('மேல்காணியார்\u200c குளத்துக்கும்\u200c மேலெல்லை', 'ml'),
+    'മേൽകാണിയാർ കുളത്തുക്കും മേലെല്ലൈ'
+  );
+  assert.equal(
+    ScriptTranslit.transliterateText('வண்டாழங்கோட்டுக்கு சென்றுவருவன தென்பா', 'ml'),
+    'വണ്ടാഴങ്കോട്ടുക്കു ചെന്റുവരുവന തെൻപാ'
+  );
+  // Trailing hyphen preserves explicit virama on wrapped words
+  assert.equal(ScriptTranslit.transliterateText('குளத்துக்கும்-', 'ml'), 'കുളത്തുക്കുമ്-');
+  // ISO 15919 romanization
+  assert.equal(
+    ScriptTranslit.transliterateText('இளைஞ்த்துக்கு மேலெல்லை மேல்காணியார்', 'iso'),
+    'iḷaiñttukku mēlellai mēlkāṇiyār'
+  );
+  assert.equal(ScriptTranslit.transliterateText('स्वस्ति श्री वृष्णिकुल धर्मम्', 'ml'), 'സ്വസ്തി ശ്രീ വൃഷ്ണികുല ധർമം');
+  assert.equal(ScriptTranslit.transliterateText('स्वस्ति श्री वृष्णिकुल धर्मम्', 'iso'), 'svasti śrī vr̥ṣṇikula dharmam');
+  // Malayalam text stays untouched when target is 'ml' and romanizes cleanly to ISO 15919
+  assert.equal(ScriptTranslit.transliterateText('സർ ഐസക് ന്യൂട്ടൻ', 'ml'), 'സർ ഐസക് ന്യൂട്ടൻ');
+  assert.equal(ScriptTranslit.transliterateText('സർ ഐസക് ന്യൂട്ടൻ', 'iso'), 'sar aisak nyūṭṭan');
 });
 
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);
