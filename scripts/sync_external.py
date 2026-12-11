@@ -193,10 +193,20 @@ EUROPEAN_KERALA_TOPIC_RE = re.compile(
 TUEBINGEN_SHELFMARK_RE = re.compile(r"^(?:11E|13E|33A|MaI|CiXII|CiXIV|GaXXXIV|Gk[A-Z]+)\d", re.I)
 
 
+TDL_TITLE_PREFIX_RE = re.compile(r"^நூல்\s*[-:–—]\s*")
+
+# Identical IA mirror uploads superseded by a cleaner primary record; retired CIDs stay decodable.
+RETIRED_DUPLICATE_IDS = {
+    # Wraps the exact same ACL-FTS_00568_Travancore_archaeological_series_1913_jp2.zip as cid 3057.
+    "ia:tdl.40436-travancore-archaeological-series-vol-1",
+}
+
+
 def clean_title_text(raw: str) -> str:
-  """Strips MARC non-sorting control marks (˜Derœ, U+0098/U+009C) and extra whitespace."""
+  """Strips MARC non-sorting marks, Tamil Digital Library 'நூல் -' prefixes, and extra whitespace."""
   s = str(raw or "")
   s = re.sub(r"[\u0098\u009c˜œ]", "", s)
+  s = TDL_TITLE_PREFIX_RE.sub("", s.strip())
   return re.sub(r"\s+", " ", s).strip()
 
 MALAY_INDONESIAN_RE = re.compile(
@@ -219,10 +229,64 @@ SEED_ITEMS = [
     # --- Travancore Archaeological Series (complete core volumes on IA) ---
     {
         "source": "ia",
-        "sourceId": "in.ernet.dli.2015.367520",
-        "title": "Travancore Archaeological Series, Vol. I",
-        "altTitle": "Trvancore Archeological Series Vol-1 (TAS)",
+        "sourceId": "acl-fts-00568-travancore-archaeological-series-1913",
+        "title": "Travancore Archaeological Series, Vol. I (1910 to 1913)",
+        "altTitle": "ACL FTS 00568 Travancore Archaeological Series Vol. 1 (TAS)",
         "year": 1910,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["T. A. Gopinatha Rao"],
+        "pageCount": 395,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "tdl.11218-travancore-archaeological-series-vol-1",
+        "title": "Travancore Archaeological Series, Vol. I (1988 Reprint, New Edn.)",
+        "altTitle": "Travancore Archaeological Series Vol. 1 (TAS), Department of Cultural Publications, Government of Kerala, Trivandrum / Thiruvananthapuram, 1988",
+        "year": 1988,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["T. A. Gopinatha Rao"],
+        "pageCount": 430,
+        # IA ran Tamil-only OCR (`-l tam`) over Latin-script pages.
+        "ocr": None,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.367517",
+        "title": "Travancore Archaeological Series, Vol. I, Parts VII to XVI",
+        "altTitle": "Travancore Archaeological Series Vol. 1 Parts 7 to 16 (TAS)",
+        "year": 1911,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["T. A. Gopinatha Rao"],
+        "pageCount": 182,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "dlyi_travancore-archaeological-series-no-xii-two-inscriptions-of-vikramaditya-va",
+        "title": "Travancore Archaeological Series, Vol. I, No. XII: Two Inscriptions of Vikramaditya-Varaguna (Paliyam Plates of the Vrishni-Kula)",
+        "altTitle": "Travancore Archaeological Series Vol. 1 Part 12 (TAS) Paliyam Plates (1912 color scan)",
+        "year": 1912,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "authors": ["T. A. Gopinatha Rao"],
+        "pageCount": 34,
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.367520",
+        "title": "Travancore Archaeological Series, Vol. II (Misbound with Vol. I Title Page)",
+        "altTitle": "Trvancore Archeological Series Vol-1 DLI misbound scan containing Vol. II body (TAS)",
+        "year": 1916,
         "type": "book",
         "lang": "en",
         "langs": ["en", "ta", "ml", "sa"],
@@ -931,6 +995,95 @@ IA_NATIVE_SCRIPTS = {
 }
 
 
+IA_LATIN_TESS_CODES = {
+    "eng", "enm", "deu", "ger", "frk", "deu_frak", "fra", "fre",
+    "lat", "por", "nld", "dut", "ita", "spa", "latin",
+}
+
+
+def is_ia_ocr_script_mismatched(ocr_params: str, det_script) -> bool:
+  """Returns True when Tesseract ran solely non-Latin models on a page set detected purely as Latin."""
+  m = re.search(r"-l\s+([a-zA-Z0-9_+]+)", str(ocr_params or ""))
+  if not m:
+    return False
+  toks = [t.lower() for t in m.group(1).split("+") if t]
+  if not toks or any(t in IA_LATIN_TESS_CODES for t in toks):
+    return False
+  raw_scripts = det_script if isinstance(det_script, list) else ([det_script] if det_script else [])
+  scripts = [str(s).strip().lower() for s in raw_scripts if str(s).strip()]
+  return scripts == ["latin"]
+
+
+def normalize_existing_ia_record(it: dict) -> bool:
+  """Cleans noisy catalog prefixes on an IA item and fixes false Tamil lang tags on Latin titles."""
+  if it.get("source") != "ia":
+    return False
+  orig = str(it.get("title") or "")
+  cleaned = clean_title_text(orig)
+  if not cleaned or cleaned == orig:
+    return False
+  it["title"] = cleaned
+  if str(it.get("sourceId") or "").startswith("tdl.") and it.get("lang") == "ta" and not TAMIL_RE.search(cleaned):
+    lang, langs = normalize_lang(None, cleaned)
+    it["lang"] = lang
+    it["langs"] = langs
+  return True
+
+
+def backfill_ia_metadata(items: list[dict], filter_substr: str = "") -> tuple[int, int, int]:
+  """Fills missing IA page counts (`imagecount` or `_jp2.zip` `filecount`) and clears mismatched OCR tags."""
+  targets = [
+      it for it in items
+      if it.get("source") == "ia"
+      and (not it.get("pageCount") or str(it.get("sourceId") or "").startswith("tdl."))
+      and (not filter_substr or filter_substr in str(it.get("sourceId") or "").lower())
+  ]
+  if not targets:
+    return 0, 0, 0
+  print(f"  [ia-backfill] querying metadata for {len(targets)} IA items...")
+
+  def probe(it: dict):
+    ident = it["sourceId"]
+    try:
+      data = fetch_json(f"https://archive.org/metadata/{urllib.parse.quote(ident)}", timeout=18)
+    except Exception:
+      return ident, None, False
+    meta = data.get("metadata") or {}
+    files = data.get("files") or []
+    raw_ic = str(meta.get("imagecount") or "").strip()
+    pp = int(raw_ic) if raw_ic.isdigit() and int(raw_ic) > 0 else None
+    if pp is None:
+      jp2 = next((f for f in files if str(f.get("name") or "").endswith("_jp2.zip")), None)
+      raw_fc = str((jp2 or {}).get("filecount") or "").strip()
+      if raw_fc.isdigit() and int(raw_fc) > 0:
+        pp = int(raw_fc)
+    mismatched = is_ia_ocr_script_mismatched(meta.get("ocr_parameters"), meta.get("ocr_detected_script"))
+    return ident, pp, mismatched
+
+  by_id = {it["sourceId"]: it for it in targets}
+  pp_filled = 0
+  ocr_cleared = 0
+  ocr_synced = 0
+  done = 0
+  with ThreadPoolExecutor(max_workers=16) as ex:
+    for ident, pp, mismatched in ex.map(probe, targets):
+      done += 1
+      it = by_id[ident]
+      if pp and not it.get("pageCount"):
+        it["pageCount"] = pp
+        pp_filled += 1
+      if mismatched and it.get("ocr") is not None:
+        it["ocr"] = None
+        ocr_cleared += 1
+      elif not mismatched and isinstance(it.get("ocr"), dict) and it.get("pageCount") and not it["ocr"].get("p"):
+        it["ocr"]["p"] = int(it["pageCount"])
+        it["ocr"].pop("f", None)
+        ocr_synced += 1
+      if done % 200 == 0 or done == len(targets):
+        print(f"  [ia-backfill] {done}/{len(targets)} (pageCount+{pp_filled}, ocrCleared={ocr_cleared}, ocrSynced={ocr_synced})")
+  return pp_filled, ocr_cleared, ocr_synced
+
+
 def extract_ia_ocr_meta(doc: dict, langs: list[str], page_count: int | None) -> dict | None:
   """Extracts compact OCR metadata `{p, s, f?}` from an IA Solr doc."""
   fmts = doc.get("format") or []
@@ -939,6 +1092,8 @@ def extract_ia_ocr_meta(doc: dict, langs: list[str], page_count: int | None) -> 
   if not (set(fmts) & IA_OCR_FORMATS):
     return None
   params = str(doc.get("ocr_parameters") or "")
+  if is_ia_ocr_script_mismatched(params, doc.get("ocr_detected_script")):
+    return None
   engine = str(doc.get("ocr") or "").lower()
   det_script = str(doc.get("ocr_detected_script") or "")
   det_lang = str(doc.get("ocr_detected_lang") or "").lower()
@@ -1181,7 +1336,7 @@ def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int 
         break
       for d in docs:
         ident = str(d.get("identifier") or "").strip()
-        if not ident or f"ia:{ident}" in seen_ids:
+        if not ident or f"ia:{ident}" in seen_ids or f"ia:{ident}" in RETIRED_DUPLICATE_IDS:
           continue
         cols = {str(c).lower() for c in (d.get("collection") or [])}
         if cols & blocked_cols:
@@ -1193,8 +1348,8 @@ def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int 
         page_count = int(raw_ic) if raw_ic.isdigit() else None
 
         raw_title = d.get("title")
-        title = (
-            str(raw_title[0] if isinstance(raw_title, list) and raw_title else (raw_title or ident)).strip()
+        title = clean_title_text(
+            raw_title[0] if isinstance(raw_title, list) and raw_title else (raw_title or ident)
         )
         raw_creator = d.get("creator")
         authors = (
@@ -2636,10 +2791,14 @@ def main() -> None:
 
   apply_seeds_only = "--apply-seeds" in sys.argv
   apply_native_only = "--apply-native-titles" in sys.argv
+  backfill_ia = "--backfill-ia-meta" in sys.argv
+  backfill_filter = ""
   enabled_sources: set[str] | None = None
   for arg in sys.argv[1:]:
     if arg.startswith("--sources="):
       enabled_sources = {x.strip().lower() for x in arg.split("=", 1)[1].split(",") if x.strip()}
+    elif arg.startswith("--backfill-filter="):
+      backfill_filter = arg.split("=", 1)[1].strip().lower()
 
   def want(src: str) -> bool:
     return enabled_sources is None or src in enabled_sources
@@ -2659,16 +2818,19 @@ def main() -> None:
     all_items.append(entry)
   print(f"  [seed] +{len(all_items)} curated flagship records")
 
-  if (apply_seeds_only or apply_native_only) and os.path.exists(OUTPUT_PATH):
+  if (apply_seeds_only or apply_native_only or backfill_ia) and os.path.exists(OUTPUT_PATH):
     with open(OUTPUT_PATH, encoding="utf-8") as f:
       existing = json.load(f)
+    cleaned_titles = 0
     for it in existing.get("items", []):
       key = f"{it['source']}:{it['sourceId']}"
-      if key in seen_ids:
+      if key in seen_ids or key in RETIRED_DUPLICATE_IDS:
         continue
       seen_ids.add(key)
+      if normalize_existing_ia_record(it):
+        cleaned_titles += 1
       all_items.append(it)
-    print(f"  [existing] kept {len(all_items) - len(SEED_ITEMS)} harvested records")
+    print(f"  [existing] kept {len(all_items) - len(SEED_ITEMS)} harvested records (cleaned_titles={cleaned_titles})")
   else:
     gpura_keys = load_gpura_dedup_keys()
     print(f"Loaded {len(gpura_keys)} Granthappura dedup keys.")
@@ -2728,8 +2890,18 @@ def main() -> None:
       prev_ocr = existing_ocr_by_key.get(f"{it['source']}:{it['sourceId']}")
       if prev_ocr:
         it["ocr"] = prev_ocr
+    if isinstance(it.get("ocr"), dict) and it.get("pageCount") and not it["ocr"].get("p"):
+      it["ocr"] = dict(it["ocr"], p=int(it["pageCount"]))
+      it["ocr"].pop("f", None)
 
-  gpura_ocr = existing_gpura_ocr if (apply_seeds_only or apply_native_only) and existing_gpura_ocr else (fetch_gpura_ocr_summary() or existing_gpura_ocr)
+  if backfill_ia:
+    backfill_ia_metadata(validated, filter_substr=backfill_filter)
+
+  for it in validated:
+    if it.get("ocr") is None:
+      it.pop("ocr", None)
+
+  gpura_ocr = existing_gpura_ocr if (apply_seeds_only or apply_native_only or backfill_ia) and existing_gpura_ocr else (fetch_gpura_ocr_summary() or existing_gpura_ocr)
 
   retired_cids = assign_catalog_short_ids(validated)
 

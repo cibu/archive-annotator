@@ -115,6 +115,37 @@
   }
 
   /**
+   * Parses a printed-page citation token such as `278`, `p.278`, `pp.278`, or `278-282`.
+   * Bare integers are capped at 1..1499 so publication years are not treated as pages.
+   */
+  function parsePageQueryToken(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return null;
+    const m = /^(pp?\.)?\s*(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?\.?$/.exec(s);
+    if (!m) return null;
+    const explicit = Boolean(m[1] || m[3]);
+    const start = parseInt(m[2], 10);
+    const end = m[3] ? parseInt(m[3], 10) : start;
+    const maxPage = explicit ? 5000 : 1499;
+    if (start < 1 || end < start || end > maxPage) return null;
+    return { start, end, explicit };
+  }
+
+  function isPagePrefixToken(normKw, nextRawKw) {
+    return (normKw === 'p' || normKw === 'pp') && parsePageQueryToken(nextRawKw) !== null;
+  }
+
+  /**
+   * Formats optional cross-edition page concordance ranges (e.g. `alt. ed. pp. 187 to 195`).
+   */
+  function formatTocAltPages(entry) {
+    const alts = entry && Array.isArray(entry.altPages) ? entry.altPages : [];
+    if (!alts.length) return '';
+    const parts = alts.map(([s, e]) => (e > s ? `pp. ${s} to ${e}` : `p. ${s}`));
+    return `alt. ed. ${parts.join(', ')}`;
+  }
+
+  /**
    * Hydrates compact `data/toc_index.json` payload into a Map keyed by canonical item ID.
    */
   function hydrateTocIndex(payload, parserOverride) {
@@ -134,6 +165,21 @@
         if (!raw || !raw.t) continue;
         const title = String(raw.t).trim();
         const printedPage = raw.p !== undefined && raw.p !== null ? String(raw.p).trim() : '';
+        const printedEnd =
+          raw.pe !== undefined && raw.pe !== null && Number.isInteger(Number(raw.pe)) && Number(raw.pe) >= 1
+            ? Number(raw.pe)
+            : null;
+        const altPages = [];
+        if (Array.isArray(raw.ap)) {
+          for (let a = 0; a < raw.ap.length; a++) {
+            const pair = raw.ap[a];
+            if (Array.isArray(pair) && pair.length >= 2) {
+              const s = parseInt(pair[0], 10);
+              const e = parseInt(pair[1], 10);
+              if (s >= 1 && e >= s) altPages.push([s, e]);
+            }
+          }
+        }
         const leaf = Math.max(1, Number(raw.l) || 1);
         const normText = P ? P.normalizeSearchText(title) : title.toLowerCase();
         const words = normText.split(/\s+/).filter(Boolean);
@@ -149,6 +195,9 @@
         hydrated.push({
           title,
           printedPage,
+          printedEnd,
+          altPages,
+          primaryRange: null,
           leaf,
           normText,
           words,
@@ -157,19 +206,58 @@
           phoneticText,
         });
       }
+      for (let j = 0; j < hydrated.length; j++) {
+        const cur = hydrated[j];
+        if (/^\d+$/.test(cur.printedPage)) {
+          const start = parseInt(cur.printedPage, 10);
+          let end = cur.printedEnd && cur.printedEnd >= start ? cur.printedEnd : null;
+          if (end === null && j + 1 < hydrated.length && /^\d+$/.test(hydrated[j + 1].printedPage)) {
+            const nextStart = parseInt(hydrated[j + 1].printedPage, 10);
+            if (nextStart > start && nextStart - start <= 250) {
+              end = nextStart - 1;
+            }
+          }
+          cur.primaryRange = [start, end !== null ? end : start];
+        }
+      }
       if (hydrated.length) map.set(itemId, hydrated);
     }
     return map;
   }
 
   /**
-   * Checks whether a single hydrated TOC entry matches one search keyword
-   * (exact substring, English singular/plural stem, or cross-script phonetic key).
+   * Returns `'primary'` when `pq` overlaps the entry's own printed page span,
+   * `'alt'` when it overlaps a cross-edition span (`altPages`), or `''` otherwise.
    */
-  function tocEntryMatchesKeyword(entry, rawKw, normKw, parserOverride) {
+  function matchTocPageRangeKind(entry, pq) {
+    if (!entry || !pq) return '';
+    if (entry.primaryRange) {
+      const [s, e] = entry.primaryRange;
+      if (pq.start <= e && pq.end >= s) return 'primary';
+    }
+    if (Array.isArray(entry.altPages)) {
+      for (let i = 0; i < entry.altPages.length; i++) {
+        const [s, e] = entry.altPages[i];
+        if (pq.start <= e && pq.end >= s) return 'alt';
+      }
+    }
+    return '';
+  }
+
+  /**
+   * Checks whether a single hydrated TOC entry matches one search keyword
+   * (exact substring, English singular/plural stem, cross-script phonetic key,
+   * or overlapping printed/alternate-edition page range).
+   */
+  function tocEntryMatchesKeyword(entry, rawKw, normKw, parserOverride, opts) {
     const P = parserOverride || Parser;
     if (!entry || !normKw) return false;
     if (entry.normText.includes(normKw)) return true;
+
+    const pq = parsePageQueryToken(rawKw || normKw);
+    if (pq && (pq.explicit || (opts && opts.allowPageRange)) && matchTocPageRangeKind(entry, pq)) {
+      return true;
+    }
 
     const stemKw = stemEnglishWord(normKw);
     if (stemKw && stemKw !== normKw && entry.normText.includes(stemKw)) return true;
@@ -213,34 +301,69 @@
       if (!metaMatchedFlags || !metaMatchedFlags[i]) unmatchedIdx.push(i);
     }
 
+    // Allow bare numeric tokens (e.g. `278` in `TAS vol 1 278`) to match printed page spans
+    // once at least one query term already matched the book's metadata, or when prefixed by `p.`/`pp.`.
+    const hasMetaAnchor = Array.isArray(metaMatchedFlags) && metaMatchedFlags.some(Boolean);
+    const isMarker = new Array(normKeywords.length).fill(false);
+    const pageTokens = new Array(normKeywords.length).fill(null);
+    for (let i = 0; i < normKeywords.length; i++) {
+      pageTokens[i] = parsePageQueryToken(rawKeywords[i] || normKeywords[i]);
+      if (i + 1 < normKeywords.length && isPagePrefixToken(normKeywords[i], rawKeywords[i + 1])) {
+        isMarker[i] = true;
+      }
+    }
+
     // Precompute per-keyword frequency across this book's TOC so rare specific terms
     // (e.g. "Tiruvalla") outrank generic terms (e.g. "inscriptions") within a volume.
     const kwDf = new Array(normKeywords.length).fill(0);
     const entryMatches = new Array(tocEntries.length);
+    const entryWeights = new Array(tocEntries.length);
     for (let e = 0; e < tocEntries.length; e++) {
       const entry = tocEntries[e];
-      const flags = new Array(normKeywords.length);
+      const flags = new Array(normKeywords.length).fill(false);
+      const weights = new Array(normKeywords.length).fill(1);
       for (let i = 0; i < normKeywords.length; i++) {
-        const hit = tocEntryMatchesKeyword(entry, rawKeywords[i], normKeywords[i], parserOverride);
+        if (isMarker[i]) continue;
+        const allowPageRange = hasMetaAnchor || (i > 0 && isMarker[i - 1]);
+        const hit = tocEntryMatchesKeyword(entry, rawKeywords[i], normKeywords[i], parserOverride, {
+          allowPageRange,
+        });
         flags[i] = hit;
-        if (hit) kwDf[i]++;
+        if (hit) {
+          kwDf[i]++;
+          if (pageTokens[i] && allowPageRange && !entry.normText.includes(normKeywords[i])) {
+            if (matchTocPageRangeKind(entry, pageTokens[i]) === 'alt') {
+              weights[i] = 0.75;
+            }
+          }
+        }
+      }
+      for (let i = 0; i < normKeywords.length; i++) {
+        if (isMarker[i] && flags[i + 1]) {
+          flags[i] = true;
+          weights[i] = 0;
+          kwDf[i]++;
+        }
       }
       entryMatches[e] = flags;
+      entryWeights[e] = weights;
     }
 
     // Score every TOC entry by unmatched count, specificity (IDF), and total matches
     const scored = [];
     for (let e = 0; e < tocEntries.length; e++) {
       const flags = entryMatches[e];
+      const weights = entryWeights[e];
       let unmatchedHits = 0;
       let totalHits = 0;
       let specificity = 0;
       for (let i = 0; i < normKeywords.length; i++) {
         if (flags[i]) {
-          totalHits++;
-          const idf = 1 / Math.max(1, kwDf[i]);
+          const w = weights[i];
+          totalHits += w > 0 ? 1 : 0;
+          const idf = w / Math.max(1, kwDf[i]);
           if (!metaMatchedFlags || !metaMatchedFlags[i]) {
-            unmatchedHits++;
+            unmatchedHits += w > 0 ? 1 : 0;
             specificity += idf * 2;
           } else {
             specificity += idf * 0.5;
@@ -598,6 +721,8 @@
   return {
     stemEnglishWord,
     expandQueryVariants,
+    parsePageQueryToken,
+    formatTocAltPages,
     hydrateTocIndex,
     tocEntryMatchesKeyword,
     evaluateTocForKeywords,

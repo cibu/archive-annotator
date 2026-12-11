@@ -8378,6 +8378,16 @@ a.retrieval-error-url:hover {
   white-space: nowrap;
   flex-shrink: 0;
 }
+.toc-hit-alt,
+.modal-contents-alt {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.88em;
+  font-weight: 400;
+  color: var(--mute);
+  margin-left: 5px;
+  white-space: nowrap;
+}
 
 .toc-hit-title {
   min-width: 0;

@@ -18,7 +18,7 @@ Output schema (`data/toc_index.json`):
     "entryCount": M,
     "books": {
       "ia:<sourceId>": [
-        { "t": "<section title>", "p": "<printed page>", "l": <1-based leaf> }
+        { "t": "<section title>", "p": "<printed page>", "l": <1-based leaf>, "pe": <optional end page>, "ap": [[<alt start>, <alt end>]] }
       ]
     }
   }
@@ -32,6 +32,7 @@ import os
 import re
 import socket
 import ssl
+import sys
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -64,7 +65,29 @@ def fetch_bytes(url: str, timeout: int = 18, headers_extra: dict | None = None) 
 # Each entry is (title, printed_page_int_or_str, optional_fallback_leaf).
 # ---------------------------------------------------------------------------
 
-TAS_VOL1_TOC = [
+def build_paired_edition_toc(
+    base_rows: list[tuple[str, int]],
+    alt_starts: list[int],
+    primary_end: int,
+    alt_end: int,
+    swap: bool = False,
+) -> list[dict]:
+  """Builds curated TOC rows with inclusive end page (`pe`) and paired edition range (`ap`)."""
+  prim_starts = [p for _, p in base_rows]
+  if swap:
+    prim_starts, alt_starts = alt_starts, prim_starts
+    primary_end, alt_end = alt_end, primary_end
+  rows = []
+  for i, (title, _) in enumerate(base_rows):
+    ps = prim_starts[i]
+    pe = prim_starts[i + 1] - 1 if i + 1 < len(prim_starts) else primary_end
+    as_ = alt_starts[i]
+    ae = alt_starts[i + 1] - 1 if i + 1 < len(alt_starts) else alt_end
+    rows.append({"t": title, "p": ps, "pe": pe, "ap": [[as_, ae]]})
+  return rows
+
+
+_TAS_VOL1_BASE = [
     ("I. Three Inscriptions of Ko-kKarunandadakkar (Huzur Office & Tiruvidaikkodu)", 1),
     ("II. The Huzur Office Plate of Vikramaditya-Varaguna", 17),
     ("III. Inscription of the Ninth Year of Parantaka-Pandya at Kanyakumari", 23),
@@ -74,14 +97,23 @@ TAS_VOL1_TOC = [
     ("VII. Trivandrum Museum Stone Inscription of Maranjadaiyan", 153),
     ("VIII. Six Chola Inscriptions at Kanyakumari", 160),
     ("IX. Three Sanskrit Inscriptions of Adityavarman alias Sarvanganatha", 171),
-    ("X. Three Inscriptions of Vira Ravi Ravivarman", 178),
-    ("XI. The Fort at Pallippuram (Oldest European Building in India)", 184),
-    ("XII. Two Inscriptions of Vikramaditya-Varaguna (Paliyam Plates)", 187),
+    ("X. Three Inscriptions of Vira Ravi Ravivarman", 175),
+    ("XI. The Fort at Pallippuram (Oldest European Building in India)", 181),
+    ("XII. Two Inscriptions of Vikramaditya-Varaguna (Paliyam Plates of the Vrishni-Kula)", 187),
     ("XIII. The Tirupparappu Fragmentary Copper-Plate Inscription", 196),
     ("XIV. Some Chola Inscriptions & Evolution of the Tamil-Grantha Alphabet", 201),
     ("XV. Some Later Pandya Inscriptions (Continued)", 251),
     ("XVI. Specimens of Vatteluttu Inscriptions", 283),
 ]
+# Printed starting pages from the 1988 Dept. of Cultural Publications reprint
+# (tdl.11218-travancore-archaeological-series-vol-1, scan leaf 8 List of Inscriptions).
+_TAS_VOL1_1988_STARTS = [15, 41, 49, 61, 81, 87, 227, 239, 251, 257, 265, 275, 291, 299, 361, 395]
+TAS_VOL1_TOC = build_paired_edition_toc(_TAS_VOL1_BASE, _TAS_VOL1_1988_STARTS, 303, 431)
+TAS_VOL1_1988_TOC = build_paired_edition_toc(_TAS_VOL1_BASE, _TAS_VOL1_1988_STARTS, 303, 431, swap=True)
+RETIRED_CURATED_KEYS = {
+    # Misbound DLI copy: Vol. I title page + contents bound over Vol. II body.
+    "ia:in.ernet.dli.2015.367520",
+}
 
 TAS_VOL2_P12_TOC = [
     ("No. 1. Suchindram Inscription of the 15th Year of Rajaraja I", 1),
@@ -265,9 +297,27 @@ MALABAR_MANUAL_VOL2_TOC = [
 # Map each IA sourceId to its curated TOC + optional manual leaf calibration anchor
 # (printed_page -> exact 1-based leaf) for scans whose _scandata.xml lacks <pageNumber>.
 CURATED_BOOK_SPECS = [
-    # TAS Vol. I
-    ("ia:in.ernet.dli.2015.367520", TAS_VOL1_TOC, {2: 7, 184: 220}),
-    ("ia:acl-fts-00568-travancore-archaeological-series-1913", TAS_VOL1_TOC, None),
+    # TAS Vol. I (1910 to 1913 original complete copy, 1988 reprint, Parts VII to XVI, standalone No. XII)
+    (
+        "ia:acl-fts-00568-travancore-archaeological-series-1913",
+        TAS_VOL1_TOC,
+        {1: 6, 17: 28, 23: 32, 31: 41, 39: 61, 41: 65, 153: 198, 160: 207, 171: 218, 175: 223, 181: 229, 187: 236, 196: 247, 201: 253, 251: 304, 283: 337},
+    ),
+    (
+        "ia:tdl.11218-travancore-archaeological-series-vol-1",
+        TAS_VOL1_1988_TOC,
+        {15: 13, 275: 272},
+    ),
+    (
+        "ia:in.ernet.dli.2015.367517",
+        TAS_VOL1_TOC[6:],
+        {153: 3, 160: 13, 171: 25, 175: 29, 181: 35, 187: 43, 196: 54, 201: 61, 251: 112, 283: 149},
+    ),
+    (
+        "ia:dlyi_travancore-archaeological-series-no-xii-two-inscriptions-of-vikramaditya-va",
+        [TAS_VOL1_TOC[11]],
+        {187: 5},
+    ),
     # TAS Vol. II, Parts I & II
     ("ia:tmuw_travancore-archaeological-series-volume-ii-by-t-a-gopinatha-rao-archaeology", TAS_VOL2_P12_TOC, {1: 4, 31: 50, 60: 95, 85: 140}),
     # TAS Vol. II, Part III (Huzur Plates of Tiruvalla)
@@ -309,33 +359,103 @@ CURATED_BOOK_SPECS = [
 ]
 
 
+def _lis_indices(values: list[int], strict: bool) -> set[int]:
+  """Returns indices of a longest increasing (or non-decreasing when strict=False) subsequence."""
+  n = len(values)
+  if n < 2:
+    return set(range(n))
+  tails: list[int] = []
+  tail_idx: list[int] = []
+  prev = [-1] * n
+  for i, val in enumerate(values):
+    lo, hi = 0, len(tails)
+    while lo < hi:
+      mid = (lo + hi) // 2
+      if (tails[mid] < val) if strict else (tails[mid] <= val):
+        lo = mid + 1
+      else:
+        hi = mid
+    if lo > 0:
+      prev[i] = tail_idx[lo - 1]
+    if lo == len(tails):
+      tails.append(val)
+      tail_idx.append(i)
+    else:
+      tails[lo] = val
+      tail_idx[lo] = i
+  kept: set[int] = set()
+  cur = tail_idx[-1]
+  while cur != -1:
+    kept.add(cur)
+    cur = prev[cur]
+  return kept
+
+
+def filter_monotonic_page_map(raw_pairs: list[tuple[int, int]]) -> dict[int, int]:
+  """Filters out-of-sequence scandata (printed_page, leaf) pairs into a strictly increasing map."""
+  dedup: dict[int, int] = {}
+  if len(raw_pairs) >= 5:
+    offsets = sorted(lf - pn for pn, lf in raw_pairs)
+    med_off = offsets[len(offsets) // 2]
+    for pn, lf in raw_pairs:
+      if abs((lf - pn) - med_off) <= 45 and pn not in dedup:
+        dedup[pn] = lf
+  else:
+    for pn, lf in raw_pairs:
+      if pn not in dedup:
+        dedup[pn] = lf
+  pts = sorted(dedup.items())
+  keep = _lis_indices([lf for _, lf in pts], strict=True)
+  return {pn: lf for i, (pn, lf) in enumerate(pts) if i in keep}
+
+
+def enforce_monotonic_toc(
+    entries: list[dict], label: str = "", drop_regressions: bool = False
+) -> list[dict]:
+  """Guards against backwards leaf jumps while permitting one front/appendix reset (p <= 10)."""
+  if len(entries) < 2:
+    return list(entries)
+  segments: list[list[dict]] = [[]]
+  last_p: int | None = None
+  resets = 0
+  for entry in entries:
+    p_str = str(entry.get("p") or "").strip()
+    p_int = int(p_str) if p_str.isdigit() else None
+    if (
+        p_int is not None
+        and last_p is not None
+        and p_int <= 10
+        and last_p - p_int > 15
+        and resets < 1
+    ):
+      resets += 1
+      segments.append([])
+    segments[-1].append(entry)
+    if p_int is not None:
+      last_p = p_int
+
+  cleaned: list[dict] = []
+  for seg in segments:
+    keep = _lis_indices([int(e.get("l") or 1) for e in seg], strict=False)
+    for i, entry in enumerate(seg):
+      if i not in keep:
+        if label:
+          print(
+              f"  [warn] non-monotonic TOC leaf in {label}: {entry.get('t')!r} (leaf {entry.get('l')})",
+              file=sys.stderr,
+          )
+        if drop_regressions:
+          continue
+      cleaned.append(entry)
+  return cleaned
+
+
 def load_scandata_page_map(ia_id: str) -> tuple[dict[int, int], int]:
   """Returns ({printed_page_int: 1-based leaf}, total_leaves) from IA _scandata.xml."""
   try:
     meta = json.loads(fetch_bytes(f"https://archive.org/metadata/{ia_id}", timeout=14).decode())
-    files = meta.get("files", [])
-    scan_f = next((f["name"] for f in files if f.get("name", "").endswith("_scandata.xml")), None)
-    total_leaves = int((meta.get("metadata") or {}).get("imagecount") or 0)
-    if not scan_f:
-      return {}, total_leaves
-    raw = fetch_bytes(
-        f"https://archive.org/download/{ia_id}/{urllib.parse.quote(scan_f)}", timeout=16
-    )
-    root = ET.fromstring(raw)
-    page_map: dict[int, int] = {}
-    max_leaf = 0
-    for pg in root.iter("page"):
-      ln = pg.attrib.get("leafNum")
-      if ln and ln.isdigit():
-        leaf1 = int(ln) + 1
-        if leaf1 > max_leaf:
-          max_leaf = leaf1
-        pn = (pg.findtext("pageNumber") or "").strip()
-        if pn.isdigit():
-          p_int = int(pn)
-          if p_int > 0 and p_int not in page_map:
-            page_map[p_int] = leaf1
-    return page_map, max(total_leaves, max_leaf)
+    page_map, _, total_leaves = load_ia_scandata_info(ia_id, meta)
+    return page_map, total_leaves
   except Exception:
     return {}, 0
 
@@ -347,13 +467,12 @@ def map_printed_to_leaf(
     total_leaves: int,
 ) -> int:
   """Maps a printed page number to an exact 1-based scan leaf using piecewise interpolation."""
-  # Prefer _scandata.xml exact hit, then merge manual anchors for books without scandata numbers.
+  # Start with strictly monotonic scandata numbers, letting verified manual anchors win conflicts.
   combined: dict[int, int] = {}
-  if anchors:
-    combined.update(anchors)
-  # Only overlay scandata when it looks sane (leaves strictly increasing with page numbers)
   if len(page_map) >= 4:
     combined.update(page_map)
+  if anchors:
+    combined.update(anchors)
 
   if printed_page in combined:
     leaf = combined[printed_page]
@@ -388,7 +507,20 @@ def calibrate_curated_book(spec):
   page_map, total_leaves = load_scandata_page_map(ia_id)
   calibrated = []
   for row in raw_entries:
-    if len(row) == 3:
+    if isinstance(row, dict):
+      p_val = row["p"]
+      leaf = (
+          max(1, min(total_leaves, int(row["l"])) if total_leaves else int(row["l"]))
+          if "l" in row
+          else map_printed_to_leaf(int(p_val), page_map, anchors, total_leaves)
+      )
+      out_row = {"t": row["t"], "p": str(p_val), "l": leaf}
+      if row.get("pe") is not None:
+        out_row["pe"] = int(row["pe"])
+      if row.get("ap"):
+        out_row["ap"] = row["ap"]
+      calibrated.append(out_row)
+    elif len(row) == 3:
       title, printed_str, fixed_leaf = row
       leaf = max(1, min(total_leaves, fixed_leaf) if total_leaves else fixed_leaf)
       calibrated.append({"t": title, "p": str(printed_str), "l": leaf})
@@ -396,6 +528,7 @@ def calibrate_curated_book(spec):
       title, printed_int = row
       leaf = map_printed_to_leaf(int(printed_int), page_map, anchors, total_leaves)
       calibrated.append({"t": title, "p": str(printed_int), "l": leaf})
+  enforce_monotonic_toc(calibrated, label=item_key, drop_regressions=False)
   return item_key, calibrated, len(page_map), total_leaves
 
 
@@ -527,19 +660,7 @@ def load_ia_scandata_info(
         if p_int > 0:
           raw_pairs.append((p_int, leaf1))
 
-    # Reject stray/out-of-sequence scandata page numbers (e.g. a back-of-book
-    # publisher catalogue page numbered "3" at leaf 722) via median offset check.
-    page_map: dict[int, int] = {}
-    if len(raw_pairs) >= 5:
-      offsets = sorted(lf - pn for pn, lf in raw_pairs)
-      med_off = offsets[len(offsets) // 2]
-      for pn, lf in raw_pairs:
-        if abs((lf - pn) - med_off) <= 45 and pn not in page_map:
-          page_map[pn] = lf
-    else:
-      for pn, lf in raw_pairs:
-        if pn not in page_map:
-          page_map[pn] = lf
+    page_map = filter_monotonic_page_map(raw_pairs)
     return page_map, sorted(contents_leaves), max(total_leaves, max_leaf)
   except Exception:
     return {}, [], total_leaves
@@ -624,15 +745,19 @@ def extract_auto_toc_for_ia(ia_id: str) -> tuple[str, list[dict]]:
     if not entries:
       return f"ia:{ia_id}", []
 
-    out = [
-        {
-            "t": t,
-            "p": str(p),
-            "l": map_printed_to_leaf(p, page_map, None, total_leaves),
-        }
-        for t, p in entries[:55]
-    ]
-    return f"ia:{ia_id}", out
+    out = enforce_monotonic_toc(
+        [
+            {
+                "t": t,
+                "p": str(p),
+                "l": map_printed_to_leaf(p, page_map, None, total_leaves),
+            }
+            for t, p in entries[:55]
+        ],
+        label=f"ia:{ia_id}",
+        drop_regressions=True,
+    )
+    return f"ia:{ia_id}", out if len(out) >= 3 else []
   except Exception:
     return f"ia:{ia_id}", []
 
@@ -686,12 +811,18 @@ def extract_iiif_structures_toc(item: dict) -> tuple[str, list[dict]]:
 
 
 def main() -> None:
+  curated_only = "--curated-only" in sys.argv
   with open(EXT_CATALOG_PATH, encoding="utf-8") as f:
     ext = json.load(f)
   items = ext.get("items", [])
   ext_keys = {f"{it['source']}:{it['sourceId']}" for it in items}
 
   books: dict[str, list[dict]] = {}
+  curated_keys = {spec[0] for spec in CURATED_BOOK_SPECS}
+  existing_books: dict[str, list[dict]] = {}
+  if curated_only and os.path.exists(OUTPUT_PATH):
+    with open(OUTPUT_PATH, encoding="utf-8") as f:
+      existing_books = (json.load(f).get("books") or {})
 
   # 1. Calibrate verified curated fallback volumes present in our catalog
   active_curated = [spec for spec in CURATED_BOOK_SPECS if spec[0] in ext_keys]
@@ -702,56 +833,65 @@ def main() -> None:
         books[item_key] = entries
         print(f"  [curated] {item_key}: {len(entries)} entries (scandata={sc_count}, leaves={total_l})")
 
-  # 2. Generic catalog-wide TOC extraction across ALL multi-page IA volumes
-  #    (series- and keyword-agnostic: prioritizes multi-volume works and 80-800pp
-  #     reference volumes over 1000pp unrelated catalogues).
-  title_prefix_counts: dict[str, int] = {}
-  for it in items:
-    if it.get("source") == "ia":
+  if curated_only:
+    for k, v in existing_books.items():
+      if k in books or k in curated_keys or k in RETIRED_CURATED_KEYS or k not in ext_keys:
+        continue
+      cleaned = enforce_monotonic_toc(v, label=k, drop_regressions=True)
+      if cleaned:
+        books[k] = cleaned
+  else:
+    # 2. Generic catalog-wide TOC extraction across ALL multi-page IA volumes
+    #    (series- and keyword-agnostic: prioritizes multi-volume works and 80-800pp
+    #     reference volumes over 1000pp unrelated catalogues).
+    title_prefix_counts: dict[str, int] = {}
+    for it in items:
+      if it.get("source") == "ia":
+        stem = re.sub(r"[\s,:\-–—]+(?:vol(?:ume)?s?\.?|parts?\.?|pt\.?|no\.?)\b.*$", "", str(it.get("title") or ""), flags=re.I).strip().lower()
+        if len(stem) >= 6:
+          title_prefix_counts[stem] = title_prefix_counts.get(stem, 0) + 1
+
+    def ia_priority(it: dict) -> tuple[int, int]:
       stem = re.sub(r"[\s,:\-–—]+(?:vol(?:ume)?s?\.?|parts?\.?|pt\.?|no\.?)\b.*$", "", str(it.get("title") or ""), flags=re.I).strip().lower()
-      if len(stem) >= 6:
-        title_prefix_counts[stem] = title_prefix_counts.get(stem, 0) + 1
+      in_series = 1 if title_prefix_counts.get(stem, 0) >= 2 else 0
+      pp = int(it.get("pageCount") or 220)
+      in_sweet_spot = 1 if 80 <= pp <= 750 else 0
+      return (-in_series, -in_sweet_spot, -min(pp, 700))
 
-  def ia_priority(it: dict) -> tuple[int, int]:
-    stem = re.sub(r"[\s,:\-–—]+(?:vol(?:ume)?s?\.?|parts?\.?|pt\.?|no\.?)\b.*$", "", str(it.get("title") or ""), flags=re.I).strip().lower()
-    in_series = 1 if title_prefix_counts.get(stem, 0) >= 2 else 0
-    pp = int(it.get("pageCount") or 220)
-    in_sweet_spot = 1 if 80 <= pp <= 750 else 0
-    return (-in_series, -in_sweet_spot, -min(pp, 700))
-
-  ia_candidates = [
-      it for it in items
-      if it.get("source") == "ia"
-      and f"ia:{it['sourceId']}" not in books
-      and not str(it.get("sourceId", "")).startswith("bub_gb_")
-      and (it.get("pageCount") is None or int(it.get("pageCount") or 0) >= 50)
-  ]
-  ia_candidates.sort(key=ia_priority)
-  ia_ids = [it["sourceId"] for it in ia_candidates[:260]]
-  print(f"Generically scanning {len(ia_ids)} multi-page IA volumes for Tables of Contents...")
-  auto_ok = 0
-  with ThreadPoolExecutor(max_workers=16) as ex:
-    for item_key, entries in ex.map(extract_auto_toc_for_ia, ia_ids):
-      if entries:
-        books[item_key] = entries
-        auto_ok += 1
-        print(f"  [auto-ia] {item_key}: {len(entries)} entries")
-  print(f"  -> Auto-extracted TOCs from {auto_ok} IA volumes.")
-
-  # 3. Generic IIIF `structures` range extraction across Wellcome/BSB/EAP/Tuebingen
-  iiif_candidates = [
-      it for it in items
-      if it.get("source") in ("wc", "bsb", "tueb", "eap")
-      and it.get("manifestUrl")
-      and f"{it['source']}:{it['sourceId']}" not in books
-  ]
-  if iiif_candidates:
-    print(f"Scanning {len(iiif_candidates)} IIIF manifests for native `structures` TOCs...")
-    with ThreadPoolExecutor(max_workers=8) as ex:
-      for item_key, entries in ex.map(extract_iiif_structures_toc, iiif_candidates):
+    ia_candidates = [
+        it for it in items
+        if it.get("source") == "ia"
+        and f"ia:{it['sourceId']}" not in books
+        and f"ia:{it['sourceId']}" not in RETIRED_CURATED_KEYS
+        and not str(it.get("sourceId", "")).startswith("bub_gb_")
+        and (it.get("pageCount") is None or int(it.get("pageCount") or 0) >= 50)
+    ]
+    ia_candidates.sort(key=ia_priority)
+    ia_ids = [it["sourceId"] for it in ia_candidates[:260]]
+    print(f"Generically scanning {len(ia_ids)} multi-page IA volumes for Tables of Contents...")
+    auto_ok = 0
+    with ThreadPoolExecutor(max_workers=16) as ex:
+      for item_key, entries in ex.map(extract_auto_toc_for_ia, ia_ids):
         if entries:
           books[item_key] = entries
-          print(f"  [iiif]    {item_key}: {len(entries)} entries")
+          auto_ok += 1
+          print(f"  [auto-ia] {item_key}: {len(entries)} entries")
+    print(f"  -> Auto-extracted TOCs from {auto_ok} IA volumes.")
+
+    # 3. Generic IIIF `structures` range extraction across Wellcome/BSB/EAP/Tuebingen
+    iiif_candidates = [
+        it for it in items
+        if it.get("source") in ("wc", "bsb", "tueb", "eap")
+        and it.get("manifestUrl")
+        and f"{it['source']}:{it['sourceId']}" not in books
+    ]
+    if iiif_candidates:
+      print(f"Scanning {len(iiif_candidates)} IIIF manifests for native `structures` TOCs...")
+      with ThreadPoolExecutor(max_workers=8) as ex:
+        for item_key, entries in ex.map(extract_iiif_structures_toc, iiif_candidates):
+          if entries:
+            books[item_key] = entries
+            print(f"  [iiif]    {item_key}: {len(entries)} entries")
 
   entry_count = sum(len(v) for v in books.values())
   payload = {

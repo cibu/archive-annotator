@@ -1199,4 +1199,57 @@ check('ScanFilters adjustment history, Copy previous picker, and diff summary ha
   assert.ok(priorOnEap && priorOnEap.itemId === 'ia:1' && priorOnEap.adj.clarity === 45);
 });
 
+check('ContentSearch matches printed page spans and cross-edition concordance ranges without noisy bare-number hits', () => {
+  assert.deepEqual(ContentSearch.parsePageQueryToken('278'), { start: 278, end: 278, explicit: false });
+  assert.deepEqual(ContentSearch.parsePageQueryToken('p.278'), { start: 278, end: 278, explicit: true });
+  assert.deepEqual(ContentSearch.parsePageQueryToken('pp. 278–282'), { start: 278, end: 282, explicit: true });
+  assert.equal(ContentSearch.parsePageQueryToken('1988'), null, 'bare publication year must not parse as a page');
+  assert.equal(ContentSearch.parsePageQueryToken('282-278'), null, 'inverted range must be rejected');
+
+  const map = ContentSearch.hydrateTocIndex({
+    books: {
+      'ia:orig': [
+        { t: 'XII. Two Inscriptions of Vikramaditya-Varaguna (Paliyam Plates of the Vrishni-Kula)', p: '187', pe: 195, l: 236, ap: [[275, 290]] },
+        { t: 'XV. Some Later Pandya Inscriptions (Continued)', p: '251', pe: 282, l: 304, ap: [[361, 394]] },
+      ],
+      'ia:reprint': [
+        { t: 'XII. Two Inscriptions of Vikramaditya-Varaguna (Paliyam Plates of the Vrishni-Kula)', p: '275', pe: 290, l: 272, ap: [[187, 195]] },
+        { t: 'XIII. The Tirupparappu Fragmentary Copper-Plate Inscription', p: '291', l: 288 },
+      ],
+    },
+  }, P);
+
+  const orig = map.get('ia:orig');
+  const rep = map.get('ia:reprint');
+  assert.equal(ContentSearch.formatTocAltPages(rep[0]), 'alt. ed. pp. 187 to 195');
+  assert.equal(ContentSearch.formatTocAltPages(rep[1]), '');
+
+  // Reprint matches 278, p. 278, and pp. 278-282 directly on Part XII
+  const rBare = ContentSearch.evaluateTocForKeywords(rep, ['TAS', 'vol', '1', '278'], ['tas', 'vol', '1', '278'], [true, true, true, false], P);
+  assert.equal(rBare.matched, true);
+  assert.equal(rBare.hits.length, 1);
+  assert.equal(rBare.hits[0].leaf, 272);
+
+  const rRange = ContentSearch.evaluateTocForKeywords(rep, ['TAS', 'vol', '1', 'pp', '278-282'], ['tas', 'vol', '1', 'pp', '278-282'], [true, true, true, false, false], P);
+  assert.equal(rRange.matched, true);
+  assert.equal(rRange.hits[0].leaf, 272);
+
+  const rPrefixed = ContentSearch.evaluateTocForKeywords(rep, ['TAS', 'vol', '1', 'p', '189'], ['tas', 'vol', '1', 'p', '189'], [true, true, true, false, false], P);
+  assert.equal(rPrefixed.matched, true);
+  assert.equal(rPrefixed.hits[0].leaf, 272);
+
+  // Original edition ranks its primary span (No. XV, pp. 251 to 282) ahead of alternate-edition No. XII (1988 pp. 275 to 290)
+  const oBoth = ContentSearch.evaluateTocForKeywords(orig, ['TAS', 'vol', '1', '278'], ['tas', 'vol', '1', '278'], [true, true, true, false], P);
+  assert.equal(oBoth.matched, true);
+  assert.deepEqual(oBoth.hits.map((h) => h.leaf), [304, 236]);
+
+  // Bare unanchored number without any metadata match must NOT trigger a page-range hit
+  const unanchored = ContentSearch.evaluateTocForKeywords(rep, ['278'], ['278'], [false], P);
+  assert.equal(unanchored.matched, false);
+
+  // In-book Contents drawer explicitly opts in with allowPageRange: true
+  assert.equal(ContentSearch.tocEntryMatchesKeyword(rep[0], '278', '278', P, { allowPageRange: true }), true);
+  assert.equal(ContentSearch.tocEntryMatchesKeyword(rep[0], '278', '278', P), false);
+});
+
 console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);

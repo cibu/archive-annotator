@@ -5148,7 +5148,10 @@
     const itemsHtml = shown
       .map((sec) => {
         const pageLbl = sec.printedPage ? `p. ${sec.printedPage}` : `leaf ${sec.leaf}`;
-        return `<button type="button" class="toc-hit-btn" data-open-toc-item="${escapeHtml(itemId)}" data-open-toc-leaf="${sec.leaf}" title="Open directly to ${escapeHtml(pageLbl)} · ${escapeHtml(sec.title)}"><span class="toc-hit-arrow" aria-hidden="true">↳</span><span class="toc-hit-page">${escapeHtml(pageLbl)}</span><span class="toc-hit-title">${formatHighlightedScriptHtml(sec.title, hlTerms)}</span></button>`;
+        const altLbl = ContentSearch && ContentSearch.formatTocAltPages ? ContentSearch.formatTocAltPages(sec) : '';
+        const altHtml = altLbl ? `<span class="toc-hit-alt">(${escapeHtml(altLbl)})</span>` : '';
+        const tipLbl = altLbl ? `${pageLbl}, ${altLbl}` : pageLbl;
+        return `<button type="button" class="toc-hit-btn" data-open-toc-item="${escapeHtml(itemId)}" data-open-toc-leaf="${sec.leaf}" title="Open directly to ${escapeHtml(tipLbl)} · ${escapeHtml(sec.title)}"><span class="toc-hit-arrow" aria-hidden="true">↳</span><span class="toc-hit-page">${escapeHtml(pageLbl)}</span><span class="toc-hit-title">${formatHighlightedScriptHtml(sec.title, hlTerms)}${altHtml}</span></button>`;
       })
       .join('');
     const extraHtml =
@@ -16590,8 +16593,11 @@
       return list
         .map((sec) => {
           const pgLbl = sec.printedPage ? `p. ${sec.printedPage}` : `leaf ${sec.leaf}`;
+          const altLbl = ContentSearch && ContentSearch.formatTocAltPages ? ContentSearch.formatTocAltPages(sec) : '';
+          const altHtml = altLbl ? `<span class="modal-contents-alt">(${escapeHtml(altLbl)})</span>` : '';
+          const tipLbl = altLbl ? `${pgLbl}, ${altLbl}` : pgLbl;
           const isMatch = matchedTocLeaves.has(sec.leaf);
-          return `<button type="button" class="modal-contents-item${isMatch ? ' is-match' : ''}" data-contents-leaf="${sec.leaf}" title="Jump to scan page ${sec.leaf} (${escapeHtml(pgLbl)})"><span class="modal-contents-page">${escapeHtml(pgLbl)}</span><span class="modal-contents-label">${formatScriptHtml(sec.title)}</span></button>`;
+          return `<button type="button" class="modal-contents-item${isMatch ? ' is-match' : ''}" data-contents-leaf="${sec.leaf}" title="Jump to scan page ${sec.leaf} (${escapeHtml(tipLbl)})"><span class="modal-contents-page">${escapeHtml(pgLbl)}</span><span class="modal-contents-label">${formatScriptHtml(sec.title)}${altHtml}</span></button>`;
         })
         .join('');
     };
@@ -16785,10 +16791,20 @@
             return;
           }
           const terms = raw.split(/\s+/).filter(Boolean);
+          const effective = terms.filter((t, i) => {
+            const nt = t.replace(/\.+$/, '').toLowerCase();
+            return !(
+              (nt === 'p' || nt === 'pp') &&
+              i + 1 < terms.length &&
+              ContentSearch &&
+              ContentSearch.parsePageQueryToken(terms[i + 1])
+            );
+          });
+          const activeTerms = effective.length ? effective : terms;
           const filtered = entries.filter((sec) =>
-            terms.every((t) =>
+            activeTerms.every((t) =>
               ContentSearch
-                ? ContentSearch.tocEntryMatchesKeyword(sec, t, P.normalizeSearchText(t), P)
+                ? ContentSearch.tocEntryMatchesKeyword(sec, t, P.normalizeSearchText(t), P, { allowPageRange: true })
                 : (sec.normText || P.normalizeSearchText(sec.title)).includes(P.normalizeSearchText(t))
             )
           );
