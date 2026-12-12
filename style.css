@@ -8375,6 +8375,43 @@ a.retrieval-error-url:hover {
   color: #f3c16c;
 }
 
+.modal-copy-q-tag {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 500;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--teal) 14%, transparent);
+  color: var(--teal-d);
+}
+
+.modal-copy-q-tag.is-bw {
+  background: color-mix(in srgb, var(--mute) 18%, transparent);
+  color: var(--ink-soft);
+}
+
+.modal-copy-btn.is-active .modal-copy-q-tag,
+.modal-copy-btn.is-active .modal-copy-q-tag.is-bw {
+  background: rgba(255, 255, 255, 0.2);
+  color: var(--on-accent);
+}
+
+[data-theme="dark"] .modal-copy-q-tag {
+  background: rgba(94, 186, 174, 0.18);
+  color: #8fd4cb;
+}
+
+[data-theme="dark"] .modal-copy-q-tag.is-bw {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ink-soft);
+}
+
+.meta-q-alt-link {
+  margin-left: 8px;
+  font-size: 0.8rem;
+  color: var(--mute);
+}
+
 /* ==========================================================================
    Section/TOC Matches, In-Modal Contents Drawer & Live "Search Inside Text"
    ========================================================================== */

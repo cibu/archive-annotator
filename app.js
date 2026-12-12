@@ -247,6 +247,7 @@
       pdfUrl: '',
       mirrors: [],
       ocr: (slug && GPURA_OCR_SUMMARY.get(slug)) || null,
+      scanQuality: 'hi',
       normTitle: P.normalizeSearchText(title + (altTitle ? ' ' + altTitle : '')),
       normAuthors: P.normalizeSearchText(authors.join(' ')),
       seriesInfo: P.extractSeriesInfo(title, id),
@@ -303,6 +304,7 @@
       pdfUrl: String(entry.pdfUrl || ''),
       mirrors: Array.isArray(entry.mirrors) ? entry.mirrors : [],
       ocr: entry.ocr && typeof entry.ocr === 'object' ? entry.ocr : null,
+      scanQuality: String(entry.q || entry.scanQuality || '').toLowerCase(),
       ephemeral: Boolean(entry.ephemeral),
       normTitle: P.normalizeSearchText(title + (altTitle ? ' ' + altTitle : '')),
       normAuthors: P.normalizeSearchText(authors.join(' ')),
@@ -1855,6 +1857,8 @@
     if (!Array.isArray(f.excludeSources)) f.excludeSources = [];
     if (!Array.isArray(f.ocr)) f.ocr = [];
     if (!Array.isArray(f.excludeOcr)) f.excludeOcr = [];
+    if (!Array.isArray(f.quality)) f.quality = [];
+    if (!Array.isArray(f.excludeQuality)) f.excludeQuality = [];
     if (typeof f.pagesMin !== 'number' || Number.isNaN(f.pagesMin)) f.pagesMin = null;
     if (typeof f.pagesMax !== 'number' || Number.isNaN(f.pagesMax)) f.pagesMax = null;
     if (!Array.isArray(f.excludeAuthors)) f.excludeAuthors = [];
@@ -1889,6 +1893,8 @@
         excludeSources: f.excludeSources,
         ocr: f.ocr,
         excludeOcr: f.excludeOcr,
+        quality: f.quality,
+        excludeQuality: f.excludeQuality,
         pagesMin: f.pagesMin,
         pagesMax: f.pagesMax,
         yearMin: f.yearMin,
@@ -1924,6 +1930,8 @@
     'xsrc',
     'ocr',
     'xocr',
+    'qual',
+    'xqual',
     'minp',
     'maxp',
     'from',
@@ -2000,6 +2008,15 @@
     const xocrStr = f.excludeOcr.join(',');
     if (xocrStr !== base.excludeOcr.join(',')) {
       params.set('xocr', xocrStr || 'none');
+    }
+
+    const qualStr = f.quality.join(',');
+    if (qualStr !== base.quality.join(',')) {
+      params.set('qual', qualStr || 'all');
+    }
+    const xqualStr = f.excludeQuality.join(',');
+    if (xqualStr !== base.excludeQuality.join(',')) {
+      params.set('xqual', xqualStr || 'none');
     }
 
     if (f.pagesMin !== base.pagesMin) {
@@ -2376,6 +2393,14 @@
       const v = params.get('xocr').trim();
       f.excludeOcr = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     }
+    if (params.has('qual')) {
+      const v = params.get('qual').trim();
+      f.quality = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
+    if (params.has('xqual')) {
+      const v = params.get('xqual').trim();
+      f.excludeQuality = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
     if (params.has('minp')) {
       const v = params.get('minp').trim();
       const n = parseInt(v, 10);
@@ -2509,6 +2534,11 @@
     if (ignoreFacet !== 'ocr') {
       if ((f.ocr.length > 0 || f.excludeOcr.length > 0) && P.matchesOcrFilter) {
         if (!P.matchesOcrFilter(item, f.ocr, f.excludeOcr)) return false;
+      }
+    }
+    if (ignoreFacet !== 'quality') {
+      if ((f.quality.length > 0 || f.excludeQuality.length > 0) && P.matchesScanQualityFilter) {
+        if (!P.matchesScanQualityFilter(item, f.quality, f.excludeQuality)) return false;
       }
     }
     if (ignoreFacet !== 'pages') {
@@ -2708,6 +2738,9 @@
         const sa = state.relevanceScores.get(String(a.id)) || 0;
         const sb = state.relevanceScores.get(String(b.id)) || 0;
         if (sa !== sb) cmp = (sa - sb) * dir;
+        else if (P.getScanQualityRank) {
+          cmp = P.getScanQualityRank(a) - P.getScanQualityRank(b);
+        }
       } else if (sortBy === 'title') {
         cmp = a.displayTitle.localeCompare(b.displayTitle, 'ml') * dir;
       } else if (sortBy === 'author') {
@@ -3368,6 +3401,32 @@
       );
     }
 
+    if (f.quality.length > 0) {
+      const labels = P.SCAN_QUALITY_LABELS || {};
+      const names = f.quality.map((qk) => labels[qk] || qk).join(' + ');
+      addChip('Scan quality', names, () => {
+        f.quality = [];
+        if (f.excludeQuality.length === 0) state.chartAnchoredFacets.delete('quality');
+        executeFilter(true);
+      });
+    }
+
+    for (const exQ of f.excludeQuality) {
+      const labels = P.SCAN_QUALITY_LABELS || {};
+      addChip(
+        'Exclude scan quality',
+        labels[exQ] || exQ,
+        () => {
+          f.excludeQuality = f.excludeQuality.filter((x) => x !== exQ);
+          if (f.quality.length === 0 && f.excludeQuality.length === 0) {
+            state.chartAnchoredFacets.delete('quality');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
     if (f.pagesMin !== null || f.pagesMax !== null) {
       let pageText = '';
       if (f.pagesMin !== null && f.pagesMax !== null) {
@@ -3748,6 +3807,10 @@
       state.chartAnchoredFacets.has('ocr') ||
       f.ocr.length > 0 ||
       f.excludeOcr.length > 0;
+    const hasQualityInteract =
+      state.chartAnchoredFacets.has('quality') ||
+      f.quality.length > 0 ||
+      f.excludeQuality.length > 0;
     const hasPagesInteract =
       state.chartAnchoredFacets.has('pages') ||
       f.pagesMin !== null ||
@@ -3948,6 +4011,56 @@
               state.chartAnchoredFacets.add('ocr');
             } else {
               state.chartAnchoredFacets.delete('ocr');
+            }
+            executeFilter(true);
+          },
+        });
+      }
+    }
+
+    // 2a-ter. Scan Quality -> 3-State Brushed Horizontal Bars
+    if (Array.isArray(P.SCAN_QUALITY_DEFS) && P.getItemScanQuality) {
+      const qSource = hasQualityInteract ? computePeerItems('quality') : matched;
+      const qBuckets = P.SCAN_QUALITY_DEFS.map((b) => ({ ...b, items: [] }));
+      const qBucketByKey = new Map(qBuckets.map((b) => [b.key, b]));
+      let colorCount = 0;
+      for (let i = 0; i < qSource.length; i++) {
+        const it = qSource[i];
+        const qk = P.getItemScanQuality(it);
+        if (qk === 'hi') colorCount++;
+        const b = qBucketByKey.get(qk);
+        if (b) b.items.push(it);
+      }
+      const visibleQBuckets = qBuckets.filter(
+        (b) => b.items.length > 0 || f.quality.includes(b.key) || f.excludeQuality.includes(b.key)
+      );
+      if (hasQualityInteract || visibleQBuckets.length >= 2) {
+        specs.push({
+          facetKey: 'quality',
+          title: 'Scan Quality',
+          widget: 'bars',
+          priority: hasQualityInteract ? 0 : 2.35,
+          hint: colorCount > 0 ? `${colorCount.toLocaleString()} color / grayscale` : '',
+          total: qSource.length,
+          entries: visibleQBuckets.map((b) => ({
+            key: b.key,
+            label: b.label,
+            desc: b.desc,
+            value: b.items.length,
+            items: b.items,
+            color: b.color,
+            state: f.quality.includes(b.key)
+              ? 'selected'
+              : f.excludeQuality.includes(b.key)
+                ? 'excluded'
+                : 'neutral',
+          })),
+          onClick: (qKey) => {
+            cycleThreeStateList(f.quality, f.excludeQuality, qKey);
+            if (f.quality.length > 0 || f.excludeQuality.length > 0) {
+              state.chartAnchoredFacets.add('quality');
+            } else {
+              state.chartAnchoredFacets.delete('quality');
             }
             executeFilter(true);
           },
@@ -5423,6 +5536,10 @@
         (f.excludeLanguages && f.excludeLanguages.length) ||
         (f.sources && f.sources.length) ||
         (f.excludeSources && f.excludeSources.length) ||
+        (f.ocr && f.ocr.length) ||
+        (f.excludeOcr && f.excludeOcr.length) ||
+        (f.quality && f.quality.length) ||
+        (f.excludeQuality && f.excludeQuality.length) ||
         (f.collections && f.collections.length) ||
         (f.excludeCollections && f.excludeCollections.length) ||
         (f.excludeAuthors && f.excludeAuthors.length) ||
@@ -16487,6 +16604,22 @@
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     });
+    container.querySelectorAll('[data-filter-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const qKey = btn.dataset.filterQuality;
+        if (!qKey) return;
+        closeModal(false, { skipUrlUpdate: true });
+        elQueryInput.value = '';
+        state.query = '';
+        elBtnClear.classList.remove('is-visible');
+        state.filter = normalizeFilterState(P.emptyFilter());
+        state.filter.quality = [qKey];
+        state.chartAnchoredFacets.add('quality');
+        state.pinnedFacets[0] = 'quality';
+        executeFilter(true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
     container.querySelectorAll('[data-jump-item]').forEach((btn) => {
       btn.addEventListener('click', () => openItemModal(btn.dataset.jumpItem));
     });
@@ -16671,19 +16804,46 @@
 
     const editionCopies = Array.isArray(it.editionCopies) && it.editionCopies.length > 1 ? it.editionCopies : null;
     const copySwitcherHtml = editionCopies
-      ? `<div class="modal-copy-switcher" role="group" aria-label="Switch archive copy">
+      ? (() => {
+          const srcCounts = new Map();
+          const qualSet = new Set();
+          for (let ci = 0; ci < editionCopies.length; ci++) {
+            const cp = editionCopies[ci];
+            const sc = cp.source || 'gpura';
+            srcCounts.set(sc, (srcCounts.get(sc) || 0) + 1);
+            const qk = P.getItemScanQuality ? P.getItemScanQuality(cp) : '';
+            if (qk) qualSet.add(qk);
+          }
+          const showQTag = qualSet.size > 1;
+          const seenSrcQ = new Map();
+          return `<div class="modal-copy-switcher" role="group" aria-label="Switch archive copy">
           <span class="modal-copy-label">Copy</span>
           ${editionCopies
             .map((copy) => {
               const isCur = copy.id === it.id;
-              const lbl = getSourceFacetLabel(copy.source);
+              const sc = copy.source || 'gpura';
+              const lbl = getSourceFacetLabel(sc);
+              const qk = P.getItemScanQuality ? P.getItemScanQuality(copy) : '';
+              const qShort = (P.SCAN_QUALITY_SHORT && P.SCAN_QUALITY_SHORT[qk]) || '';
+              const qFull = (P.SCAN_QUALITY_LABELS && P.SCAN_QUALITY_LABELS[qk]) || '';
+              const dupSrc = (srcCounts.get(sc) || 0) > 1;
+              const sqKey = `${sc}|${qk}`;
+              const sqIdx = (seenSrcQ.get(sqKey) || 0) + 1;
+              seenSrcQ.set(sqKey, sqIdx);
+              const extraNum = dupSrc && sqIdx > 1 ? ` #${sqIdx}` : '';
+              const qTag =
+                (showQTag || dupSrc) && qShort
+                  ? `<span class="modal-copy-q-tag${qk === 'bw' || qk === 'low' ? ' is-bw' : ''}">${escapeHtml(qShort)}</span>`
+                  : '';
               const hasProofOcr = copy.source === 'ws' || (copy.source === 'gpura' && Boolean(copy.slug && ocrIndexReady && lookupOcrCorpusItem(copy.slug)));
               const ocrTag = hasProofOcr ? '<span class="modal-copy-ocr-tag">OCR</span>' : '';
               const ppHint = copy.pageCount ? ` (${copy.pageCount.toLocaleString()} pp)` : '';
-              return `<button type="button" class="modal-copy-btn${isCur ? ' is-active' : ''}" aria-pressed="${isCur ? 'true' : 'false'}" data-switch-copy-id="${escapeHtml(copy.id)}" title="View copy on ${escapeHtml(lbl)}${escapeHtml(ppHint)}${hasProofOcr ? ' with text OCR' : ''}">${escapeHtml(lbl)}${ocrTag}</button>`;
+              const qHint = qFull ? ` · ${qFull}` : '';
+              return `<button type="button" class="modal-copy-btn${isCur ? ' is-active' : ''}" aria-pressed="${isCur ? 'true' : 'false'}" data-switch-copy-id="${escapeHtml(copy.id)}" title="View copy on ${escapeHtml(lbl)}${escapeHtml(qHint)}${escapeHtml(ppHint)}${hasProofOcr ? ' with text OCR' : ''}">${escapeHtml(lbl)}${escapeHtml(extraNum)}${qTag}${ocrTag}</button>`;
             })
             .join('')}
-        </div>`
+        </div>`;
+        })()
       : '';
 
     if (activeViewerControls) {
@@ -16778,6 +16938,23 @@
       })
       .join('');
 
+    const itemScanQ = P.getItemScanQuality ? P.getItemScanQuality(it) : '';
+    const itemScanQLabel = (P.SCAN_QUALITY_LABELS && P.SCAN_QUALITY_LABELS[itemScanQ]) || '';
+    const hasBetterLinkedCopy = Boolean(
+      editionCopies && editionCopies.some((c) => c.id !== it.id && P.getScanQualityRank(c) < P.getScanQualityRank(it))
+    );
+    const iaAltSearchUrl =
+      (itemScanQ === 'bw' || itemScanQ === 'low') && !hasBetterLinkedCopy
+        ? `https://archive.org/search?query=${encodeURIComponent(`title:("${it.seriesInfo.displayTitle || it.displayTitle}") AND mediatype:texts`)}`
+        : '';
+    const scanQualityCellHtml = itemScanQLabel
+      ? `<button type="button" class="meta-pill-btn" data-filter-quality="${escapeHtml(itemScanQ)}" title="Filter archive to ${escapeHtml(itemScanQLabel)} scans"><span>${escapeHtml(itemScanQLabel)}</span></button>${
+          iaAltSearchUrl
+            ? `<a class="modal-ext-inline meta-q-alt-link" href="${escapeHtml(iaAltSearchUrl)}" target="_blank" rel="noopener noreferrer" title="Check Internet Archive for alternate scans of this title">Check IA for alternate scans ↗</a>`
+            : ''
+        }`
+      : '';
+
     const localMetaCells = [
       renderMetaCell('Publication Year', escapeHtml(yearDisplay)),
       renderMetaCell('Authors', authorsHtml),
@@ -16785,6 +16962,7 @@
         'Original Archive',
         `<a class="modal-ext-inline" href="${escapeHtml(archiveLink.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(archiveLink.name)} ↗</a>`
       ),
+      scanQualityCellHtml ? renderMetaCell('Scan Quality', scanQualityCellHtml) : '',
       mirrorsHtml ? renderMetaCell('Alternate Copies', mirrorsHtml) : '',
       histScriptPillsHtml ? renderMetaCell('Scripts', histScriptPillsHtml) : '',
       colPillsHtml ? renderMetaCell('Collections', colPillsHtml) : '',

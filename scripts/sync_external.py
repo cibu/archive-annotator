@@ -74,6 +74,7 @@ GPURA_CATALOG_PATH = os.path.join(APP_DIR, "catalog_data.js")
 OUTPUT_PATH = os.path.join(APP_DIR, "data", "external_catalog.json")
 SHORT_IDS_PATH = os.path.join(APP_DIR, "data", "external_short_ids.json")
 NATIVE_TITLES_CACHE_PATH = os.path.join(APP_DIR, "data", "native_titles_cache.json")
+SCAN_QUALITY_CACHE_PATH = os.path.join(APP_DIR, "data", "scan_quality_cache.json")
 EPIGRAPHY_SEEDS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "epigraphy_seeds.json")
 MAX_EXTERNAL_ROWS = 12000
 
@@ -3769,6 +3770,28 @@ def main() -> None:
       it["scripts"] = sc
       scripts_tagged += 1
   print(f"  [scripts] tagged {scripts_tagged} records with historical script metadata")
+
+  scan_q_cache: dict[str, dict] = {}
+  if os.path.exists(SCAN_QUALITY_CACHE_PATH):
+    try:
+      with open(SCAN_QUALITY_CACHE_PATH, encoding="utf-8") as f:
+        scan_q_cache = json.load(f)
+    except Exception:
+      scan_q_cache = {}
+  q_counts: dict[str, int] = {}
+  for it in validated:
+    explicit_q = it.pop("scanQuality", None) or it.get("q")
+    if explicit_q in ("hi", "bw", "low"):
+      it["q"] = explicit_q
+    elif it.get("source") == "ia":
+      cached = scan_q_cache.get(it["sourceId"])
+      if isinstance(cached, dict) and cached.get("q") in ("hi", "bw", "low"):
+        it["q"] = cached["q"]
+      elif it.get("type") == "image":
+        it["q"] = "hi"
+    if it.get("q"):
+      q_counts[it["q"]] = q_counts.get(it["q"], 0) + 1
+  print(f"  [scan-quality] tagged {sum(q_counts.values())} records -> {q_counts}")
 
   validated.sort(key=lambda x: (x.get("year") is None, x.get("year") or 9999, x["source"], x["sourceId"]))
   validated = validated[:MAX_EXTERNAL_ROWS]

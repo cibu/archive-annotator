@@ -1527,4 +1527,117 @@ assert.equal(blankF.seriesLabel, '');
   assert.equal(arsie1.issueLabel, '(1923 to 1924)');
 }
 
-console.log(`All ${cases.length + 285} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, and Unicode assertions passed!`);
+// 18. Scan quality classification, filtering, grammar parsing & quality-ranked edition copy linking
+{
+  assert.equal(P.getItemScanQuality({ source: 'gpura' }), 'hi');
+  assert.equal(P.getItemScanQuality({ source: 'bsb' }), 'hi');
+  assert.equal(P.getItemScanQuality({ source: 'ia', scanQuality: 'bw' }), 'bw');
+  assert.equal(P.getItemScanQuality({ source: 'ia', q: 'low' }), 'low');
+  assert.equal(P.getItemScanQuality({ source: 'ia' }), '');
+
+  assert.equal(P.matchesScanQualityFilter({ source: 'ia', scanQuality: 'hi' }, ['hi'], []), true);
+  assert.equal(P.matchesScanQualityFilter({ source: 'ia', scanQuality: 'bw' }, ['hi'], []), false);
+  assert.equal(P.matchesScanQualityFilter({ source: 'ia', scanQuality: 'bw' }, [], ['bw']), false);
+  assert.equal(P.matchesScanQualityFilter({ source: 'gpura' }, [], ['bw']), true);
+
+  const fColor = P.parseWithGrammar('Epigraphia Indica color scans');
+  assert.deepEqual(fColor.quality, ['hi']);
+  assert.deepEqual(fColor.keywords, ['Epigraphia', 'Indica']);
+
+  const fNoBw = P.parseWithGrammar('non-bitonal inscriptions');
+  assert.deepEqual(fNoBw.excludeQuality, ['bw']);
+  assert.deepEqual(fNoBw.keywords, ['inscriptions']);
+
+  const fBw = P.parseWithGrammar('1-bit b&w scans');
+  assert.deepEqual(fBw.quality, ['bw']);
+  assert.deepEqual(fBw.keywords, []);
+
+  // Bare word "color" without "scans/copies/books" must stay a keyword
+  const fTitleColor = P.parseWithGrammar('color theory');
+  assert.deepEqual(fTitleColor.quality, []);
+  assert.deepEqual(fTitleColor.keywords, ['color', 'theory']);
+
+  // Same-archive IA copies of identical edition link and auto-promote Color over 1-bit B&W
+  const dliCopy = {
+    id: 'ia:in.ernet.dli.2015.70004',
+    source: 'ia',
+    sourceId: 'in.ernet.dli.2015.70004',
+    title: 'Epigraphia Indica, Vol. II',
+    displayTitle: 'Epigraphia Indica, Vol. II',
+    year: 1894,
+    pageCount: 614,
+    scanQuality: 'bw',
+    seriesInfo: P.extractSeriesInfo('Epigraphia Indica, Vol. II', 'ia:in.ernet.dli.2015.70004'),
+  };
+  const scribeCopy = {
+    id: 'ia:epigraphiaindica02bhan',
+    source: 'ia',
+    sourceId: 'epigraphiaindica02bhan',
+    title: 'Epigraphia Indica, Vol. II',
+    displayTitle: 'Epigraphia Indica, Vol. II',
+    year: 1894,
+    pageCount: 624,
+    scanQuality: 'hi',
+    seriesInfo: P.extractSeriesInfo('Epigraphia Indica, Vol. II', 'ia:epigraphiaindica02bhan'),
+  };
+  const vol3Diff = {
+    id: 'ia:mpl.411.754.epi.3.207',
+    source: 'ia',
+    sourceId: 'mpl.411.754.epi.3.207',
+    title: 'Epigraphia Indica, Vol. III',
+    displayTitle: 'Epigraphia Indica, Vol. III',
+    year: 1894,
+    pageCount: 482,
+    scanQuality: 'hi',
+    seriesInfo: P.extractSeriesInfo('Epigraphia Indica, Vol. III', 'ia:mpl.411.754.epi.3.207'),
+  };
+  const clusters = P.linkEditionCopies([dliCopy, scribeCopy, vol3Diff]);
+  assert.equal(clusters.length, 1);
+  assert.equal(clusters[0][0].id, 'ia:epigraphiaindica02bhan');
+  assert.equal(clusters[0][1].id, 'ia:in.ernet.dli.2015.70004');
+  assert.equal(vol3Diff.editionCopies, null);
+
+  // Sequential multi-volume IA scans differing only in volume digits must NEVER merge
+  const buch2 = {
+    id: 'ia:journeyfrommadra02hami',
+    source: 'ia',
+    sourceId: 'journeyfrommadra02hami',
+    title: 'A Journey from Madras through Mysore, Canara, and Malabar',
+    displayTitle: 'A Journey from Madras through Mysore, Canara, and Malabar',
+    year: 1807,
+    pageCount: 602,
+    scanQuality: 'hi',
+    seriesInfo: P.extractSeriesInfo('A Journey from Madras through Mysore, Canara, and Malabar', 'ia:journeyfrommadra02hami'),
+  };
+  const buch3 = {
+    id: 'ia:journeyfrommadra03hami',
+    source: 'ia',
+    sourceId: 'journeyfrommadra03hami',
+    title: 'A Journey from Madras through Mysore, Canara, and Malabar',
+    displayTitle: 'A Journey from Madras through Mysore, Canara, and Malabar',
+    year: 1807,
+    pageCount: 618,
+    scanQuality: 'hi',
+    seriesInfo: P.extractSeriesInfo('A Journey from Madras through Mysore, Canara, and Malabar', 'ia:journeyfrommadra03hami'),
+  };
+  assert.equal(P.linkEditionCopies([buch2, buch3]).length, 0);
+
+  const coalesced = P.coalesceEditionCopies([dliCopy, scribeCopy, vol3Diff]);
+  assert.deepEqual(
+    coalesced.map((x) => x.id),
+    ['ia:epigraphiaindica02bhan', 'ia:mpl.411.754.epi.3.207']
+  );
+
+  // Relevance gently boosts Color/Grayscale over 1-bit B&W on identical title match
+  const relHi = P.computeSearchRelevance(
+    { ...scribeCopy, normTitle: P.normalizeSearchText(scribeCopy.title), normAuthors: '' },
+    { rawKeywords: ['epigraphia', 'indica'], normKeywords: ['epigraphia', 'indica'] }
+  );
+  const relBw = P.computeSearchRelevance(
+    { ...dliCopy, normTitle: P.normalizeSearchText(dliCopy.title), normAuthors: '' },
+    { rawKeywords: ['epigraphia', 'indica'], normKeywords: ['epigraphia', 'indica'] }
+  );
+  assert.ok(relHi > relBw, `Expected Color relevance (${relHi}) > B&W (${relBw})`);
+}
+
+console.log(`All ${cases.length + 301} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, and Unicode assertions passed!`);

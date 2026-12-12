@@ -871,11 +871,78 @@
     return diff <= tol;
   }
 
+  const ARCHIVAL_CONTINUOUS_TONE_SOURCES = new Set([
+    'gpura',
+    'eap',
+    'wc',
+    'bsb',
+    'onb',
+    'hei',
+    'erara',
+    'tueb',
+  ]);
+
+  const SCAN_QUALITY_DEFS = [
+    {
+      key: 'hi',
+      label: 'Color / Grayscale',
+      shortLabel: 'Color',
+      desc: 'Continuous-tone archival color or smooth grayscale scan',
+      color: 'var(--chart-1)',
+    },
+    {
+      key: 'bw',
+      label: '1-bit B&W',
+      shortLabel: 'B&W',
+      desc: 'Black-and-white thresholded scan (common in older DLI scans)',
+      color: 'var(--chart-4)',
+    },
+    {
+      key: 'low',
+      label: 'Low-res',
+      shortLabel: 'Low-res',
+      desc: 'Lower-resolution scan (< 1,050 px wide)',
+      color: 'var(--mute)',
+    },
+  ];
+
+  const SCAN_QUALITY_LABELS = Object.fromEntries(SCAN_QUALITY_DEFS.map((d) => [d.key, d.label]));
+  const SCAN_QUALITY_SHORT = Object.fromEntries(SCAN_QUALITY_DEFS.map((d) => [d.key, d.shortLabel]));
+  const SCAN_QUALITY_RANK = { hi: 0, '': 1, bw: 2, low: 3 };
+  const PREFERRED_SCRIBE_ID_RE =
+    /(?:^|:)(?:mpl\.|bmshri\.|pli\.kerala\.rare\.|cu31924|317611|epigraphiaindica02bhan)/i;
+
+  function getItemScanQuality(item) {
+    if (!item) return '';
+    const explicit = String(item.scanQuality || item.q || '').toLowerCase();
+    if (explicit === 'hi' || explicit === 'bw' || explicit === 'low') return explicit;
+    const src = String(item.source || 'gpura').toLowerCase();
+    if (ARCHIVAL_CONTINUOUS_TONE_SOURCES.has(src)) return 'hi';
+    return '';
+  }
+
+  function getScanQualityRank(item) {
+    const q = getItemScanQuality(item);
+    return Object.prototype.hasOwnProperty.call(SCAN_QUALITY_RANK, q) ? SCAN_QUALITY_RANK[q] : 1;
+  }
+
+  function matchesScanQualityFilter(item, selected, excluded) {
+    const sel = Array.isArray(selected) ? selected : [];
+    const exc = Array.isArray(excluded) ? excluded : [];
+    if (!sel.length && !exc.length) return true;
+    const q = getItemScanQuality(item);
+    if (exc.length > 0 && q && exc.includes(q)) return false;
+    if (sel.length > 0 && (!q || !sel.includes(q))) return false;
+    return true;
+  }
+
   /**
    * Links exact same-edition copies held across different archives (e.g.
-   * 1874 Keralolpathi on gpura.org 120 pp and ml.wikisource.org 121 pp).
-   * Attaches a priority-ordered `item.editionCopies` array on every member of
-   * a 2+ archive cluster (and `null` on singleton editions).
+   * 1874 Keralolpathi on gpura.org 120 pp and ml.wikisource.org 121 pp), as
+   * well as duplicate Internet Archive scans of the exact same volume (e.g.
+   * a Scribe color scan vs. a 1-bit DLI scan).
+   * Attaches a quality-and-priority-ordered `item.editionCopies` array on every
+   * member of a 2+ copy cluster (and `null` on singleton editions).
    */
   function linkEditionCopies(items) {
     if (!Array.isArray(items)) return [];
@@ -898,9 +965,18 @@
     byKeyYear.forEach((list) => {
       if (list.length < 2) return;
       const srcSet = new Set(list.map((x) => x.source || 'gpura'));
-      if (srcSet.size < 2) return;
+      if (srcSet.size < 2 && srcSet.has('gpura')) return;
 
-      const withMeta = list.map((it) => ({ it, partNum: extractEditionPartNum(it) }));
+      const withMeta = list.map((it) => {
+        const sid = String(it.sourceId || it.id || '').toLowerCase();
+        return {
+          it,
+          partNum: extractEditionPartNum(it),
+          normFullTitle: normalizeSearchText(it.displayTitle || it.title || ''),
+          idSkeleton: sid.replace(/\d+/g, ''),
+          idPrefix: sid.split(/[._-]/)[0] || sid.slice(0, 6),
+        };
+      });
       const clusters = [];
       for (let i = 0; i < withMeta.length; i++) {
         const cur = withMeta[i];
@@ -908,7 +984,38 @@
         let placed = false;
         for (let c = 0; c < clusters.length; c++) {
           const cl = clusters[c];
-          if (cl.some((x) => (x.it.source || 'gpura') === curSrc)) continue;
+          const hasSameSrc = cl.some((x) => (x.it.source || 'gpura') === curSrc);
+          if (hasSameSrc) {
+            // Only link same-archive copies (never gpura) when full normalized
+            // title, volume/part number, and page counts strictly match, they
+            // are not sequential numbered volumes from the same upload batch
+            // (identical non-digit ID skeleton like journeyfrommadra02hami vs
+            // 03hami or gri_33125008243400 vs 3673), AND either scan qualities
+            // differ or a preferred Scribe/camera copy upgrades another source.
+            if (curSrc === 'gpura') continue;
+            if (!cur.it.pageCount) continue;
+            const curQ = getItemScanQuality(cur.it);
+            const curScribe = PREFERRED_SCRIBE_ID_RE.test(String(cur.it.sourceId || cur.it.id || ''));
+            const sameEditionOk = cl.every((x) => {
+              if (!x.it.pageCount) return false;
+              if (x.partNum !== cur.partNum) return false;
+              if (x.normFullTitle !== cur.normFullTitle) return false;
+              if (!areEditionPageCountsCompatible(x.it, cur.it)) return false;
+              if ((x.it.source || 'gpura') === curSrc) {
+                if (x.idSkeleton === cur.idSkeleton) return false;
+                const xQ = getItemScanQuality(x.it);
+                const xScribe = PREFERRED_SCRIBE_ID_RE.test(String(x.it.sourceId || x.it.id || ''));
+                const diffQual = Boolean(curQ && xQ && curQ !== xQ);
+                const scribeUpgrade = (curScribe || xScribe) && x.idPrefix !== cur.idPrefix;
+                if (!diffQual && !scribeUpgrade) return false;
+              }
+              return true;
+            });
+            if (!sameEditionOk) continue;
+            cl.push(cur);
+            placed = true;
+            break;
+          }
           const ok = cl.every((x) => {
             if (x.partNum !== cur.partNum) {
               if (x.partNum > 0 && cur.partNum > 0) return false;
@@ -932,9 +1039,19 @@
         const members = clusters[c]
           .map((x) => x.it)
           .sort((a, b) => {
+            const qa = getScanQualityRank(a);
+            const qb = getScanQualityRank(b);
+            if (qa !== qb) return qa - qb;
             const pa = EDITION_SOURCE_PRIORITY[a.source || 'gpura'] ?? 99;
             const pb = EDITION_SOURCE_PRIORITY[b.source || 'gpura'] ?? 99;
-            return pa !== pb ? pa - pb : String(a.id).localeCompare(String(b.id));
+            if (pa !== pb) return pa - pb;
+            const sa = PREFERRED_SCRIBE_ID_RE.test(String(a.sourceId || a.id || '')) ? 0 : 1;
+            const sb = PREFERRED_SCRIBE_ID_RE.test(String(b.sourceId || b.id || '')) ? 0 : 1;
+            if (sa !== sb) return sa - sb;
+            const oa = a.ocr ? 0 : 1;
+            const ob = b.ocr ? 0 : 1;
+            if (oa !== ob) return oa - ob;
+            return String(a.id).localeCompare(String(b.id));
           });
         for (let m = 0; m < members.length; m++) {
           members[m].editionCopies = members;
@@ -1083,6 +1200,8 @@
       excludeSources: [],
       ocr: [],
       excludeOcr: [],
+      quality: [],
+      excludeQuality: [],
       pagesMin: null,
       pagesMax: null,
       yearMin: null,
@@ -1673,6 +1792,37 @@
       result.script = result.scripts[0];
     }
 
+    // Scan quality filters (color/grayscale vs. 1-bit B&W vs. low-res)
+    const qualityMatchers = [
+      {
+        code: 'bw',
+        pat: /(?:1[-\s]?bit(?:\s+(?:b\s*&\s*w|bw|black\s+and\s+white))?|bitonal|b\s*&\s*w\s+(?:scans?|copies|volumes?|books?)|black\s+and\s+white\s+(?:scans?|copies|volumes?|books?))/gi,
+      },
+      {
+        code: 'low',
+        pat: /(?:low[-\s]?res(?:olution)?(?:\s+(?:scans?|copies|volumes?|books?))?|low[-\s]?quality\s+(?:scans?|copies|volumes?|books?))/gi,
+      },
+      {
+        code: 'hi',
+        pat: /(?:(?:colou?r|gray\s*scale|grey\s*scale|continuous[-\s]?tone|high[-\s]?res(?:olution)?|high[-\s]?quality)\s+(?:scans?|copies|volumes?|books?)|high[-\s]?res(?:olution)?)/gi,
+      },
+    ];
+    for (const { code, pat } of qualityMatchers) {
+      const negQPat = new RegExp(
+        `(?:(?<=^|\\s)(?:non[-\\s]+|(?:no|not|except|excluding|without)\\s+)${pat.source}(?=$|\\s|[.,;!?]))`,
+        'gi'
+      );
+      consumePattern(state, negQPat, () => {
+        if (!result.excludeQuality.includes(code)) result.excludeQuality.push(code);
+      });
+    }
+    for (const { code, pat } of qualityMatchers) {
+      const posQPat = new RegExp(`(?:(?<=^|\\s)${pat.source}(?=$|\\s|[.,;!?]))`, 'gi');
+      consumePattern(state, posQPat, () => {
+        if (!result.quality.includes(code)) result.quality.push(code);
+      });
+    }
+
     // Language negations (run before curated collections so "non-Malayalam ..." is preserved)
     const langMatchers = [
       { code: 'ml', pat: /\b(?:malayalam|malayala|മലയാളം|മലയാള)\b/gi },
@@ -2032,6 +2182,14 @@
           Math.round(Math.min(160, Math.log2(1 + pages) * 38)) +
           Math.round(Math.min(80, Math.log2(1 + totalHits) * 18));
       }
+    }
+
+    // Gentle tie-breaking boost toward continuous-tone archival scans over 1-bit B&W / low-res
+    if (score > 0) {
+      const q = getItemScanQuality(item);
+      if (q === 'hi') score += 4;
+      else if (q === 'bw') score -= 4;
+      else if (q === 'low') score -= 8;
     }
 
     return score;
@@ -5222,6 +5380,12 @@
     OCR_BUCKET_LABELS,
     classifyItemOcrBuckets,
     matchesOcrFilter,
+    SCAN_QUALITY_DEFS,
+    SCAN_QUALITY_LABELS,
+    SCAN_QUALITY_SHORT,
+    getItemScanQuality,
+    getScanQualityRank,
+    matchesScanQualityFilter,
     describeRetrievalError,
     summarizeUnicodeScripts,
     normalizeSearchText,

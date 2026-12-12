@@ -12909,5 +12909,1632 @@
     "scripts": [
       "vatt"
     ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "epigraphiaindica02bhan",
+    "title": "Epigraphia Indica, Vol. II",
+    "altTitle": "Epigraphia Indica Vol. 2 (Archaeological Survey of India · Stone & Copper-Plate Estampage Plates) (San Francisco Scribe Color Scan)",
+    "year": 1894,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 624,
+    "pdBasis": "gov-pre1941",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "bmshri.epigraphiaindica0000drbc_l3y1",
+    "title": "Epigraphia Indica, Vol. XXIX",
+    "altTitle": "Epigraphia Indica Vol. 29 (Archaeological Survey of India · Stone & Copper-Plate Estampage Plates) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1951,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 460,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "bmshri.epigraphiaindica0000nlak_p7p3",
+    "title": "Epigraphia Indica, Vol. XXX",
+    "altTitle": "Epigraphia Indica Vol. 30 (Archaeological Survey of India · Stone & Copper-Plate Estampage Plates) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1953,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 504,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "bmshri.epigraphiaindica0000unse_z3v3",
+    "title": "Epigraphia Indica, Vol. XXXII",
+    "altTitle": "Epigraphia Indica Vol. 32 (Archaeological Survey of India · Stone & Copper-Plate Estampage Plates) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1957,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 530,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "31761123499071",
+    "title": "South Indian Inscriptions, Vol. IV: Miscellaneous Inscriptions from the Tamil, Telugu and Kannada Countries and Ceylon",
+    "altTitle": "South-Indian Inscriptions Vol. 4 (SII) · Texts with Eleven Plates (University of Toronto Scribe Color Scan)",
+    "year": 1923,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "te",
+      "kn",
+      "sa"
+    ],
+    "authors": [
+      "H. Krishna Sastri"
+    ],
+    "pageCount": 556,
+    "pdBasis": "gov-pre1941",
+    "scanQuality": "hi",
+    "scripts": [
+      "grantha"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "bmshri.southindianinscr0000unse_h2c8",
+    "title": "South Indian Inscriptions, Vol. IX, Part I: Kannada Inscriptions from the Madras Presidency",
+    "altTitle": "South-Indian Inscriptions Vol. 9 Part 1 (SII) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1939,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "kn"
+    ],
+    "authors": [
+      "R. Shama Sastry",
+      "N. Lakshminarayan Rao"
+    ],
+    "pageCount": 424,
+    "pdBasis": "gov-pre1941",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "bmshri.southindianinscr0000unse_n2o0",
+    "title": "South Indian Inscriptions, Vol. X: Telugu Inscriptions from the Madras Presidency",
+    "altTitle": "South-Indian Inscriptions Vol. 10 (SII) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1948,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "te"
+    ],
+    "authors": [
+      "J. Ramayya Pantulu"
+    ],
+    "pageCount": 498,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7548.sou.16.6095",
+    "title": "South Indian Inscriptions, Vol. XVI: Telugu Inscriptions of the Vijayanagara Dynasty",
+    "altTitle": "South-Indian Inscriptions Vol. 16 (SII) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1972,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "te"
+    ],
+    "authors": [
+      "H. K. Narasimhaswami",
+      "G. S. Gai"
+    ],
+    "pageCount": 420,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7548sou.17.8968",
+    "title": "South Indian Inscriptions, Vol. XVII: Inscriptions Collected during 1903 to 1904",
+    "altTitle": "South-Indian Inscriptions Vol. 17 (SII) · Archaic Vatteluttu & Tirunatharkunru Rock Epigraphs (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1964,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "K. G. Krishnan"
+    ],
+    "pageCount": 458,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7548.gai.23.7430",
+    "title": "South Indian Inscriptions, Vol. XXIII: Inscriptions Collected during 1906 to 1907",
+    "altTitle": "South-Indian Inscriptions Vol. 23 (SII) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1979,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "sa"
+    ],
+    "authors": [
+      "G. V. Srinivasa Rao",
+      "G. S. Gai"
+    ],
+    "pageCount": 516,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75482.pod.1882",
+    "title": "Travancore Inscriptions: A Topographical List",
+    "altTitle": "Topographical List of Travancore Inscriptions (R. Vasudeva Poduval · Vatteluttu, Grantha & Kolezhuthu) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1941,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ml",
+      "ta",
+      "sa"
+    ],
+    "authors": [
+      "R. Vasudeva Poduval"
+    ],
+    "pageCount": 346,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "kole"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75482.mad.1314",
+    "title": "Inscriptions (Texts) of the Pudukkottai State Arranged According to Dynasties",
+    "altTitle": "Inscriptions of the Pudukkottai State (Early Pandya, Pallava, Muttaraiyar & Chola Vatteluttu Texts) (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1929,
+    "type": "book",
+    "lang": "ta",
+    "langs": [
+      "ta",
+      "en",
+      "sa"
+    ],
+    "authors": [
+      "K. R. Srinivasa Ayyar",
+      "Pudukkottai State Museum"
+    ],
+    "pageCount": 670,
+    "pdBasis": "gov-pre1941",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7.5405.ann.8953",
+    "title": "Annual Report on South-Indian Epigraphy (1915 to 1917)",
+    "altTitle": "ARSIE / ARIE 1915 to 1917 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1917,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 434,
+    "pdBasis": "gov-pre1941",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.8957",
+    "title": "Annual Report on South-Indian Epigraphy (1935 to 1938)",
+    "altTitle": "ARSIE / ARIE 1935 to 1938 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1938,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 504,
+    "pdBasis": "gov-pre1941",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.5407",
+    "title": "Annual Report on Indian Epigraphy (1962 to 1963)",
+    "altTitle": "ARSIE / ARIE 1962 to 1963 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1963,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 268,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.5980",
+    "title": "Annual Report on Indian Epigraphy (1964 to 1965)",
+    "altTitle": "ARSIE / ARIE 1964 to 1965 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1965,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 256,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.5981",
+    "title": "Annual Report on Indian Epigraphy (1965 to 1966)",
+    "altTitle": "ARSIE / ARIE 1965 to 1966 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1966,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 256,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.5982",
+    "title": "Annual Report on Indian Epigraphy (1966 to 1967)",
+    "altTitle": "ARSIE / ARIE 1966 to 1967 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1967,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 108,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.7642",
+    "title": "Annual Report on Indian Epigraphy (1967 to 1968)",
+    "altTitle": "ARSIE / ARIE 1967 to 1968 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1968,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 120,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.6275",
+    "title": "Annual Report on Indian Epigraphy (1968 to 1969)",
+    "altTitle": "ARSIE / ARIE 1968 to 1969 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1969,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 152,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.7643",
+    "title": "Annual Report on Indian Epigraphy (1969 to 1970)",
+    "altTitle": "ARSIE / ARIE 1969 to 1970 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1970,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 134,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.8958",
+    "title": "Annual Report on Indian Epigraphy (1971 to 1972)",
+    "altTitle": "ARSIE / ARIE 1971 to 1972 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1972,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 128,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.8959",
+    "title": "Annual Report on Indian Epigraphy (1972 to 1973)",
+    "altTitle": "ARSIE / ARIE 1972 to 1973 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1973,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 180,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.41175405.ann.8960",
+    "title": "Annual Report on Indian Epigraphy (1973 to 1974)",
+    "altTitle": "ARSIE / ARIE 1973 to 1974 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1974,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 232,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7505.ann.8961",
+    "title": "Annual Report on Indian Epigraphy (1975 to 1976)",
+    "altTitle": "ARSIE / ARIE 1975 to 1976 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1976,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 248,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.8963",
+    "title": "Annual Report on Indian Epigraphy (1977 to 1978)",
+    "altTitle": "ARSIE / ARIE 1977 to 1978 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1978,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 222,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.8962",
+    "title": "Annual Report on Indian Epigraphy (1978 to 1979)",
+    "altTitle": "ARSIE / ARIE 1978 to 1979 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1979,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 198,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.8964",
+    "title": "Annual Report on Indian Epigraphy (1980 to 1981)",
+    "altTitle": "ARSIE / ARIE 1980 to 1981 · Archaeological Survey of India (Servants of Knowledge / Scribe Color Scan)",
+    "year": 1981,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 188,
+    "pdBasis": "allowlist",
+    "scanQuality": "hi",
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ]
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.1.2922",
+    "title": "Epigraphia Indica, Vol. I, Part I: Pallava Grant of Sivaskandavarman",
+    "altTitle": "Epigraphia Indica Vol. 1 Part 1 (Servants of Knowledge Scribe Color Scan)",
+    "year": 1892,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India",
+      "Jas. Burgess"
+    ],
+    "pageCount": 56,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "pre1901",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "bmshri.epigraphiaindica0000unse_e9c9",
+    "title": "Epigraphia Indica: Articles Index (Vols. I to XXXIV, 1888 to 1962)",
+    "altTitle": "Epigraphia Indica Cumulative Index Volumes 1 to 34 (Scribe Color Scan)",
+    "year": 1962,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 134,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.75405.ann.8950",
+    "title": "Annual Report on South-Indian Epigraphy (1887 to 1905)",
+    "altTitle": "ARSIE 1887 to 1905 Reprint (Servants of Knowledge Scribe Color Scan)",
+    "year": 1905,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "ml",
+      "kn",
+      "te",
+      "sa"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 492,
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ],
+    "pdBasis": "pre1931",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754016.gai.8976",
+    "title": "Subject Index to the Annual Reports on Indian Epigraphy (1936 to 1972)",
+    "altTitle": "Subject Index to ARSIE / ARIE 1936 to 1972 (Scribe Color Scan)",
+    "year": 1988,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en"
+    ],
+    "authors": [
+      "G. S. Gai",
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 234,
+    "scripts": [
+      "vatt",
+      "grantha",
+      "brahmi"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "indianepigraphyv0000kvra_j4s5",
+    "title": "Indian Epigraphy, Vol. I",
+    "altTitle": "K. V. Ramesh Indian Epigraphy Vol. 1 (Scribe Color Scan)",
+    "year": 1984,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "kn"
+    ],
+    "authors": [
+      "K. V. Ramesh"
+    ],
+    "pageCount": 190,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7548.sou.3.1171",
+    "title": "South Indian Inscriptions, Vol. III, Part IV",
+    "altTitle": "SII Vol. 3 Part 4 (Copper-Plate Grants from Sinnamanur, Tirukkalar and Tiruchchengodu, Scribe Color Scan)",
+    "year": 1929,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "ta",
+      "sa"
+    ],
+    "authors": [
+      "H. Krishna Sastri",
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 148,
+    "scripts": [
+      "vatt",
+      "grantha"
+    ],
+    "pdBasis": "pre1931",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.35.8902",
+    "title": "Epigraphia Indica, Vol. XXXV, Part I",
+    "altTitle": "Epigraphia Indica, Vol. XXXV, Part I (Servants of Knowledge Scribe Color Scan)",
+    "year": 1963,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 74,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.35.8903",
+    "title": "Epigraphia Indica, Vol. XXXV, Part II",
+    "altTitle": "Epigraphia Indica, Vol. XXXV, Part II (Servants of Knowledge Scribe Color Scan)",
+    "year": 1963,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 68,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.35.8904",
+    "title": "Epigraphia Indica, Vol. XXXV, Part III",
+    "altTitle": "Epigraphia Indica, Vol. XXXV, Part III (Servants of Knowledge Scribe Color Scan)",
+    "year": 1963,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 70,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.35.8905",
+    "title": "Epigraphia Indica, Vol. XXXV, Part IV",
+    "altTitle": "Epigraphia Indica, Vol. XXXV, Part IV (Servants of Knowledge Scribe Color Scan)",
+    "year": 1963,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 68,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.35.8906",
+    "title": "Epigraphia Indica, Vol. XXXV, Part V",
+    "altTitle": "Epigraphia Indica, Vol. XXXV, Part V (Servants of Knowledge Scribe Color Scan)",
+    "year": 1964,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 66,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.35.8907-p4",
+    "title": "Epigraphia Indica, Vol. XXXV, Part VI",
+    "altTitle": "Epigraphia Indica, Vol. XXXV, Part VI (Servants of Knowledge Scribe Color Scan)",
+    "year": 1964,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 58,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.35.8908",
+    "title": "Epigraphia Indica, Vol. XXXV, Part VII",
+    "altTitle": "Epigraphia Indica, Vol. XXXV, Part VII (Servants of Knowledge Scribe Color Scan)",
+    "year": 1964,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 56,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.35.8909",
+    "title": "Epigraphia Indica, Vol. XXXV, Part VIII",
+    "altTitle": "Epigraphia Indica, Vol. XXXV, Part VIII (Servants of Knowledge Scribe Color Scan)",
+    "year": 1966,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 68,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7.54.epi.36.48561",
+    "title": "Epigraphia Indica, Vol. XXXVI, Part I",
+    "altTitle": "Epigraphia Indica, Vol. XXXVI, Part I (Servants of Knowledge Scribe Color Scan)",
+    "year": 1964,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 70,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7.54.epi.36.4856",
+    "title": "Epigraphia Indica, Vol. XXXVI, Part V",
+    "altTitle": "Epigraphia Indica, Vol. XXXVI, Part V (Servants of Knowledge Scribe Color Scan)",
+    "year": 1966,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 78,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7.54.epi.36.8917",
+    "title": "Epigraphia Indica, Vol. XXXVI, Part VIII",
+    "altTitle": "Epigraphia Indica, Vol. XXXVI, Part VIII (Servants of Knowledge Scribe Color Scan)",
+    "year": 1970,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 76,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.37.5483",
+    "title": "Epigraphia Indica, Vol. XXXVII, Part I",
+    "altTitle": "Epigraphia Indica, Vol. XXXVII, Part I (Servants of Knowledge Scribe Color Scan)",
+    "year": 1967,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 78,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.37.5483.ii",
+    "title": "Epigraphia Indica, Vol. XXXVII, Part II",
+    "altTitle": "Epigraphia Indica, Vol. XXXVII, Part II (Servants of Knowledge Scribe Color Scan)",
+    "year": 1967,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 72,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.37.5483.iii",
+    "title": "Epigraphia Indica, Vol. XXXVII, Part III",
+    "altTitle": "Epigraphia Indica, Vol. XXXVII, Part III (Servants of Knowledge Scribe Color Scan)",
+    "year": 1968,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 72,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.37.5483.iv",
+    "title": "Epigraphia Indica, Vol. XXXVII, Part IV",
+    "altTitle": "Epigraphia Indica, Vol. XXXVII, Part IV (Servants of Knowledge Scribe Color Scan)",
+    "year": 1967,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 66,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.37.5483.v",
+    "title": "Epigraphia Indica, Vol. XXXVII, Part V",
+    "altTitle": "Epigraphia Indica, Vol. XXXVII, Part V (Servants of Knowledge Scribe Color Scan)",
+    "year": 1969,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 74,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.37.5483.vi",
+    "title": "Epigraphia Indica, Vol. XXXVII, Part VI",
+    "altTitle": "Epigraphia Indica, Vol. XXXVII, Part VI (Servants of Knowledge Scribe Color Scan)",
+    "year": 1970,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 68,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.37.5483.vii",
+    "title": "Epigraphia Indica, Vol. XXXVII, Part VII",
+    "altTitle": "Epigraphia Indica, Vol. XXXVII, Part VII (Servants of Knowledge Scribe Color Scan)",
+    "year": 1970,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 80,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.7.54.epi.37.8925",
+    "title": "Epigraphia Indica, Vol. XXXVII, Part VIII",
+    "altTitle": "Epigraphia Indica, Vol. XXXVII, Part VIII (Servants of Knowledge Scribe Color Scan)",
+    "year": 1968,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 84,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.39.8938",
+    "title": "Epigraphia Indica, Vol. XXXIX, Part I",
+    "altTitle": "Epigraphia Indica, Vol. XXXIX, Part I (Servants of Knowledge Scribe Color Scan)",
+    "year": 1981,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 58,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.39.8939",
+    "title": "Epigraphia Indica, Vol. XXXIX, Part II",
+    "altTitle": "Epigraphia Indica, Vol. XXXIX, Part II (Servants of Knowledge Scribe Color Scan)",
+    "year": 1982,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 50,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.39.8940",
+    "title": "Epigraphia Indica, Vol. XXXIX, Part III",
+    "altTitle": "Epigraphia Indica, Vol. XXXIX, Part III (Servants of Knowledge Scribe Color Scan)",
+    "year": 1983,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 50,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.39.8941",
+    "title": "Epigraphia Indica, Vol. XXXIX, Part IV",
+    "altTitle": "Epigraphia Indica, Vol. XXXIX, Part IV (Servants of Knowledge Scribe Color Scan)",
+    "year": 1985,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 46,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.39.8942",
+    "title": "Epigraphia Indica, Vol. XXXIX, Part V",
+    "altTitle": "Epigraphia Indica, Vol. XXXIX, Part V (Servants of Knowledge Scribe Color Scan)",
+    "year": 1985,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 52,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.39.8943",
+    "title": "Epigraphia Indica, Vol. XXXIX, Part VI",
+    "altTitle": "Epigraphia Indica, Vol. XXXIX, Part VI (Servants of Knowledge Scribe Color Scan)",
+    "year": 1985,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 58,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
+  },
+  {
+    "source": "ia",
+    "sourceId": "mpl.411.754.epi.39.8944",
+    "title": "Epigraphia Indica, Vol. XXXIX, Part VII",
+    "altTitle": "Epigraphia Indica, Vol. XXXIX, Part VII (Servants of Knowledge Scribe Color Scan)",
+    "year": 1985,
+    "type": "book",
+    "lang": "en",
+    "langs": [
+      "en",
+      "sa",
+      "ta",
+      "ml",
+      "kn",
+      "te"
+    ],
+    "authors": [
+      "Archaeological Survey of India"
+    ],
+    "pageCount": 70,
+    "scripts": [
+      "brahmi",
+      "grantha",
+      "vatt"
+    ],
+    "pdBasis": "allowlist",
+    "scanQuality": "hi"
   }
 ]
