@@ -74,6 +74,7 @@ GPURA_CATALOG_PATH = os.path.join(APP_DIR, "catalog_data.js")
 OUTPUT_PATH = os.path.join(APP_DIR, "data", "external_catalog.json")
 SHORT_IDS_PATH = os.path.join(APP_DIR, "data", "external_short_ids.json")
 NATIVE_TITLES_CACHE_PATH = os.path.join(APP_DIR, "data", "native_titles_cache.json")
+EPIGRAPHY_SEEDS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "epigraphy_seeds.json")
 MAX_EXTERNAL_ROWS = 12000
 
 PREFIX_YEAR_RE = re.compile(r"^\s*(1[5-9]\d{2}|20[0-2]\d)\s*(?:[-–—:.\s]|$)")
@@ -193,7 +194,7 @@ EUROPEAN_KERALA_TOPIC_RE = re.compile(
 TUEBINGEN_SHELFMARK_RE = re.compile(r"^(?:11E|13E|33A|MaI|CiXII|CiXIV|GaXXXIV|Gk[A-Z]+)\d", re.I)
 
 
-TDL_TITLE_PREFIX_RE = re.compile(r"^நூல்\s*[-:–—]\s*")
+TDL_TITLE_PREFIX_RE = re.compile(r"^(?:நூல்|இதழ்)\s*[-:–—]\s*")
 
 # Identical IA mirror uploads superseded by a cleaner primary record; retired CIDs stay decodable.
 RETIRED_DUPLICATE_IDS = {
@@ -1894,7 +1895,11 @@ def backfill_ia_metadata(items: list[dict], filter_substr: str = "", seed_keys: 
       it for it in items
       if it.get("source") == "ia"
       and (seed_keys is None or f"{it['source']}:{it['sourceId']}" in seed_keys)
-      and (not it.get("pageCount") or "ocr" not in it or str(it.get("sourceId") or "").startswith("tdl."))
+      and (
+          not it.get("pageCount")
+          or "ocr" not in it
+          or (str(it.get("sourceId") or "").startswith("tdl.") and it.get("ocr") is not None)
+      )
       and (not filter_substr or filter_substr in str(it.get("sourceId") or "").lower())
   ]
   if not targets:
@@ -3649,6 +3654,17 @@ def assign_catalog_short_ids(items: list[dict]) -> dict[str, str]:
   return retired
 
 
+def load_all_seed_items() -> list[dict]:
+  """Combines inline SEED_ITEMS with external scripts/epigraphy_seeds.json."""
+  items = list(SEED_ITEMS)
+  if os.path.exists(EPIGRAPHY_SEEDS_PATH):
+    with open(EPIGRAPHY_SEEDS_PATH, encoding="utf-8") as f:
+      extra = json.load(f)
+    if isinstance(extra, list):
+      items.extend(extra)
+  return items
+
+
 def main() -> None:
   if "--assign-short-ids" in sys.argv:
     if not os.path.exists(OUTPUT_PATH):
@@ -3686,7 +3702,8 @@ def main() -> None:
   seen_ids: set[str] = set()
 
   # 1. Flagship curated seed items first (highest metadata fidelity)
-  for seed in SEED_ITEMS:
+  all_seeds = load_all_seed_items()
+  for seed in all_seeds:
     key = f"{seed['source']}:{seed['sourceId']}"
     if key in seen_ids:
       continue
@@ -3695,7 +3712,8 @@ def main() -> None:
     if entry["source"] == "ia" and not entry.get("thumb"):
       entry["thumb"] = f"https://archive.org/services/img/{urllib.parse.quote(entry['sourceId'])}"
     all_items.append(entry)
-  print(f"  [seed] +{len(all_items)} curated flagship records")
+  seed_count = len(all_items)
+  print(f"  [seed] +{seed_count} curated flagship records")
 
   if (apply_seeds_only or apply_native_only or backfill_ia or backfill_seeds) and os.path.exists(OUTPUT_PATH):
     with open(OUTPUT_PATH, encoding="utf-8") as f:
@@ -3710,7 +3728,7 @@ def main() -> None:
       if normalize_existing_ia_record(it):
         cleaned_titles += 1
       all_items.append(it)
-    print(f"  [existing] kept {len(all_items) - len(SEED_ITEMS)} harvested records (cleaned_titles={cleaned_titles})")
+    print(f"  [existing] kept {len(all_items) - seed_count} harvested records (cleaned_titles={cleaned_titles})")
   else:
     gpura_keys = load_gpura_dedup_keys()
     print(f"Loaded {len(gpura_keys)} Granthappura dedup keys.")
@@ -3790,7 +3808,7 @@ def main() -> None:
       it["ocr"].pop("f", None)
 
   if backfill_ia or backfill_seeds:
-    seed_key_set = {f"{s['source']}:{s['sourceId']}" for s in SEED_ITEMS} if backfill_seeds and not backfill_ia else None
+    seed_key_set = {f"{s['source']}:{s['sourceId']}" for s in all_seeds} if backfill_seeds and not backfill_ia else None
     backfill_ia_metadata(validated, filter_substr=backfill_filter, seed_keys=seed_key_set)
 
   for it in validated:

@@ -1515,6 +1515,16 @@ assert.equal(blankF.seriesLabel, '');
     docScripts: [],
   });
   assert.ok(!brahminKeys.includes('brahmi'), `Brahmin word must not match brahmi script: ${brahminKeys}`);
+
+  // Series coalescing handles "(YYYY to YYYY)" year ranges cleanly (e.g. ARSIE / ARIE)
+  const arsie1 = P.extractSeriesInfo('Annual Report on South-Indian Epigraphy (1923 to 1924)', 'arsie1');
+  const arsie2 = P.extractSeriesInfo('Annual Report on South-Indian Epigraphy (1924 to 1925)', 'arsie2');
+  const arsie3 = P.extractSeriesInfo('Annual Report on South-Indian Epigraphy, Vol. I (1907 to 1937)', 'arsie3');
+  assert.equal(arsie1.key, 'annualreportonsouthindianepigraphy');
+  assert.equal(arsie2.key, arsie1.key);
+  assert.equal(arsie3.key, arsie1.key);
+  assert.equal(arsie1.displayTitle, 'Annual Report on South-Indian Epigraphy');
+  assert.equal(arsie1.issueLabel, '(1923 to 1924)');
 }
 
 console.log(`All ${cases.length + 285} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, and Unicode assertions passed!`);
