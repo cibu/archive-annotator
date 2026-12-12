@@ -42,6 +42,7 @@
     la: 'Latin',
     ta: 'Tamil',
     kn: 'Kannada',
+    te: 'Telugu',
     ar: 'Arabic',
     de: 'German',
     ur: 'Urdu',
@@ -54,6 +55,84 @@
     bn: 'Bengali',
     und: 'Unspecified',
   };
+
+  const SCRIPT_LABELS = {
+    ml: 'Malayalam script',
+    lat: 'Latin script',
+    ml_lat: 'Malayalam + Latin',
+    deva: 'Devanagari',
+    ta: 'Tamil script',
+    vatt: 'Vatteluttu',
+    grantha: 'Grantha',
+    kole: 'Kolezhuthu',
+    brahmi: 'Brahmi',
+    other: 'Other',
+  };
+
+  const HIST_SCRIPT_RULES = [
+    [
+      'vatt',
+      /\b(?:vatteluttu|vattezhuthu|vattelutu)\b|വട്ടെഴുത്ത|வட்டெழுத்த|\btravancore\s+archaeological\s+series\b|\btravancore\s+state\s+inscriptions\b|south[\s-]+indian\s+pal[aæe]+ograph/i,
+    ],
+    [
+      'grantha',
+      /\b(?:tamil[-\s]?grantha|grantha\s+(?:script|alphabet|characters?)|evolution\s+of\s+tamil\s+grantha)\b|ഗ്രന്ഥലിപി|கிரந்த|\btravancore\s+archaeological\s+series\b|\btravancore\s+state\s+inscriptions\b|south[\s-]+indian\s+pal[aæe]+ograph/i,
+    ],
+    ['kole', /\bkolezhuthu\b|\bkoleluttu\b|കോലെഴുത്ത/i],
+    [
+      'brahmi',
+      /\b(?:tamil[-\s]?brahmi|brahmi\s+(?:script|inscriptions?))\b|ബ്രാഹ്മി(?=$|\s|ലിപി|[.,;!?])|south[\s-]+indian\s+pal[aæe]+ograph/i,
+    ],
+  ];
+
+  function detectTitleScriptKey(title) {
+    const t = String(title || '');
+    const hasMl = /[\u0D00-\u0D7F]/.test(t);
+    const hasLat = /[A-Za-z]{3,}/.test(t);
+    if (hasMl && hasLat) return 'ml_lat';
+    if (hasMl) return 'ml';
+    if (/[\u0900-\u097F]/.test(t)) return 'deva';
+    if (/[\u0B80-\u0BFF]/.test(t)) return 'ta';
+    if (hasLat) return 'lat';
+    return 'other';
+  }
+
+  /**
+   * Returns all script keys for a catalog item: the detected title script plus
+   * any curated (`docScripts`) or metadata-inferred historical scripts
+   * (`vatt`, `grantha`, `kole`, `brahmi`).
+   */
+  function detectItemScriptKeys(item) {
+    if (!item) return ['other'];
+    const title = item.displayTitle || item.title || '';
+    const out = [detectTitleScriptKey(title)];
+    const add = (code) => {
+      if (code && !out.includes(code)) out.push(code);
+    };
+    const explicit = Array.isArray(item.docScripts)
+      ? item.docScripts
+      : Array.isArray(item.scripts)
+        ? item.scripts
+        : null;
+    if (explicit) {
+      for (let i = 0; i < explicit.length; i++) add(String(explicit[i]).toLowerCase());
+    }
+    if (Array.isArray(item.editionCopies)) {
+      for (let c = 0; c < item.editionCopies.length; c++) {
+        const cp = item.editionCopies[c];
+        const cpScripts = cp && (cp.docScripts || cp.scripts);
+        if (Array.isArray(cpScripts)) {
+          for (let j = 0; j < cpScripts.length; j++) add(String(cpScripts[j]).toLowerCase());
+        }
+      }
+    }
+    const hay = `${item.title || ''} ${item.altTitle || ''}`;
+    for (let i = 0; i < HIST_SCRIPT_RULES.length; i++) {
+      const [code, rx] = HIST_SCRIPT_RULES[i];
+      if (!out.includes(code) && rx.test(hay)) add(code);
+    }
+    return out;
+  }
 
   const NUMBER_WORDS = {
     one: 1, two: 2, three: 3, four: 4, five: 5,
@@ -75,6 +154,7 @@
   function normalizeSearchText(str) {
     if (!str) return '';
     let s = String(str).normalize('NFC').toLowerCase();
+    s = s.replace(/æ/g, 'ae').replace(/œ/g, 'oe');
     s = s.replace(/[\u0D66-\u0D6F]/g, (ch) => String(ch.charCodeAt(0) - 0x0D66));
     s = s
       .replace(/\u0D23\u0D4D\u200D/g, '\u0D7A') // ൺ
@@ -594,7 +674,7 @@
   //  "Travancore Archaeological Series, Vol. II, Part III: Huzur Plates of Tiruvalla",
   //  "Travancore Archaeological Series Vol. 5, Part 1 By A. S. Ramanatha Ayyar").
   const VOL_WITH_TRAILING_AUTHOR_RE =
-    /[\s,:(\-–—]+(?:vol(?:ume)?s?\.?|parts?\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*[\dIVXLCDM]+(?:[\s,\-–—./&]+(?:(?:parts?\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*)?[\dIVXLCDM]+)*(?:\s*(?:[-–—]+\s*|\s+by\s+|\s*:\s*)[A-Za-z][A-Za-z0-9.\s,'&-]{2,80}|\s*\([^()]{2,48}\))*$/i;
+    /[\s,:(\-–—]+(?:vol(?:ume)?s?\.?|parts?\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*[\dIVXLCDM]+(?:[\s,\-–—./&]+(?:(?:parts?\.?|pt\.?|no\.?|nos\.?)\s*[-–—:.#]?\s*)?[\dIVXLCDM]+)*(?:\s*(?:[-–—]+\s*|\s+by\s+|\s*:\s*)[A-Za-z][A-Za-z0-9.\s,'&-]{2,120}|\s*\([^()]{2,48}\))*$/i;
 
   // Common archival spelling/typo variants normalized strictly inside the series
   // grouping key so DLI/legacy typos coalesce with standard titles cleanly.
@@ -1549,6 +1629,50 @@
       }
     );
 
+    // Script filters (run before language matchers so "Tamil script", "Vatteluttu",
+    // "Kolezhuthu", "Grantha script", etc. map to scripts rather than languages/keywords)
+    const scriptMatchers = [
+      { code: 'vatt', pat: /(?:vatteluttu|vattezhuthu|vattelutu|വട്ടെഴുത്ത്|വട്ടെഴുത്തു|வட்டெழுத்து)(?:\s+script)?/gi },
+      { code: 'kole', pat: /(?:kolezhuthu|koleluttu|കോലെഴുത്ത്|കോലെഴുത്തു)(?:\s+script)?/gi },
+      { code: 'grantha', pat: /(?:tamil[-\s]?grantha(?:\s+script)?|grantha\s+script|ഗ്രന്ഥലിപി|கிரந்த(?:\s+எழுத்து)?)/gi },
+      { code: 'brahmi', pat: /(?:tamil[-\s]?brahmi(?:\s+script)?|brahmi\s+script|ബ്രാഹ്മി(?:\s+ലിപി)?(?=$|\s|[.,;!?]))/gi },
+      { code: 'deva', pat: /(?:devanagari|ദേവനാഗരി)(?:\s+script)?/gi },
+      { code: 'ml', pat: /(?:malayalam\s+script|മലയാളം?\s+ലിപി)/gi },
+      { code: 'ta', pat: /(?:tamil\s+script|തമിഴ്\s+ലിപി)/gi },
+      { code: 'lat', pat: /(?:latin\s+script|roman\s+script)/gi },
+    ];
+    for (const { code, pat } of scriptMatchers) {
+      const negScriptPat = new RegExp(
+        `(?:(?<=^|\\s)(?:non[-\\s]+|(?:not|except|excluding|without|other\\s+than)(?:\\s+in)?)\\s*${pat.source}(?=$|\\s|[.,;!?]))`,
+        'gi'
+      );
+      consumePattern(state, negScriptPat, () => {
+        if (!result.excludeScripts.includes(code)) {
+          result.excludeScripts.push(code);
+        }
+      });
+    }
+    consumePattern(state, /\b(?:not|except|excluding|without)\s+in\s+grantha\b/gi, () => {
+      if (!result.excludeScripts.includes('grantha')) result.excludeScripts.push('grantha');
+    });
+    for (const { code, pat } of scriptMatchers) {
+      const posScriptPat = new RegExp(
+        `(?:(?<=^|\\s)(?:in\\s+)?${pat.source}(?=$|\\s|[.,;!?]))`,
+        'gi'
+      );
+      consumePattern(state, posScriptPat, () => {
+        if (!result.scripts.includes(code)) {
+          result.scripts.push(code);
+        }
+      });
+    }
+    consumePattern(state, /\bin\s+grantha\b/gi, () => {
+      if (!result.scripts.includes('grantha')) result.scripts.push('grantha');
+    });
+    if (result.scripts.length === 1) {
+      result.script = result.scripts[0];
+    }
+
     // Language negations (run before curated collections so "non-Malayalam ..." is preserved)
     const langMatchers = [
       { code: 'ml', pat: /\b(?:malayalam|malayala|മലയാളം|മലയാള)\b/gi },
@@ -1557,6 +1681,7 @@
       { code: 'hi', pat: /\b(?:hindi|ഹിന്ദി)\b/gi },
       { code: 'ta', pat: /\b(?:tamil|തമിഴ്)\b/gi },
       { code: 'kn', pat: /\b(?:kannada|കന്നഡ)\b/gi },
+      { code: 'te', pat: /\b(?:telugu|തെലുങ്ക്|തെലുഗു)\b/gi },
       { code: 'la', pat: /\b(?:latin|ലാറ്റിൻ)\b/gi },
       { code: 'ar', pat: /\b(?:arabic|അറബി|അറബിക്)\b/gi },
       { code: 'de', pat: /\b(?:german|ജർമ്മൻ)\b/gi },
@@ -5090,6 +5215,9 @@
     findOcrLineMatchRanges,
     MEDIA_TYPE_LABELS,
     LANGUAGE_LABELS,
+    SCRIPT_LABELS,
+    detectTitleScriptKey,
+    detectItemScriptKeys,
     OCR_BUCKET_DEFS,
     OCR_BUCKET_LABELS,
     classifyItemOcrBuckets,

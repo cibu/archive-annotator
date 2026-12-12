@@ -669,6 +669,835 @@ SEED_ITEMS = [
         "authors": ["Travancore Archaeological Department"],
         "pdBasis": "gov-pre1941",
     },
+    # --- South Indian Palaeography, Epigraphy & Chera / Vatteluttu References ---
+    {
+        "source": "ia",
+        "sourceId": "elementssouthin05burngoog",
+        "title": "Elements of South-Indian Palæography, from the Fourth to the Seventeenth Century A.D. (2nd Ed.)",
+        "altTitle": "Elements of South Indian Palaeography (Vatteluttu, Grantha, Tamil-Brahmi, Malayalam & Telugu Alphabet Evolution Plates)",
+        "year": 1878,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa", "kn", "te"],
+        "scripts": ["vatt", "grantha", "brahmi"],
+        "authors": ["A. C. Burnell"],
+        "pageCount": 433,
+        "mirrors": [
+            {"source": "ia", "sourceId": "cu31924022927507", "label": "Cornell 1878 copy (284 pp.)"},
+            {"source": "ia", "sourceId": "elementssouthin06burngoog", "label": "Google Books 1878 copy (287 pp.)"},
+            {"source": "ia", "sourceId": "india.history.resource.93111", "label": "India History Resource 1878 copy"},
+            {"source": "ia", "sourceId": "elementssouthin00burngoog", "label": "1874 First Edition (Oxford copy)"},
+        ],
+        "pdBasis": "pre1901",
+    },
+    {
+        "source": "ia",
+        "sourceId": "bulletin-of-the-madras-govenment-museum-indian-epigraphy-and-south-indian-scripts",
+        "title": "Indian Epigraphy and South Indian Scripts",
+        "altTitle": "Bulletin of the Madras Government Museum, Vol. III, No. 4 · Vatteluttu, Grantha, Brahmi & South Indian Palaeography Charts",
+        "year": 1952,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa", "ml", "kn", "te"],
+        "scripts": ["vatt", "grantha", "brahmi"],
+        "authors": ["C. Sivaramamurti"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "dli.chennai.45", "label": "DLI Chennai Museum copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "1_20200409_20200409_1359",
+        "title": "Index to Cera Inscriptions (Perumals of Kerala)",
+        "altTitle": "Index to Chera Inscriptions (c. 830 to 1099 CE) · Vatteluttu, Grantha & Old Malayalam Temple Charters",
+        "year": 1996,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ml", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["M. G. S. Narayanan"],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "perumals-of-kerala",
+        "title": "Perumals of Kerala: Brahmin Oligarchy and Ritual Monarchy",
+        "altTitle": "Perumals of Kerala (with Index to Cera / Chera Inscriptions, Vatteluttu & Grantha Charters)",
+        "year": 2013,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ml", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["M. G. S. Narayanan"],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "mpl.411.7.548.mah.5532",
+        "title": "Early South Indian Palaeography",
+        "altTitle": "Early South Indian Palaeography (Tamil-Brahmi, Vatteluttu, Grantha & South Indian Script Evolution, University of Madras)",
+        "year": 1967,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa", "ml", "kn", "te"],
+        "scripts": ["vatt", "grantha", "brahmi"],
+        "authors": ["T. V. Mahalingam"],
+        "pageCount": 462,
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.18942-early-south-indian-palaeography", "label": "Tamil Digital Library copy 1"},
+            {"source": "ia", "sourceId": "tdl.42126-early-south-indian-palaeography", "label": "Tamil Digital Library copy 2"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "erjq-tamil-brahmi-vatteluttu-grantham-tamil-epigraphy-p",
+        "title": "Tamil Scripts: Vatteluttu, Tamil-Brahmi and Grantha (Pondicherry Epigraphy Paper)",
+        "altTitle": "Tamil Brahmi Vatteluttu Grantham Tamil Epigraphy Paper Manuscript",
+        "year": 2003,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta"],
+        "scripts": ["vatt", "grantha", "brahmi"],
+        "authors": ["G. Vijayavenugopal"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "wdcs_tamil-scripts-vatteluttu-tamil-brahmi-grantha-by-g-vijayavenugopal-tamil-en", "label": "Muthulakshmi Research Academy copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "iayd_kolezhuthu-and-malayalam-records-edited-by-m-r-raghava-varier-english-and-m",
+        "title": "Kolezhuthu and Malayalam Records",
+        "altTitle": "കോലെഴുത്തും മലയാളരേഖകളും · Kerala Council for Historical Research (Kolezhuthu & Vatteluttu Palaeography)",
+        "year": 2012,
+        "type": "book",
+        "lang": "ml",
+        "langs": ["ml", "en"],
+        "scripts": ["kole", "vatt"],
+        "authors": ["M. R. Raghava Varier"],
+        "pdBasis": "allowlist",
+    },
+    # --- South Indian Inscriptions (ASI, Vols. I to XLI) ---
+    {
+        "source": "ia",
+        "sourceId": "in.gov.ignca.79590",
+        "title": "South Indian Inscriptions, Vol. I: Tamil and Sanskrit Inscriptions",
+        "altTitle": "South-Indian Inscriptions Vol. 1 (SII) · Stone and Copper-Plate Edicts at Mamallapuram, Kanchipuram and North Arcot",
+        "year": 1890,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["E. Hultzsch"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.ernet.dli.2015.34586", "label": "DLI 1890 original copy"},
+            {"source": "ia", "sourceId": "tdl.27343-south-indian-inscriptions-tamil-and-sanskrit-from-stone-and-copper-pla", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "india.history.resource.93073",
+        "title": "South Indian Inscriptions, Vol. II, Part I: Tamil Inscriptions of Rajaraja and Rajendra-Chola at Tanjavur",
+        "altTitle": "South-Indian Inscriptions Vol. 2 Part 1 (SII) · Rajarajesvara Temple Central Shrine",
+        "year": 1891,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["E. Hultzsch"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.11300-south-indian-inscriptions-vol-2-part-1-5", "label": "Tamil Digital Library combined Parts I to V"},
+            {"source": "ia", "sourceId": "tdl.28302-south-indian-inscriptions-vol-2-part-1-2", "label": "Tamil Digital Library Parts I & II"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.102338",
+        "title": "South Indian Inscriptions, Vol. II, Part II: Inscriptions on the Walls of the Enclosure at Tanjavur",
+        "altTitle": "South-Indian Inscriptions Vol. 2 Part 2 (SII) · Rajarajesvara Temple Tanjavur",
+        "year": 1892,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["E. Hultzsch"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "south-indian-inscriptions-vol-02-part-2", "label": "IA Vol. 2 Part 2 copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "india.history.resource.335",
+        "title": "South Indian Inscriptions, Vol. II, Part III: Supplement to the First and Second Volumes",
+        "altTitle": "South-Indian Inscriptions Vol. 2 Part 3 (SII) · Tanjavur Temple Supplement",
+        "year": 1895,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["E. Hultzsch"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "india.history.resource.107643", "label": "India History Resource copy 2"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "india.history.resource.93099",
+        "title": "South Indian Inscriptions, Vol. II, Part IV: Other Inscriptions of the Temple at Tanjavur",
+        "altTitle": "South-Indian Inscriptions Vol. 2 Part 4 (SII) · Tanjavur Temple",
+        "year": 1913,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["V. Venkayya"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.ernet.dli.2015.34674", "label": "DLI 1913 copy"},
+            {"source": "ia", "sourceId": "tdl.27853-south-indian-inscriptions-tamil-inscriptions-of-rajaraja-rajendra-chol", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "dli.csl.8356",
+        "title": "South Indian Inscriptions, Vol. II, Part V: Pallava Copper-Plate Grants from Velurpalaiyam and Tandantottam",
+        "altTitle": "South-Indian Inscriptions Vol. 2 Part 5 (SII) · Pallava Copper-Plate Grants",
+        "year": 1916,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["H. Krishna Sastri"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.27334-south-indian-inscriptions-pallava-copper-plate-grants-from-velurpalaya", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.gov.ignca.24267",
+        "title": "South Indian Inscriptions, Vol. III, Parts I & II: Miscellaneous Inscriptions from the Tamil Country",
+        "altTitle": "South-Indian Inscriptions Vol. 3 Parts 1 and 2 (SII)",
+        "year": 1899,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha", "vatt"],
+        "authors": ["E. Hultzsch"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "wbsl.3724", "label": "Part I (WBSL 1891 copy)"},
+            {"source": "ia", "sourceId": "south-indian-inscriptions-vol-03-part-2", "label": "Part II copy"},
+            {"source": "ia", "sourceId": "tdl.11291-south-indian-inscriptions-miscellaneous-inscriptions-from-the-tamil-co", "label": "Tamil Digital Library Parts I to IV"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.gov.ignca.21611",
+        "title": "South Indian Inscriptions, Vol. III, Parts III & IV: Chola and Pandya Copper-Plates (Tiruvalangadu & Sinnamanur)",
+        "altTitle": "South-Indian Inscriptions Vol. 3 Parts 3 and 4 (SII) · Sinnamanur, Tirukkalar & Tiruvalangadu Plates",
+        "year": 1920,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["H. Krishna Sastri"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "dli.ernet.106949", "label": "DLI Parts III & IV copy"},
+            {"source": "ia", "sourceId": "dli.csl.7342", "label": "Part IV (Sinnamanur Copper-Plates)"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.gov.ignca.73014",
+        "title": "South Indian Inscriptions, Vol. IV: Miscellaneous Inscriptions from the Tamil, Telugu and Kannada Countries and Ceylon",
+        "altTitle": "South-Indian Inscriptions Vol. 4 (SII) · Texts with Eleven Plates",
+        "year": 1923,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "te", "kn", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["H. Krishna Sastri"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.ernet.dli.2015.61208", "label": "DLI 1923 copy"},
+            {"source": "ia", "sourceId": "tdl.11294-south-indian-inscriptions-miscellaneous-inscriptions-from-the-tamil-te", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "SouthIndianInscriptionsVolume5",
+        "title": "South Indian Inscriptions, Vol. V: Miscellaneous Inscriptions from the Tamil, Malayalam, Telugu and Kannada Countries",
+        "altTitle": "South-Indian Inscriptions Vol. 5 (SII) · Texts (1986 ASI Reprint)",
+        "year": 1925,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "te", "kn", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["H. Krishna Sastri"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.40412-south-indian-inscriptions-miscellaneous-inscriptions-from-the-tamil-ma", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.gov.ignca.73035",
+        "title": "South Indian Inscriptions, Vol. VI: Miscellaneous Inscriptions from the Tamil, Telugu and Kannada Countries",
+        "altTitle": "South-Indian Inscriptions Vol. 6 (SII) · Texts",
+        "year": 1928,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "te", "kn", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["K. V. Subrahmanya Aiyer"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.40370-south-indian-inscriptions-miscellaneous-inscriptions-from-the-tamil-ma", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.106956",
+        "title": "South Indian Inscriptions, Vol. VII: Miscellaneous Inscriptions from the Tamil, Malayalam, Telugu and Kannada Countries",
+        "altTitle": "South-Indian Inscriptions Vol. 7 (SII) · Texts",
+        "year": 1932,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "te", "kn", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["K. V. Subrahmanya Aiyer"],
+        "pageCount": 536,
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.gov.ignca.21686", "label": "IGNCA copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.gov.ignca.21688",
+        "title": "South Indian Inscriptions, Vol. VIII: Miscellaneous Inscriptions from the Tamil, Malayalam, Telugu and Kannada Countries",
+        "altTitle": "South-Indian Inscriptions Vol. 8 (SII) · Texts",
+        "year": 1937,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "te", "kn", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["K. V. Subrahmanya Aiyer"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.ernet.dli.2015.106957", "label": "DLI copy"},
+            {"source": "ia", "sourceId": "south-indian-inscriptions-vol-08", "label": "IA high-res copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.gov.ignca.24274",
+        "title": "South Indian Inscriptions, Vol. IX, Part I: Kannada Inscriptions from the Madras Presidency",
+        "altTitle": "South-Indian Inscriptions Vol. 9 Part 1 (SII)",
+        "year": 1939,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["R. Shama Sastry", "N. Lakshminarayan Rao"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.ernet.dli.2015.104274", "label": "DLI copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "mpl.411.7548.sha.9.1885",
+        "title": "South Indian Inscriptions, Vol. IX, Part II: Kannada Inscriptions from the Madras Presidency",
+        "altTitle": "South-Indian Inscriptions Vol. 9 Part 2 (SII)",
+        "year": 1941,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["R. Shama Sastry", "N. Lakshminarayan Rao"],
+        "pageCount": 306,
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.ernet.dli.2015.107395", "label": "DLI copy"},
+            {"source": "ia", "sourceId": "bmshri.southindianinscr0000unse_h2c8", "label": "BMSHRI copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "dli.ernet.107393",
+        "title": "South Indian Inscriptions, Vol. X: Telugu Inscriptions from the Madras Presidency",
+        "altTitle": "South-Indian Inscriptions Vol. 10 (SII)",
+        "year": 1948,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "te"],
+        "authors": ["J. Ramayya Pantulu"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "bmshri.southindianinscr0000unse_n2o0", "label": "BMSHRI copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-11-part-1",
+        "title": "South Indian Inscriptions, Vol. XI, Part I: Bombay-Karnataka Inscriptions (Vol. I, Part I)",
+        "altTitle": "South-Indian Inscriptions Vol. 11 Part 1 (SII)",
+        "year": 1940,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["C. R. Krishnamacharlu"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "BombayKarnatakaInscriptionsVolIPartI", "label": "Bombay-Karnataka copy"},
+            {"source": "ia", "sourceId": "tdl.57292-south-indian-inscriptions-bombay-karnataka-inscriptions-vol-11", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "gov-pre1941",
+    },
+    {
+        "source": "ia",
+        "sourceId": "mpl.411.7548.sou.11.3601",
+        "title": "South Indian Inscriptions, Vol. XI, Part II: Bombay-Karnataka Inscriptions (Vol. I, Part II)",
+        "altTitle": "South-Indian Inscriptions Vol. 11 Part 2 (SII)",
+        "year": 1953,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["N. Lakshminarayan Rao"],
+        "pageCount": 162,
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "mpl.411.7548.sou.12.3103",
+        "title": "South Indian Inscriptions, Vol. XII: The Pallavas",
+        "altTitle": "South-Indian Inscriptions Vol. 12 (SII) · Pallava Inscriptions",
+        "year": 1943,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha", "vatt"],
+        "authors": ["V. Venkatasubba Ayyar"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "india.history.resource.93128", "label": "India History Resource copy"},
+            {"source": "ia", "sourceId": "tdl.11299-south-indian-inscriptions-pallava-inscriptions-with-introductory-notes", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "bmshri.southindianinscr0000unse_g9f9",
+        "title": "South Indian Inscriptions, Vol. XIII: The Cholas",
+        "altTitle": "South-Indian Inscriptions Vol. 13 (SII) · Chola Inscriptions",
+        "year": 1952,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha", "vatt"],
+        "authors": ["G. V. Srinivasa Rao"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "mpl.411.7548.sou.13.3602", "label": "MPL 1953 copy"},
+            {"source": "ia", "sourceId": "dli.ernet.107392", "label": "DLI 1952 copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "mpl.411.7.548.sou.14.8966",
+        "title": "South Indian Inscriptions, Vol. XIV: The Pandyas",
+        "altTitle": "South-Indian Inscriptions Vol. 14 (SII) · Pandya Vatteluttu and Tamil Inscriptions",
+        "year": 1962,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["A. S. Ramanatha Ayyar", "D. C. Sircar"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.ernet.dli.2015.533514", "label": "DLI 1962 copy"},
+            {"source": "ia", "sourceId": "in.gov.ignca.42974", "label": "IGNCA copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "SouthIndianInscriptionsVol.XVBombayKarnatakaInscriptionsVol.II",
+        "title": "South Indian Inscriptions, Vol. XV: Bombay-Karnataka Inscriptions (Vol. II)",
+        "altTitle": "South-Indian Inscriptions Vol. 15 (SII)",
+        "year": 1964,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["P. B. Desai"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "south-indian-inscriptions-vol-15-part-2", "label": "IA alternate copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "dli.ernet.107802",
+        "title": "South Indian Inscriptions, Vol. XVI: Telugu Inscriptions of the Vijayanagara Dynasty",
+        "altTitle": "South-Indian Inscriptions Vol. 16 (SII)",
+        "year": 1972,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "te"],
+        "authors": ["H. K. Narasimhaswami", "G. S. Gai"],
+        "pageCount": 420,
+        "mirrors": [
+            {"source": "ia", "sourceId": "mpl.411.7548.sou.16.6095", "label": "MPL 1973 copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.533515",
+        "title": "South Indian Inscriptions, Vol. XVII: Inscriptions Collected during 1903 to 1904",
+        "altTitle": "South-Indian Inscriptions Vol. 17 (SII) · Archaic Vatteluttu & Tirunatharkunru Rock Epigraphs",
+        "year": 1964,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "ml", "kn", "te", "sa"],
+        "scripts": ["vatt", "grantha", "brahmi"],
+        "authors": ["K. G. Krishnan"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "mpl.411.7548sou.17.8968", "label": "MPL 1988 reprint (458 pp.)"},
+            {"source": "ia", "sourceId": "south-indian-inscriptions-vol-17", "label": "IA alternate copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "mpl.411.7548.sou.18.7273",
+        "title": "South Indian Inscriptions, Vol. XVIII: Bombay-Karnataka Inscriptions (Vol. III)",
+        "altTitle": "South-Indian Inscriptions Vol. 18 (SII)",
+        "year": 1975,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["N. Lakshminarayan Rao", "G. S. Gai"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "SouthIndianInscriptionsVol.XVIIIBombayKarnatakaInscriptionsVol.III", "label": "IA high-res copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "in.ernet.dli.2015.107595",
+        "title": "South Indian Inscriptions, Vol. XIX: Inscriptions of Parakesarivarman",
+        "altTitle": "South-Indian Inscriptions Vol. 19 (SII) · Early Chola & Vatteluttu Inscriptions",
+        "year": 1970,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["G. V. Srinivasa Rao", "G. S. Gai"],
+        "pageCount": 296,
+        "mirrors": [
+            {"source": "ia", "sourceId": "in.gov.ignca.48982", "label": "IGNCA copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "tdl.57287-south-indian-inscriptions-bombay-karnataka-inscriptions-vol-20",
+        "title": "South Indian Inscriptions, Vol. XX: Bombay-Karnataka Inscriptions (Vol. IV)",
+        "altTitle": "South-Indian Inscriptions Vol. 20 (SII)",
+        "year": 1965,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["G. S. Gai"],
+        # TDL ran Tamil-only OCR (`-l tam`) over English/Kannada pages.
+        "ocr": None,
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "mpl.411.7548.sou.22.8969",
+        "title": "South Indian Inscriptions, Vol. XXII, Part I: Inscriptions Collected during 1905 to 1906",
+        "altTitle": "South-Indian Inscriptions Vol. 22 Part 1 (SII)",
+        "year": 1983,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["G. V. Srinivasa Rao"],
+        "pageCount": 276,
+        "mirrors": [
+            {"source": "ia", "sourceId": "south-indian-inscriptions-vol-22-part-1", "label": "IA alternate copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "tdl.11313-south-indian-inscriptions-inscriptions-collected-during-the-year-1906-",
+        "title": "South Indian Inscriptions, Vol. XXII, Part II: Inscriptions Collected during 1906",
+        "altTitle": "South-Indian Inscriptions Vol. 22 Part 2 (SII)",
+        "year": 1999,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["G. V. Srinivasa Rao"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "south-indian-inscriptions-vol-22-part-2", "label": "IA alternate copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "dli.ernet.108289",
+        "title": "South Indian Inscriptions, Vol. XXIII: Inscriptions Collected during 1906 to 1907",
+        "altTitle": "South-Indian Inscriptions Vol. 23 (SII)",
+        "year": 1979,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["G. V. Srinivasa Rao", "G. S. Gai"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.27884-south-indian-inscriptions-inscriptions-collected-during-the-year-1906-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "dli.ernet.108432",
+        "title": "South Indian Inscriptions, Vol. XXIV: Inscriptions of the Ranganathasvami Temple, Srirangam",
+        "altTitle": "South-Indian Inscriptions Vol. 24 (SII)",
+        "year": 1982,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["H. K. Narasimhaswami", "P. R. Srinivasan"],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "bmshri.southindianinscr0000shri_y2a6",
+        "title": "South Indian Inscriptions, Vol. XXVI: Inscriptions Collected during 1908 to 1909",
+        "altTitle": "South-Indian Inscriptions Vol. 26 (SII)",
+        "year": 1990,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["P. R. Srinivasan", "K. V. Ramesh"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.11187-south-indian-inscriptions-inscriptions-collected-during-the-year-1908-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-27",
+        "title": "South Indian Inscriptions, Vol. XXVII: Kannada Inscriptions",
+        "altTitle": "South-Indian Inscriptions Vol. 27 (SII)",
+        "year": 2001,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["M. D. Sampath", "Madhav N. Katti"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.9113-south-indian-inscriptions-vol-27", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "tdl.11192-south-indian-inscriptions-inscriptions-copied-during-the-year-1913-vol",
+        "title": "South Indian Inscriptions, Vol. XXVIII: Inscriptions Copied during 1913",
+        "altTitle": "South-Indian Inscriptions Vol. 28 (SII)",
+        "year": 2010,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["T. S. Ravishankar"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "south-indian-inscriptions-vol-28", "label": "IA alternate copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-30",
+        "title": "South Indian Inscriptions, Vol. XXX: Inscriptions Collected during 1915",
+        "altTitle": "South-Indian Inscriptions Vol. 30 (SII)",
+        "year": 2011,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["T. S. Ravishankar"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57329-south-indian-inscriptions-vol-30", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-31",
+        "title": "South Indian Inscriptions, Vol. XXXI: Telugu Inscriptions (1935 to 1938 Collection)",
+        "altTitle": "South-Indian Inscriptions Vol. 31 (SII)",
+        "year": 2013,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "te"],
+        "authors": ["C. A. Padmanabha Sastry"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57572-south-indian-inscriptions-telugu-inscriptions-1935-36-to-1937-38-colle", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-32",
+        "title": "South Indian Inscriptions, Vol. XXXII: Inscriptions of the Early Chola Kings up to Uttama Chola",
+        "altTitle": "South-Indian Inscriptions Vol. 32 (SII) · Early Chola & Vatteluttu Inscriptions",
+        "year": 2012,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["vatt", "grantha"],
+        "authors": ["S. Swaminathan"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57469-south-indian-inscriptions-inscririptions-of-the-early-chola-kings-upto", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-33",
+        "title": "South Indian Inscriptions, Vol. XXXIII: Telugu Inscriptions Copied from 1946 to 1953",
+        "altTitle": "South-Indian Inscriptions Vol. 33 (SII)",
+        "year": 2013,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "te"],
+        "authors": ["K. Munirathnam"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57562-south-indian-inscriptions-telugu-inscriptions-copied-from-1946-53-vol-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-34",
+        "title": "South Indian Inscriptions, Vol. XXXIV: Inscriptions Collected during 1914",
+        "altTitle": "South-Indian Inscriptions Vol. 34 (SII)",
+        "year": 2015,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["Y. Subbarayalu"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57565-south-indian-inscriptions-inscriptions-collected-during-the-year-1914-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-35",
+        "title": "South Indian Inscriptions, Vol. XXXV: Inscriptions Collected during 1950 to 1953",
+        "altTitle": "South-Indian Inscriptions Vol. 35 (SII)",
+        "year": 2017,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "kn"],
+        "authors": ["D. M. Nagaraju"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57599-south-indian-inscriptions-inscriptions-collected-during-the-year-1950-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-36",
+        "title": "South Indian Inscriptions, Vol. XXXVI: Inscriptions Collected during 1910",
+        "altTitle": "South-Indian Inscriptions Vol. 36 (SII)",
+        "year": 2018,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["P. Shanmugam"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57600-south-indian-inscriptions-inscriptions-collected-during-the-year-1910-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-37",
+        "title": "South Indian Inscriptions, Vol. XXXVII: Telugu Inscriptions Copied from 1939 to 1945",
+        "altTitle": "South-Indian Inscriptions Vol. 37 (SII)",
+        "year": 2018,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "te"],
+        "authors": ["S. Nagarjuna"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57601-south-indian-inscriptions-telugu-inscriptions-copied-from-1939-to-1945", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-38",
+        "title": "South Indian Inscriptions, Vol. XXXVIII: Inscriptions Collected during 1912",
+        "altTitle": "South-Indian Inscriptions Vol. 38 (SII)",
+        "year": 2019,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["S. Swaminathan"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57589-south-indian-inscriptions-inscriptions-collected-during-the-year-1912-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-40",
+        "title": "South Indian Inscriptions, Vol. XL: Inscriptions Collected during 1929 to 1934",
+        "altTitle": "South-Indian Inscriptions Vol. 40 (SII)",
+        "year": 2019,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "te"],
+        "authors": ["K. Munirathnam"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57592-south-indian-inscriptions-inscriptions-collected-during-the-year-1929-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
+    {
+        "source": "ia",
+        "sourceId": "south-indian-inscriptions-vol-41",
+        "title": "South Indian Inscriptions, Vol. XLI: Inscriptions Collected during 1905",
+        "altTitle": "South-Indian Inscriptions Vol. 41 (SII)",
+        "year": 2019,
+        "type": "book",
+        "lang": "en",
+        "langs": ["en", "ta", "sa"],
+        "scripts": ["grantha"],
+        "authors": ["S. Rajagopal"],
+        "mirrors": [
+            {"source": "ia", "sourceId": "tdl.57597-south-indian-inscriptions-inscriptions-collected-during-the-year-1905-", "label": "Tamil Digital Library copy"},
+        ],
+        "pdBasis": "allowlist",
+    },
     # --- Classic Kerala Manuals, Histories & Dictionaries ---
     {
         "source": "ia",
@@ -1030,12 +1859,42 @@ def normalize_existing_ia_record(it: dict) -> bool:
   return True
 
 
-def backfill_ia_metadata(items: list[dict], filter_substr: str = "") -> tuple[int, int, int]:
-  """Fills missing IA page counts (`imagecount` or `_jp2.zip` `filecount`) and clears mismatched OCR tags."""
+HIST_SCRIPT_PATTERNS = [
+    ("vatt", re.compile(
+        r"\b(?:vatteluttu|vattezhuthu|vattelutu)\b|വട്ടെഴുത്ത|வட்டெழுத்த|"
+        r"\btravancore\s+archaeological\s+series\b|\btravancore\s+state\s+inscriptions\b|"
+        r"south[\s-]+indian\s+pal[aæe]+ograph",
+        re.I,
+    )),
+    ("grantha", re.compile(
+        r"\b(?:tamil[-\s]?grantha|grantha\s+(?:script|alphabet|characters?)|evolution\s+of\s+tamil\s+grantha)\b|"
+        r"ഗ്രന്ഥലിപി|கிரந்த|"
+        r"\btravancore\s+archaeological\s+series\b|\btravancore\s+state\s+inscriptions\b|"
+        r"south[\s-]+indian\s+pal[aæe]+ograph",
+        re.I,
+    )),
+    ("kole", re.compile(r"\bkolezhuthu\b|\bkoleluttu\b|കോലെഴുത്ത", re.I)),
+    ("brahmi", re.compile(r"\b(?:tamil[-\s]?brahmi|brahmi\s+(?:script|inscriptions?))\b|ബ്രാഹ്മി(?=$|\s|ലിപി|[.,;!?])|south[\s-]+indian\s+pal[aæe]+ograph", re.I)),
+]
+
+
+def infer_historical_scripts(it: dict) -> list[str]:
+  """Preserves curated `scripts` tags and infers historical South Indian scripts from metadata."""
+  existing = list(it.get("scripts") or [])
+  blob = f"{it.get('title') or ''} {it.get('altTitle') or ''} {it.get('sourceId') or ''}"
+  for code, rx in HIST_SCRIPT_PATTERNS:
+    if code not in existing and rx.search(blob):
+      existing.append(code)
+  return existing
+
+
+def backfill_ia_metadata(items: list[dict], filter_substr: str = "", seed_keys: set[str] | None = None) -> tuple[int, int, int]:
+  """Fills missing IA page counts and OCR tags, and clears mismatched OCR tags."""
   targets = [
       it for it in items
       if it.get("source") == "ia"
-      and (not it.get("pageCount") or str(it.get("sourceId") or "").startswith("tdl."))
+      and (seed_keys is None or f"{it['source']}:{it['sourceId']}" in seed_keys)
+      and (not it.get("pageCount") or "ocr" not in it or str(it.get("sourceId") or "").startswith("tdl."))
       and (not filter_substr or filter_substr in str(it.get("sourceId") or "").lower())
   ]
   if not targets:
@@ -1047,7 +1906,7 @@ def backfill_ia_metadata(items: list[dict], filter_substr: str = "") -> tuple[in
     try:
       data = fetch_json(f"https://archive.org/metadata/{urllib.parse.quote(ident)}", timeout=18)
     except Exception:
-      return ident, None, False
+      return ident, None, False, None
     meta = data.get("metadata") or {}
     files = data.get("files") or []
     raw_ic = str(meta.get("imagecount") or "").strip()
@@ -1057,8 +1916,24 @@ def backfill_ia_metadata(items: list[dict], filter_substr: str = "") -> tuple[in
       raw_fc = str((jp2 or {}).get("filecount") or "").strip()
       if raw_fc.isdigit() and int(raw_fc) > 0:
         pp = int(raw_fc)
+    if pp is None:
+      pdf_f = next((f for f in files if str(f.get("name") or "").endswith(".pdf") and str(f.get("page_count") or "").isdigit()), None)
+      if pdf_f:
+        pp = int(pdf_f["page_count"])
     mismatched = is_ia_ocr_script_mismatched(meta.get("ocr_parameters"), meta.get("ocr_detected_script"))
-    return ident, pp, mismatched
+    ocr_meta = None
+    if not mismatched and "ocr" not in it:
+      fmts = list({str(f.get("format") or "") for f in files if f.get("format")})
+      doc_like = {
+          "format": fmts,
+          "ocr": meta.get("ocr"),
+          "ocr_parameters": meta.get("ocr_parameters"),
+          "ocr_detected_script": meta.get("ocr_detected_script"),
+          "ocr_detected_lang": meta.get("ocr_detected_lang"),
+      }
+      langs = list(it.get("langs") or ([it["lang"]] if it.get("lang") else ["en"]))
+      ocr_meta = extract_ia_ocr_meta(doc_like, langs, pp or it.get("pageCount"))
+    return ident, pp, mismatched, ocr_meta
 
   by_id = {it["sourceId"]: it for it in targets}
   pp_filled = 0
@@ -1066,7 +1941,7 @@ def backfill_ia_metadata(items: list[dict], filter_substr: str = "") -> tuple[in
   ocr_synced = 0
   done = 0
   with ThreadPoolExecutor(max_workers=16) as ex:
-    for ident, pp, mismatched in ex.map(probe, targets):
+    for ident, pp, mismatched, ocr_meta in ex.map(probe, targets):
       done += 1
       it = by_id[ident]
       if pp and not it.get("pageCount"):
@@ -1075,6 +1950,9 @@ def backfill_ia_metadata(items: list[dict], filter_substr: str = "") -> tuple[in
       if mismatched and it.get("ocr") is not None:
         it["ocr"] = None
         ocr_cleared += 1
+      elif not mismatched and "ocr" not in it and ocr_meta:
+        it["ocr"] = ocr_meta
+        ocr_synced += 1
       elif not mismatched and isinstance(it.get("ocr"), dict) and it.get("pageCount") and not it["ocr"].get("p"):
         it["ocr"]["p"] = int(it["pageCount"])
         it["ocr"].pop("f", None)
@@ -2792,6 +3670,7 @@ def main() -> None:
   apply_seeds_only = "--apply-seeds" in sys.argv
   apply_native_only = "--apply-native-titles" in sys.argv
   backfill_ia = "--backfill-ia-meta" in sys.argv
+  backfill_seeds = "--backfill-seeds" in sys.argv
   backfill_filter = ""
   enabled_sources: set[str] | None = None
   for arg in sys.argv[1:]:
@@ -2818,7 +3697,7 @@ def main() -> None:
     all_items.append(entry)
   print(f"  [seed] +{len(all_items)} curated flagship records")
 
-  if (apply_seeds_only or apply_native_only or backfill_ia) and os.path.exists(OUTPUT_PATH):
+  if (apply_seeds_only or apply_native_only or backfill_ia or backfill_seeds) and os.path.exists(OUTPUT_PATH):
     with open(OUTPUT_PATH, encoding="utf-8") as f:
       existing = json.load(f)
     cleaned_titles = 0
@@ -2827,6 +3706,7 @@ def main() -> None:
       if key in seen_ids or key in RETIRED_DUPLICATE_IDS:
         continue
       seen_ids.add(key)
+      it.pop("scripts", None)
       if normalize_existing_ia_record(it):
         cleaned_titles += 1
       all_items.append(it)
@@ -2864,6 +3744,14 @@ def main() -> None:
   native_updated = apply_native_titles(validated)
   print(f"  [native-titles] converted {native_updated} romanized Indic titles to native script")
 
+  scripts_tagged = 0
+  for it in validated:
+    sc = infer_historical_scripts(it)
+    if sc:
+      it["scripts"] = sc
+      scripts_tagged += 1
+  print(f"  [scripts] tagged {scripts_tagged} records with historical script metadata")
+
   validated.sort(key=lambda x: (x.get("year") is None, x.get("year") or 9999, x["source"], x["sourceId"]))
   validated = validated[:MAX_EXTERNAL_ROWS]
 
@@ -2873,6 +3761,7 @@ def main() -> None:
 
   existing_gpura_ocr: dict = {}
   existing_ocr_by_key: dict[str, dict] = {}
+  existing_pages_by_key: dict[str, int] = {}
   if os.path.exists(OUTPUT_PATH):
     try:
       with open(OUTPUT_PATH, encoding="utf-8") as f:
@@ -2880,28 +3769,35 @@ def main() -> None:
       if isinstance(prev_data.get("gpuraOcr"), dict):
         existing_gpura_ocr = prev_data["gpuraOcr"]
       for pit in prev_data.get("items", []):
+        pkey = f"{pit['source']}:{pit['sourceId']}"
         if isinstance(pit.get("ocr"), dict):
-          existing_ocr_by_key[f"{pit['source']}:{pit['sourceId']}"] = pit["ocr"]
+          existing_ocr_by_key[pkey] = pit["ocr"]
+        if isinstance(pit.get("pageCount"), int) and pit["pageCount"] > 0:
+          existing_pages_by_key[pkey] = pit["pageCount"]
     except Exception:
       pass
 
   for it in validated:
+    pkey = f"{it['source']}:{it['sourceId']}"
+    if not it.get("pageCount") and pkey in existing_pages_by_key:
+      it["pageCount"] = existing_pages_by_key[pkey]
     if "ocr" not in it:
-      prev_ocr = existing_ocr_by_key.get(f"{it['source']}:{it['sourceId']}")
+      prev_ocr = existing_ocr_by_key.get(pkey)
       if prev_ocr:
         it["ocr"] = prev_ocr
     if isinstance(it.get("ocr"), dict) and it.get("pageCount") and not it["ocr"].get("p"):
       it["ocr"] = dict(it["ocr"], p=int(it["pageCount"]))
       it["ocr"].pop("f", None)
 
-  if backfill_ia:
-    backfill_ia_metadata(validated, filter_substr=backfill_filter)
+  if backfill_ia or backfill_seeds:
+    seed_key_set = {f"{s['source']}:{s['sourceId']}" for s in SEED_ITEMS} if backfill_seeds and not backfill_ia else None
+    backfill_ia_metadata(validated, filter_substr=backfill_filter, seed_keys=seed_key_set)
 
   for it in validated:
     if it.get("ocr") is None:
       it.pop("ocr", None)
 
-  gpura_ocr = existing_gpura_ocr if (apply_seeds_only or apply_native_only or backfill_ia) and existing_gpura_ocr else (fetch_gpura_ocr_summary() or existing_gpura_ocr)
+  gpura_ocr = existing_gpura_ocr if (apply_seeds_only or apply_native_only or backfill_ia or backfill_seeds) and existing_gpura_ocr else (fetch_gpura_ocr_summary() or existing_gpura_ocr)
 
   retired_cids = assign_catalog_short_ids(validated)
 

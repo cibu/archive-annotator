@@ -124,6 +124,7 @@
     la: 'var(--chart-5)',
     ta: 'var(--chart-6)',
     kn: 'var(--teal-d)',
+    te: 'var(--chart-5)',
     ar: 'var(--chart-2)',
     de: 'var(--chart-5)',
     pt: 'var(--chart-3)',
@@ -234,6 +235,7 @@
       lang,
       langs,
       langInferred: Boolean(r[6]),
+      docScripts: [],
       authors,
       pageCount,
       added,
@@ -287,6 +289,9 @@
       lang: langs[0] || 'und',
       langs: langs.length ? langs : ['und'],
       langInferred: false,
+      docScripts: Array.isArray(entry.scripts)
+        ? entry.scripts.map((s) => String(s || '').toLowerCase()).filter(Boolean)
+        : [],
       authors,
       pageCount,
       added: String(entry.added || ''),
@@ -2516,9 +2521,11 @@
     }
     if (ignoreFacet !== 'script') {
       if (f.scripts.length > 0 || f.excludeScripts.length > 0) {
-        const sc = detectTitleScriptKey(item.displayTitle);
-        if (f.scripts.length > 0 && !f.scripts.includes(sc)) return false;
-        if (f.excludeScripts.length > 0 && f.excludeScripts.includes(sc)) return false;
+        const scKeys = getItemScriptKeys(item);
+        if (f.scripts.length > 0 && !scKeys.some((k) => f.scripts.includes(k))) return false;
+        if (f.excludeScripts.length > 0 && scKeys.some((k) => f.excludeScripts.includes(k))) {
+          return false;
+        }
       }
     }
     if (f.seriesMode) {
@@ -2718,9 +2725,7 @@
       } else if (sortBy === 'added') {
         cmp = compareNullableText(a.added || '', b.added || '', dir);
       } else if (sortBy === 'script') {
-        cmp =
-          detectTitleScript(a.displayTitle).localeCompare(detectTitleScript(b.displayTitle), 'en') *
-          dir;
+        cmp = formatItemScriptLabel(a).localeCompare(formatItemScriptLabel(b), 'en') * dir;
       } else {
         cmp = compareYears(a.year, b.year, dir);
       }
@@ -2794,7 +2799,7 @@
       } else if (sortBy === 'count') {
         cmp = (a.items.length - b.items.length) * dir;
       } else if (sortBy === 'script') {
-        cmp = detectTitleScript(a.title).localeCompare(detectTitleScript(b.title), 'en') * dir;
+        cmp = formatGroupPrimaryScript(a).localeCompare(formatGroupPrimaryScript(b), 'en') * dir;
       } else {
         const ay = sortOrder === 'desc' ? a.maxYear : a.minYear;
         const by = sortOrder === 'desc' ? b.maxYear : b.minYear;
@@ -2834,7 +2839,7 @@
       const it = matched[i];
       typeCounts.set(it.type, (typeCounts.get(it.type) || 0) + 1);
       langCounts.set(it.lang, (langCounts.get(it.lang) || 0) + 1);
-      distinctScripts.add(detectTitleScript(it.title));
+      distinctScripts.add(formatItemScriptLabel(it));
       if (it.pageCount !== null) itemsWithPages++;
       if (it.authors.length > 0) {
         itemsWithAuthor++;
@@ -3563,6 +3568,10 @@
     ml_lat: 'var(--saff)',
     deva: 'var(--red)',
     ta: 'var(--green)',
+    vatt: 'var(--chart-6)',
+    grantha: 'var(--chart-8)',
+    kole: 'var(--chart-9)',
+    brahmi: 'var(--chart-10)',
     other: 'var(--mute)',
   };
 
@@ -3597,28 +3606,65 @@
     return true;
   }
 
-  const SCRIPT_LABELS = {
+  const SCRIPT_LABELS = P.SCRIPT_LABELS || {
     ml: 'Malayalam script',
     lat: 'Latin script',
     ml_lat: 'Malayalam + Latin',
     deva: 'Devanagari',
     ta: 'Tamil script',
+    vatt: 'Vatteluttu',
+    grantha: 'Grantha',
+    kole: 'Kolezhuthu',
+    brahmi: 'Brahmi',
     other: 'Other',
   };
 
+  const HIST_SCRIPT_KEYS = new Set(['vatt', 'grantha', 'kole', 'brahmi']);
+
   function detectTitleScriptKey(title) {
-    const hasMl = /[\u0D00-\u0D7F]/.test(title);
-    const hasLat = /[A-Za-z]{3,}/.test(title);
-    if (hasMl && hasLat) return 'ml_lat';
-    if (hasMl) return 'ml';
-    if (/[\u0900-\u097F]/.test(title)) return 'deva';
-    if (/[\u0B80-\u0BFF]/.test(title)) return 'ta';
-    if (hasLat) return 'lat';
-    return 'other';
+    return P.detectTitleScriptKey ? P.detectTitleScriptKey(title) : 'other';
   }
 
-  function detectTitleScript(title) {
-    return SCRIPT_LABELS[detectTitleScriptKey(title)] || 'Other';
+  function getItemScriptKeys(item) {
+    if (!item) return ['other'];
+    return P.detectItemScriptKeys ? P.detectItemScriptKeys(item) : [detectTitleScriptKey(item.displayTitle || item.title)];
+  }
+
+  function getItemHistoricalScripts(item) {
+    return getItemScriptKeys(item).filter((k) => HIST_SCRIPT_KEYS.has(k));
+  }
+
+  function formatItemScriptLabel(item) {
+    const keys = getItemScriptKeys(item);
+    const activeScripts = state.filter && Array.isArray(state.filter.scripts) ? state.filter.scripts : [];
+    const activeHit = activeScripts.find((k) => keys.includes(k));
+    if (activeHit) return SCRIPT_LABELS[activeHit] || activeHit;
+    const hist = keys.filter((k) => HIST_SCRIPT_KEYS.has(k));
+    if (hist.length === 1) return SCRIPT_LABELS[hist[0]] || hist[0];
+    if (hist.length > 1) return `${SCRIPT_LABELS[hist[0]] || hist[0]} +${hist.length - 1}`;
+    return SCRIPT_LABELS[keys[0]] || 'Other';
+  }
+
+  function formatGroupPrimaryScript(group) {
+    if (!group || !Array.isArray(group.items) || !group.items.length) {
+      return SCRIPT_LABELS[detectTitleScriptKey(group && group.title)] || 'Other';
+    }
+    const counts = new Map();
+    for (let i = 0; i < group.items.length; i++) {
+      const keys = getItemScriptKeys(group.items[i]);
+      for (let j = 0; j < keys.length; j++) {
+        counts.set(keys[j], (counts.get(keys[j]) || 0) + 1);
+      }
+    }
+    const activeScripts = state.filter && Array.isArray(state.filter.scripts) ? state.filter.scripts : [];
+    const activeHit = activeScripts.find((k) => counts.has(k));
+    if (activeHit) return SCRIPT_LABELS[activeHit] || activeHit;
+    const histHits = [...counts.entries()]
+      .filter(([k]) => HIST_SCRIPT_KEYS.has(k))
+      .sort((a, b) => b[1] - a[1]);
+    if (histHits.length === 1) return SCRIPT_LABELS[histHits[0][0]] || histHits[0][0];
+    if (histHits.length > 1) return `${SCRIPT_LABELS[histHits[0][0]] || histHits[0][0]} +${histHits.length - 1}`;
+    return SCRIPT_LABELS[detectTitleScriptKey(group.title)] || 'Other';
   }
 
   function eraForYear(y) {
@@ -4151,25 +4197,28 @@
       });
     }
 
-    // 5. Title Scripts -> Interactive Pop-Out SVG Donut + 3-State Legend
+    // 5. Scripts (title + historical document scripts such as Vatteluttu, Grantha, Kolezhuthu)
     const scriptSource = hasScriptInteract ? computePeerItems('script') : matched;
     const scriptBuckets = new Map();
     for (let i = 0; i < scriptSource.length; i++) {
       const it = scriptSource[i];
-      const scKey = detectTitleScriptKey(it.displayTitle);
-      let arr = scriptBuckets.get(scKey);
-      if (!arr) {
-        arr = [];
-        scriptBuckets.set(scKey, arr);
+      const scKeys = getItemScriptKeys(it);
+      for (let si = 0; si < scKeys.length; si++) {
+        const scKey = scKeys[si];
+        let arr = scriptBuckets.get(scKey);
+        if (!arr) {
+          arr = [];
+          scriptBuckets.set(scKey, arr);
+        }
+        arr.push(it);
       }
-      arr.push(it);
     }
     const scriptSorted = [...scriptBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
     const scriptPairs = scriptSorted.map(([k, arr]) => [k, arr.length]);
     if (hasScriptInteract || hasUsefulVariation(scriptPairs, scriptSource.length, false)) {
       specs.push({
         facetKey: 'script',
-        title: 'Title Scripts',
+        title: 'Scripts',
         widget: 'donut',
         unitLabel: 'scripts',
         priority: hasScriptInteract ? 0 : 5,
@@ -5621,7 +5670,7 @@
           case 'count':
             return `<td class="col-count">1 item</td>`;
           case 'script':
-            return `<td class="col-script"><span class="badge-lang">${escapeHtml(detectTitleScript(it.title))}</span></td>`;
+            return `<td class="col-script"><span class="badge-lang">${escapeHtml(formatItemScriptLabel(it))}</span></td>`;
           default:
             return '';
         }
@@ -5777,7 +5826,7 @@
           case 'count':
             return `<td class="col-count"><span class="series-count-pill">${escapeHtml(countText)}</span></td>`;
           case 'script':
-            return `<td class="col-script"><span class="badge-lang">${escapeHtml(detectTitleScript(group.title))}</span></td>`;
+            return `<td class="col-script"><span class="badge-lang">${escapeHtml(formatGroupPrimaryScript(group))}</span></td>`;
           default:
             return '';
         }
@@ -5837,7 +5886,7 @@
               case 'count':
                 return `<td class="col-count"><span class="cell-empty">—</span></td>`;
               case 'script':
-                return `<td class="col-script"><span class="badge-lang">${escapeHtml(detectTitleScript(it.title))}</span></td>`;
+                return `<td class="col-script"><span class="badge-lang">${escapeHtml(formatItemScriptLabel(it))}</span></td>`;
               default:
                 return '';
             }
@@ -16421,6 +16470,23 @@
         window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     });
+    container.querySelectorAll('[data-filter-script]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const scKey = btn.dataset.filterScript;
+        if (!scKey) return;
+        closeModal(false, { skipUrlUpdate: true });
+        elQueryInput.value = '';
+        state.query = '';
+        elBtnClear.classList.remove('is-visible');
+        state.filter = normalizeFilterState(P.emptyFilter());
+        state.filter.scripts = [scKey];
+        state.filter.script = scKey;
+        state.chartAnchoredFacets.add('script');
+        state.pinnedFacets[0] = 'script';
+        executeFilter(true);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
     container.querySelectorAll('[data-jump-item]').forEach((btn) => {
       btn.addEventListener('click', () => openItemModal(btn.dataset.jumpItem));
     });
@@ -16705,6 +16771,13 @@
     }
     const mirrorsHtml = mirrorBtns.join('');
 
+    const histScriptPillsHtml = getItemHistoricalScripts(it)
+      .map((scKey) => {
+        const lbl = SCRIPT_LABELS[scKey] || scKey;
+        return `<button type="button" class="meta-pill-btn" data-filter-script="${escapeHtml(scKey)}" title="Filter archive to ${escapeHtml(lbl)} script"><span>${escapeHtml(lbl)}</span></button>`;
+      })
+      .join('');
+
     const localMetaCells = [
       renderMetaCell('Publication Year', escapeHtml(yearDisplay)),
       renderMetaCell('Authors', authorsHtml),
@@ -16713,6 +16786,7 @@
         `<a class="modal-ext-inline" href="${escapeHtml(archiveLink.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(archiveLink.name)} ↗</a>`
       ),
       mirrorsHtml ? renderMetaCell('Alternate Copies', mirrorsHtml) : '',
+      histScriptPillsHtml ? renderMetaCell('Scripts', histScriptPillsHtml) : '',
       colPillsHtml ? renderMetaCell('Collections', colPillsHtml) : '',
       it.added ? renderMetaCell('Cataloged', escapeHtml(it.added)) : '',
       siblings.length > 1
@@ -17852,7 +17926,7 @@
               <span class="guide-tag">Media Types</span>
               <span class="guide-tag">Languages</span>
               <span class="guide-tag">Sources</span>
-              <span class="guide-tag">Title Scripts</span>
+              <span class="guide-tag">Scripts</span>
               <span class="guide-tag">Collections</span>
               <span class="guide-tag">Page Count</span>
               <span class="guide-tag">Top Authors</span>

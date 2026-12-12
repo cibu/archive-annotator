@@ -1454,4 +1454,67 @@ assert.equal(blankF.seriesLabel, '');
   assert.ok(corsErr.impact.includes('In-page PDF rendering is unavailable'));
 }
 
-console.log(`All ${cases.length + 266} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, and Unicode assertions passed!`);
+// 17. Historical script filters (Vatteluttu, Grantha, Kolezhuthu, Brahmi), ligature normalization & Telugu
+{
+  assert.equal(P.LANGUAGE_LABELS.te, 'Telugu');
+  assert.equal(P.SCRIPT_LABELS.vatt, 'Vatteluttu');
+  assert.equal(P.SCRIPT_LABELS.grantha, 'Grantha');
+  assert.equal(P.SCRIPT_LABELS.kole, 'Kolezhuthu');
+  assert.equal(P.SCRIPT_LABELS.brahmi, 'Brahmi');
+
+  assert.equal(
+    P.normalizeSearchText('Elements of South-Indian Palæography'),
+    'elements of south-indian palaeography'
+  );
+
+  const fVatt = P.parseWithGrammar('vatteluttu');
+  assert.deepEqual(fVatt.scripts, ['vatt']);
+  assert.equal(fVatt.script, 'vatt');
+  assert.deepEqual(fVatt.keywords, []);
+
+  const fVattMl = P.parseWithGrammar('വട്ടെഴുത്ത് inscriptions');
+  assert.deepEqual(fVattMl.scripts, ['vatt']);
+  assert.deepEqual(fVattMl.keywords, ['inscriptions']);
+
+  const fNegVatt = P.parseWithGrammar('non-vatteluttu books');
+  assert.deepEqual(fNegVatt.excludeScripts, ['vatt']);
+  assert.deepEqual(fNegVatt.types, ['book']);
+
+  const fKole = P.parseWithGrammar('kolezhuthu records');
+  assert.deepEqual(fKole.scripts, ['kole']);
+  assert.deepEqual(fKole.keywords, []);
+
+  const fGranthaScript = P.parseWithGrammar('grantha script');
+  assert.deepEqual(fGranthaScript.scripts, ['grantha']);
+  assert.deepEqual(fGranthaScript.keywords, []);
+
+  // Bare "grantham" / Malayalam "ഗ്രന്ഥം" must NOT trigger Grantha script filter
+  const fBookWord = P.parseWithGrammar('ഗ്രന്ഥവിഹാരം');
+  assert.deepEqual(fBookWord.scripts, []);
+  assert.deepEqual(fBookWord.keywords, ['ഗ്രന്ഥവിഹാരം']);
+
+  // "Tamil script" maps to script filter rather than language filter
+  const fTaScript = P.parseWithGrammar('tamil script');
+  assert.deepEqual(fTaScript.scripts, ['ta']);
+  assert.deepEqual(fTaScript.languages, []);
+
+  // Telugu language filter
+  const fTelugu = P.parseWithGrammar('Telugu inscriptions');
+  assert.deepEqual(fTelugu.languages, ['te']);
+  assert.deepEqual(fTelugu.keywords, ['inscriptions']);
+
+  // detectItemScriptKeys merges title script + curated docScripts + auto-inferred rules without Brahmin false positive
+  const burnellKeys = P.detectItemScriptKeys({
+    title: 'Elements of South-Indian Palæography',
+    docScripts: ['vatt', 'grantha', 'brahmi'],
+  });
+  assert.deepEqual(burnellKeys, ['lat', 'vatt', 'grantha', 'brahmi']);
+
+  const brahminKeys = P.detectItemScriptKeys({
+    title: 'Grievances of the Malayala Brahmin Jenmies / മലയാളം ബ്രാഹ്മിന്‍ ജന്മിമാരുടെ',
+    docScripts: [],
+  });
+  assert.ok(!brahminKeys.includes('brahmi'), `Brahmin word must not match brahmi script: ${brahminKeys}`);
+}
+
+console.log(`All ${cases.length + 285} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, and Unicode assertions passed!`);
