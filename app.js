@@ -14996,20 +14996,21 @@
               ? ScriptTranslit.transliterateText(line.text, effScript)
               : '';
           const hasTranslit = Boolean(translit && translit !== line.text);
+          const showInterlinear = hasTranslit && !ocrScriptReplace;
           const displayText = hasTranslit && ocrScriptReplace ? translit : line.text;
           const ranges =
             hasTranslit && ocrScriptReplace && ocrSearchQuery
               ? P.findOcrLineMatchRanges([{ id: line.id, text: displayText }], ocrSearchQuery).byLineId.get(line.id) || null
               : searchHits.byLineId.get(line.id) || null;
-          html += `<span class="ocr-line${line.uncertain ? ' is-uncertain' : ''}${
-            ranges && ranges.length ? ' has-search-hit' : ''
-          }" data-line="${escapeHtml(line.id)}"${
+          html += `<span class="ocr-line${showInterlinear ? ' has-translit' : ''}${
+            line.uncertain ? ' is-uncertain' : ''
+          }${ranges && ranges.length ? ' has-search-hit' : ''}" data-line="${escapeHtml(line.id)}"${
             line.src ? ` data-ocr-src="${escapeHtml(line.src)}"` : ''
           } title="${escapeHtml(tip)}">${formatOcrLineWithSearch(
             displayText,
             ranges
           )}</span>`;
-          if (hasTranslit && !ocrScriptReplace) {
+          if (showInterlinear) {
             const langAttr = effScript === 'ml' ? 'ml' : 'und-Latn';
             html += `<span class="ocr-line-translit" lang="${langAttr}">${escapeHtml(translit)}</span>`;
           }

@@ -5157,14 +5157,43 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   overflow-wrap: anywhere;
 }
 
+/* When interlinear transliteration is active, make the chosen script primary
+   and demote the original OCR line above it to a smaller muted reference. */
+.ocr-line.has-translit {
+  margin-top: 3px;
+  font-size: 0.78em;
+  line-height: 1.35;
+  color: var(--soft);
+}
+
+.ocr-line.has-translit:first-child {
+  margin-top: 0;
+}
+
 .ocr-line-translit {
   display: block;
-  margin: 0 -6px 4px;
+  margin: 0 -6px 5px;
   padding: 0 6px 1px calc(6px + 1.1em);
-  font-size: 0.9em;
-  line-height: 1.45;
-  color: var(--soft);
+  text-indent: -1.1em;
+  font-size: 1em;
+  line-height: 1.5;
+  color: var(--ink);
   overflow-wrap: anywhere;
+}
+
+/* Offset Noto Serif Malayalam's smaller visual loop height relative to Tamil/Devanagari. */
+.ocr-line-translit[lang="ml"] {
+  font-family: 'Noto Serif Malayalam', 'Malayalam MN', 'Rachana', Georgia, serif;
+  font-size: 1.1em;
+  font-weight: 450;
+}
+
+[data-theme="dark"] .ocr-line-translit[lang="ml"] {
+  font-weight: 480;
+}
+
+.ocr-furniture .ocr-line-translit {
+  color: inherit;
 }
 .ocr-line.is-hover {
   background: var(--teal-l);
