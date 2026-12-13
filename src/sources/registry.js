@@ -319,7 +319,10 @@
       return `https://api.digitale-sammlungen.de/iiif/presentation/v2/${encodeURIComponent(sid)}/manifest`;
     }
     if (source === 'tueb') {
-      return `https://idb.ub.uni-tuebingen.de/opendigi/${encodeURIComponent(sid)}/manifest`;
+      // Canonical OpenDigi host. A Wayback capture from 2025-10-16 shows this
+      // IIIF Presentation 2 manifest served with `Access-Control-Allow-Origin: *`
+      // (the older `idb.` host is what 2019-era manifests self-identified as).
+      return `https://opendigi.ub.uni-tuebingen.de/opendigi/${encodeURIComponent(sid)}/manifest`;
     }
     if (source === 'onb') {
       const enc = encodeURIComponent(sid).replace(/^%2B/i, '+');

@@ -40,6 +40,7 @@ app.js                             Catalog hydration, charts, table/grid views, 
 scripts/
   sync_catalog.py                  Refreshes Granthappura base snapshot (catalog_data.js)
   sync_external.py                 Curates & deduplicates dual-PD external catalog (data/external_catalog.json)
+  harvest_gundert.py               Links UB Tübingen Gundert Portal copies by shelfmark and adds DOIs/URNs (scripts/gundert_seeds.json)
   extract_toc.py                   Extracts & calibrates book Tables of Contents (data/toc_index.json)
   build_pagefind_shards.py         Builds incremental static Pagefind OCR shards (data/pagefind/)
   serve_cloudtop.py                Local static + live-proxy dev server
@@ -61,5 +62,6 @@ node tests/test_multi_archive.js
 ```bash
 python3 scripts/sync_catalog.py --fetch-api --merge-existing catalog_data.js --output catalog_data.js
 python3 scripts/sync_external.py
+python3 scripts/harvest_gundert.py && python3 scripts/sync_external.py --apply-seeds --backfill-seeds
 python3 scripts/build_pagefind_shards.py --scope pilot --skip-if-unchanged
 ```

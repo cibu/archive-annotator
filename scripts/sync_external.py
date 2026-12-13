@@ -13,6 +13,10 @@ Sources harvested (all CORS-accessible directly from static GitHub Pages):
          Library of India, Servants of Knowledge, Google Books PD scans,
          `MalayalamHeritage`, `malankara-orthodox-syrian-church`, and general
          open library collections (never `inlibrary`/`printdisabled`/`kerala-archives`).
+       - UB Tübingen Hermann Gundert Portal mirrors come from the dedicated
+         scripts/harvest_gundert.py pass (scripts/gundert_seeds.json), which also
+         links every copy of a Tübingen object by shelfmark id and attaches its
+         DOI and URN from the K10plus union catalog.
   3. Multilingual Wikisource (`ws`):
        - Proofread Index books from `ml`, `en`, `ta`, `sa`, and `kn` Wikisource
          (excluding `Books from gpura.org`).
@@ -76,6 +80,14 @@ SHORT_IDS_PATH = os.path.join(APP_DIR, "data", "external_short_ids.json")
 NATIVE_TITLES_CACHE_PATH = os.path.join(APP_DIR, "data", "native_titles_cache.json")
 SCAN_QUALITY_CACHE_PATH = os.path.join(APP_DIR, "data", "scan_quality_cache.json")
 EPIGRAPHY_SEEDS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "epigraphy_seeds.json")
+# Built by scripts/harvest_gundert.py: UB Tübingen Hermann Gundert Portal mirrors,
+# shelfmark links across archives, and DOI/URN registry.
+GUNDERT_SEEDS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gundert_seeds.json")
+TUEBINGEN_PROBE_URL = "https://opendigi.ub.uni-tuebingen.de/opendigi/MaI780/manifest"
+TUEBINGEN_STATUS_URL = (
+    "https://uni-tuebingen.de/einrichtungen/universitaetsbibliothek/forschen-publizieren/"
+    "webdienste-und-webangebote/"
+)
 MAX_EXTERNAL_ROWS = 12000
 
 PREFIX_YEAR_RE = re.compile(r"^\s*(1[5-9]\d{2}|20[0-2]\d)\s*(?:[-–—:.\s]|$)")
@@ -111,6 +123,11 @@ LANG_MAP = {
     "kan": "kn",
     "kannada": "kn",
     "kn": "kn",
+    "tel": "te",
+    "telugu": "te",
+    "te": "te",
+    "tcy": "tcy",
+    "tulu": "tcy",
     "hin": "hi",
     "hindi": "hi",
     "hi": "hi",
@@ -3655,15 +3672,106 @@ def assign_catalog_short_ids(items: list[dict]) -> dict[str, str]:
   return retired
 
 
+def load_gundert_seeds() -> dict:
+  """Loads scripts/gundert_seeds.json (records, shelfmark links, DOI/URN registry), or {}."""
+  if not os.path.exists(GUNDERT_SEEDS_PATH):
+    return {}
+  with open(GUNDERT_SEEDS_PATH, encoding="utf-8") as f:
+    data = json.load(f)
+  return data if isinstance(data, dict) else {}
+
+
 def load_all_seed_items() -> list[dict]:
-  """Combines inline SEED_ITEMS with external scripts/epigraphy_seeds.json."""
+  """Combines inline SEED_ITEMS with epigraphy_seeds.json and gundert_seeds.json records."""
   items = list(SEED_ITEMS)
   if os.path.exists(EPIGRAPHY_SEEDS_PATH):
     with open(EPIGRAPHY_SEEDS_PATH, encoding="utf-8") as f:
       extra = json.load(f)
     if isinstance(extra, list):
       items.extend(extra)
+  gundert_records = load_gundert_seeds().get("records")
+  if isinstance(gundert_records, list):
+    items.extend(gundert_records)
   return items
+
+
+def apply_gundert_links(items: list[dict]) -> dict[str, list[str]]:
+  """Stamps UB Tübingen shelfmark ids, DOIs, URNs, and the Gundert collection on linked copies.
+
+  Every catalog copy of a Hermann Gundert Portal object (whether hosted on
+  archive.org, Commons, Wikisource, or Tübingen itself) gets:
+    - `tue`: the OpenDigi id (= compact shelfmark, e.g. `MaI792-1`), which the app
+      uses to link copies of the same object across archives;
+    - `doi` / `urn`: Tübingen's persistent identifiers, when known;
+    - `colIds`: the Granthappura "Gundert Legacy Project" collection id, so one
+      collection filter lists the whole legacy across archives.
+
+  Returns `{gpura item id: [tue, doi, urn]}` for Granthappura copies, which live
+  in catalog_data.js and are annotated by the app at load time.
+  """
+  seeds = load_gundert_seeds()
+  links = seeds.get("links") or {}
+  registry = seeds.get("tuebingen") or {}
+  col_id = str(seeds.get("collectionId") or "63")
+  stamped = 0
+  for it in items:
+    for stale in ("tue", "doi", "urn"):
+      it.pop(stale, None)
+    tid = links.get(f"{it['source']}:{it['sourceId']}")
+    if not tid:
+      continue
+    it["tue"] = tid
+    ids = registry.get(tid) or {}
+    if ids.get("doi"):
+      it["doi"] = ids["doi"]
+    if ids.get("urn"):
+      it["urn"] = ids["urn"]
+    cols = [str(c) for c in (it.get("colIds") or [])]
+    if col_id not in cols:
+      cols.append(col_id)
+    it["colIds"] = cols
+    stamped += 1
+  gpura_links: dict[str, list[str]] = {}
+  for key, tid in links.items():
+    src, _, sid = key.partition(":")
+    if src != "gpura":
+      continue
+    ids = registry.get(tid) or {}
+    gpura_links[sid] = [tid, ids.get("doi", ""), ids.get("urn", "")]
+  print(f"  [gundert] stamped {stamped} external copies and {len(gpura_links)} Granthappura copies with Tübingen ids")
+  return gpura_links
+
+
+def probe_source_notices() -> dict[str, dict]:
+  """Records archives that are unreachable at sync time so the app can route around them.
+
+  UB Tübingen limited OpenDigi and the Hermann Gundert Portal to its campus
+  network and VPN after cyberattacks in November 2026. While the probe fails,
+  Tübingen copies never become the default copy of an edition and failed loads
+  explain the restriction. The notice disappears by itself on the first sync
+  after public access returns.
+  """
+  notices: dict[str, dict] = {}
+  reachable = False
+  try:
+    req = urllib.request.Request(TUEBINGEN_PROBE_URL, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=10, context=CTX) as resp:
+      reachable = resp.status == 200
+  except Exception:
+    reachable = False
+  if not reachable:
+    notices["tueb"] = {
+        "degraded": True,
+        "text": (
+            "UB Tübingen has limited OpenDigi and the Hermann Gundert Portal to its campus network "
+            "and VPN since the November 2026 cyberattacks, so this scan cannot load from Tübingen "
+            "right now."
+        ),
+        "url": TUEBINGEN_STATUS_URL,
+        "checked": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+    }
+  print(f"  [source-status] Tübingen OpenDigi reachable={reachable}")
+  return notices
 
 
 def main() -> None:
@@ -3763,6 +3871,9 @@ def main() -> None:
   native_updated = apply_native_titles(validated)
   print(f"  [native-titles] converted {native_updated} romanized Indic titles to native script")
 
+  gpura_links = apply_gundert_links(validated)
+  source_notices = probe_source_notices()
+
   scripts_tagged = 0
   for it in validated:
     sc = infer_historical_scripts(it)
@@ -3852,6 +3963,10 @@ def main() -> None:
   }
   if retired_cids:
     payload["retiredCids"] = retired_cids
+  if gpura_links:
+    payload["gpuraLinks"] = gpura_links
+  if source_notices:
+    payload["sourceNotices"] = source_notices
   with open(OUTPUT_PATH, "w", encoding="utf-8") as f:
     json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
 

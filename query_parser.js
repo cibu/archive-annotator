@@ -43,6 +43,7 @@
     ta: 'Tamil',
     kn: 'Kannada',
     te: 'Telugu',
+    tcy: 'Tulu',
     ar: 'Arabic',
     de: 'German',
     ur: 'Urdu',
@@ -834,6 +835,21 @@
     pdf: 8,
   };
 
+  // Archives the catalog sync found unreachable (e.g. `tueb` while UB Tübingen
+  // limits OpenDigi to its campus network). Their copies stay listed in the
+  // Copy Switcher but never become the default copy of an edition.
+  let DEGRADED_SOURCES = new Set();
+
+  function setDegradedSources(codes) {
+    DEGRADED_SOURCES = new Set(
+      (Array.isArray(codes) ? codes : []).map((c) => String(c || '').toLowerCase()).filter(Boolean)
+    );
+  }
+
+  function isDegradedSource(code) {
+    return DEGRADED_SOURCES.has(String(code || 'gpura').toLowerCase());
+  }
+
   /**
    * Extracts an explicit volume/part number (1..N, or 0 if unnumbered) so two
    * distinct volumes published in the same year (e.g. Part 1 vs. Part 2) are
@@ -1036,30 +1052,78 @@
 
       for (let c = 0; c < clusters.length; c++) {
         if (clusters[c].length < 2) continue;
-        const members = clusters[c]
-          .map((x) => x.it)
-          .sort((a, b) => {
-            const qa = getScanQualityRank(a);
-            const qb = getScanQualityRank(b);
-            if (qa !== qb) return qa - qb;
-            const pa = EDITION_SOURCE_PRIORITY[a.source || 'gpura'] ?? 99;
-            const pb = EDITION_SOURCE_PRIORITY[b.source || 'gpura'] ?? 99;
-            if (pa !== pb) return pa - pb;
-            const sa = PREFERRED_SCRIBE_ID_RE.test(String(a.sourceId || a.id || '')) ? 0 : 1;
-            const sb = PREFERRED_SCRIBE_ID_RE.test(String(b.sourceId || b.id || '')) ? 0 : 1;
-            if (sa !== sb) return sa - sb;
-            const oa = a.ocr ? 0 : 1;
-            const ob = b.ocr ? 0 : 1;
-            if (oa !== ob) return oa - ob;
-            return String(a.id).localeCompare(String(b.id));
-          });
+        const members = clusters[c].map((x) => x.it).sort(compareEditionCopies);
         for (let m = 0; m < members.length; m++) {
           members[m].editionCopies = members;
         }
         clustersOut.push(members);
       }
     });
+
+    // Second pass: copies of the same holding-library object are the same
+    // edition by definition, whatever their catalog titles or years say (e.g.
+    // UB Tübingen `MaI792-1` on archive.org as "മലയാളം-പോർത്തുഗീസ് നിഘണ്ടു" and
+    // on Commons as "Malayāḷam - Portuguese - English Dictionary Vol. I"). Merge
+    // them with each other and with any title-based cluster a member already has.
+    const byHolding = new Map();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (!it || !it.tueId) continue;
+      let group = byHolding.get(it.tueId);
+      if (!group) {
+        group = [];
+        byHolding.set(it.tueId, group);
+      }
+      group.push(it);
+    }
+    byHolding.forEach((group) => {
+      const merged = new Set();
+      const superseded = new Set();
+      for (let g = 0; g < group.length; g++) {
+        const existing = group[g].editionCopies;
+        if (Array.isArray(existing)) {
+          superseded.add(existing);
+          for (let e = 0; e < existing.length; e++) merged.add(existing[e]);
+        } else {
+          merged.add(group[g]);
+        }
+      }
+      if (merged.size < 2) return;
+      if (superseded.size === 1 && superseded.values().next().value.length === merged.size) return;
+      const members = Array.from(merged).sort(compareEditionCopies);
+      superseded.forEach((old) => {
+        const idx = clustersOut.indexOf(old);
+        if (idx >= 0) clustersOut.splice(idx, 1);
+      });
+      for (let m = 0; m < members.length; m++) {
+        members[m].editionCopies = members;
+      }
+      clustersOut.push(members);
+    });
     return clustersOut;
+  }
+
+  /**
+   * Orders the copies of one edition: reachable archives first, then best scan
+   * quality, archive priority, camera-scan ids, OCR availability, and id.
+   */
+  function compareEditionCopies(a, b) {
+    const da = isDegradedSource(a.source) ? 1 : 0;
+    const db = isDegradedSource(b.source) ? 1 : 0;
+    if (da !== db) return da - db;
+    const qa = getScanQualityRank(a);
+    const qb = getScanQualityRank(b);
+    if (qa !== qb) return qa - qb;
+    const pa = EDITION_SOURCE_PRIORITY[a.source || 'gpura'] ?? 99;
+    const pb = EDITION_SOURCE_PRIORITY[b.source || 'gpura'] ?? 99;
+    if (pa !== pb) return pa - pb;
+    const sa = PREFERRED_SCRIBE_ID_RE.test(String(a.sourceId || a.id || '')) ? 0 : 1;
+    const sb = PREFERRED_SCRIBE_ID_RE.test(String(b.sourceId || b.id || '')) ? 0 : 1;
+    if (sa !== sb) return sa - sb;
+    const oa = a.ocr ? 0 : 1;
+    const ob = b.ocr ? 0 : 1;
+    if (oa !== ob) return oa - ob;
+    return String(a.id).localeCompare(String(b.id));
   }
 
   /**
@@ -2482,6 +2546,13 @@
       whatHappened = rawMsg
         ? `${hostLabel} returned an unexpected error: ${rawMsg}`
         : `Could not retrieve this resource from ${hostLabel}.`;
+    }
+    // Known archive-side outage recorded by the catalog sync (e.g. UB Tübingen
+    // limiting OpenDigi to its campus network): say so plainly instead of
+    // leaving the reader with a generic timeout.
+    const sourceNotice = String((info && info.sourceNotice) || '').trim();
+    if (sourceNotice && !(httpCode >= 400 && httpCode < 500)) {
+      whatHappened = `${sourceNotice} (${codeLabel})`;
     }
 
     // 3. Plain-English statement of where this affects the user (and what still works)
@@ -5398,6 +5469,8 @@
     extractEditionPartNum,
     linkEditionCopies,
     coalesceEditionCopies,
+    setDegradedSources,
+    isDegradedSource,
     stripLeadingYearPrefix,
     groupSimilarItems,
     emptyFilter,

@@ -1640,4 +1640,104 @@ assert.equal(blankF.seriesLabel, '');
   assert.ok(relHi > relBw, `Expected Color relevance (${relHi}) > B&W (${relBw})`);
 }
 
-console.log(`All ${cases.length + 301} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, and Unicode assertions passed!`);
+// 24. Holding-library (UB Tübingen shelfmark) copy linking & unreachable-archive routing
+{
+  const mk = (id, source, title, year, extra) => ({
+    id,
+    source,
+    sourceId: id.includes(':') ? id.slice(id.indexOf(':') + 1) : id,
+    title,
+    displayTitle: title,
+    year,
+    pageCount: 375,
+    seriesInfo: P.extractSeriesInfo(title, id),
+    ...extra,
+  });
+  // Same Tübingen object under different titles, scripts, and even a missing year
+  const iaMirror = mk('ia:dli.mal.MaI792-1', 'ia', 'മലയാളം-പോർത്തുഗീസ് നിഘണ്ടു – വാല്യം 1', 1745, {
+    tueId: 'MaI792-1',
+    scanQuality: 'hi',
+  });
+  const commonsCopy = mk(
+    'commons:MaI792-1.pdf',
+    'commons',
+    '[Malayāḷam - Portuguese - English Dictionary Vol. I] (MaI792-1)',
+    1745,
+    { tueId: 'MaI792-1' }
+  );
+  const tuebOriginal = mk('tueb:MaI792-1', 'tueb', 'Malayalam Portuguese Dictionary', null, { tueId: 'MaI792-1' });
+  const vol2 = mk('ia:dli.mal.MaI792-2', 'ia', 'മലയാളം-പോർത്തുഗീസ് നിഘണ്ടു – വാല്യം 2', 1745, {
+    tueId: 'MaI792-2',
+    scanQuality: 'hi',
+  });
+  const unrelated = mk('ia:somethingelse', 'ia', 'Some Other Book', 1745, {});
+  P.setDegradedSources([]);
+  const holdingClusters = P.linkEditionCopies([iaMirror, commonsCopy, tuebOriginal, vol2, unrelated]);
+  assert.equal(holdingClusters.length, 1);
+  assert.deepEqual(
+    holdingClusters[0].map((x) => x.id),
+    ['ia:dli.mal.MaI792-1', 'tueb:MaI792-1', 'commons:MaI792-1.pdf']
+  );
+  // A different volume of the same set (different shelfmark id) never merges
+  assert.equal(vol2.editionCopies, null);
+  assert.equal(unrelated.editionCopies, null);
+  assert.deepEqual(
+    P.coalesceEditionCopies([iaMirror, commonsCopy, tuebOriginal, vol2, unrelated]).map((x) => x.id),
+    ['ia:dli.mal.MaI792-1', 'ia:dli.mal.MaI792-2', 'ia:somethingelse']
+  );
+
+  // While an archive is unreachable, its copy stays linked but is never the default
+  P.setDegradedSources(['tueb']);
+  assert.equal(P.isDegradedSource('tueb'), true);
+  const degradedClusters = P.linkEditionCopies([tuebOriginal, commonsCopy]);
+  assert.deepEqual(
+    degradedClusters[0].map((x) => x.id),
+    ['commons:MaI792-1.pdf', 'tueb:MaI792-1']
+  );
+  P.setDegradedSources([]);
+  assert.equal(P.isDegradedSource('tueb'), false);
+  assert.deepEqual(
+    P.linkEditionCopies([tuebOriginal, commonsCopy])[0].map((x) => x.id),
+    ['tueb:MaI792-1', 'commons:MaI792-1.pdf']
+  );
+
+  // A shelfmark group merges with the title-and-year cluster one member already has
+  const gpuraIndulekha = mk('4711', 'gpura', '1890 - ഇന്ദുലേഖ - രണ്ടാം പതിപ്പ്', 1890, { tueId: 'CiXIV270' });
+  const wsIndulekha = mk('ws:Indulekha_1890.pdf', 'ws', '1890 - ഇന്ദുലേഖ - രണ്ടാം പതിപ്പ്', 1890, {});
+  const iaIndulekha = mk('ia:dli.mal.CiXIV270', 'ia', 'Indulekha (Second Edition)', 1890, {
+    tueId: 'CiXIV270',
+    scanQuality: 'hi',
+  });
+  const mergedClusters = P.linkEditionCopies([gpuraIndulekha, wsIndulekha, iaIndulekha]);
+  assert.equal(mergedClusters.length, 1);
+  assert.equal(mergedClusters[0].length, 3);
+  assert.equal(mergedClusters[0][0].id, '4711');
+  assert.ok(
+    gpuraIndulekha.editionCopies === wsIndulekha.editionCopies &&
+      wsIndulekha.editionCopies === iaIndulekha.editionCopies
+  );
+  assert.equal(P.coalesceEditionCopies([gpuraIndulekha, wsIndulekha, iaIndulekha]).length, 1);
+
+  // Known archive-side restriction replaces the generic timeout wording
+  const notice =
+    'UB Tübingen has limited OpenDigi and the Hermann Gundert Portal to its campus network and VPN since the November 2026 cyberattacks, so this scan cannot load from Tübingen right now.';
+  const timedOut = P.describeRetrievalError({
+    source: 'Manifest API',
+    url: 'https://opendigi.ub.uni-tuebingen.de/opendigi/MaI780/manifest',
+    message: 'Request timed out',
+    sourceNotice: notice,
+  });
+  assert.ok(timedOut.whatHappened.startsWith(notice));
+  assert.ok(timedOut.whatHappened.includes('Request Timeout'));
+  assert.ok(timedOut.copyText.includes(notice));
+  const notFound = P.describeRetrievalError({
+    source: 'Manifest API',
+    url: 'https://opendigi.ub.uni-tuebingen.de/opendigi/MaI780/manifest',
+    message: 'HTTP 404',
+    sourceNotice: notice,
+  });
+  assert.ok(!notFound.whatHappened.includes('cyberattacks'));
+  assert.equal(P.LANGUAGE_LABELS.tcy, 'Tulu');
+}
+
+console.log(`All ${cases.length + 322} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, and Unicode assertions passed!`);

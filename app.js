@@ -173,6 +173,11 @@
   let SERIES_MAP_ALL = new Map();
   let TOC_BY_ID = new Map();
   let GPURA_OCR_SUMMARY = new Map();
+  // Granthappura item id -> { tue, doi, urn } for items that are copies of a
+  // UB Tübingen Gundert Portal object (from data/external_catalog.json).
+  let GPURA_HOLDING_LINKS = new Map();
+  // Archive code -> { degraded, text, url, checked } outage notes from the catalog sync.
+  let SOURCE_NOTICES = {};
   let phoneticHydratedCount = 0;
 
   function getCollectionMeta(cid) {
@@ -218,6 +223,7 @@
     const slugUrl = slug ? slugBase + slug + '/' : '';
     const itemUrl =
       slugUrl || (CATALOG.itemUrlBase || 'https://gpura.org/item/') + id;
+    const holding = GPURA_HOLDING_LINKS.get(id) || null;
 
     const item = {
       id,
@@ -248,6 +254,9 @@
       mirrors: [],
       ocr: (slug && GPURA_OCR_SUMMARY.get(slug)) || null,
       scanQuality: 'hi',
+      tueId: holding ? holding.tue : '',
+      doi: holding ? holding.doi : '',
+      urn: holding ? holding.urn : '',
       normTitle: P.normalizeSearchText(title + (altTitle ? ' ' + altTitle : '')),
       normAuthors: P.normalizeSearchText(authors.join(' ')),
       seriesInfo: P.extractSeriesInfo(title, id),
@@ -305,6 +314,9 @@
       mirrors: Array.isArray(entry.mirrors) ? entry.mirrors : [],
       ocr: entry.ocr && typeof entry.ocr === 'object' ? entry.ocr : null,
       scanQuality: String(entry.q || entry.scanQuality || '').toLowerCase(),
+      tueId: String(entry.tue || '').trim(),
+      doi: String(entry.doi || '').trim(),
+      urn: String(entry.urn || '').trim(),
       ephemeral: Boolean(entry.ephemeral),
       normTitle: P.normalizeSearchText(title + (altTitle ? ' ' + altTitle : '')),
       normAuthors: P.normalizeSearchText(authors.join(' ')),
@@ -401,6 +413,46 @@
       }
     }
     return changed;
+  }
+
+  /**
+   * Records which Granthappura items are copies of a UB Tübingen Gundert Portal
+   * object (`{ "<gpura id>": [openDigiId, doi, urn] }`), so they link with the
+   * archive.org, Commons, and Wikisource copies of the same shelfmark and show
+   * the same persistent identifiers.
+   */
+  function applyGpuraHoldingLinks(linksObj) {
+    if (!linksObj || typeof linksObj !== 'object') return false;
+    let changed = false;
+    const ids = Object.keys(linksObj);
+    for (let i = 0; i < ids.length; i++) {
+      const raw = linksObj[ids[i]];
+      const arr = Array.isArray(raw) ? raw : [raw];
+      const tue = String(arr[0] || '').trim();
+      if (!tue) continue;
+      const rec = { tue, doi: String(arr[1] || '').trim(), urn: String(arr[2] || '').trim() };
+      GPURA_HOLDING_LINKS.set(String(ids[i]), rec);
+      const it = ITEMS_BY_ID.get(String(ids[i]));
+      if (it && it.source === 'gpura' && it.tueId !== tue) {
+        it.tueId = tue;
+        it.doi = rec.doi;
+        it.urn = rec.urn;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  function applySourceNotices(noticesObj) {
+    SOURCE_NOTICES = noticesObj && typeof noticesObj === 'object' ? noticesObj : {};
+    if (P.setDegradedSources) {
+      P.setDegradedSources(Object.keys(SOURCE_NOTICES).filter((k) => SOURCE_NOTICES[k] && SOURCE_NOTICES[k].degraded));
+    }
+  }
+
+  function getSourceNoticeText(source) {
+    const n = SOURCE_NOTICES[String(source || '').toLowerCase()];
+    return n && n.degraded && n.text ? String(n.text) : '';
   }
 
   /**
@@ -1279,17 +1331,31 @@
       slot.innerHTML = '';
       return;
     }
+    const it = getItemById(key);
     const describedModalErrs = errs.map((e) =>
       P.describeRetrievalError
-        ? P.describeRetrievalError({ source: e.source, url: e.url, message: e.message, page: e.page })
+        ? P.describeRetrievalError({
+            source: e.source,
+            url: e.url,
+            message: e.message,
+            page: e.page,
+            sourceNotice: it ? getSourceNoticeText(it.source) : '',
+          })
         : null
     );
     const copyPayload = errs
       .map((e, i) => (describedModalErrs[i] ? describedModalErrs[i].copyText : formatRetrievalErrorLine(e)))
       .join('\n\n');
-    const it = getItemById(key);
     const isGpura = !it || it.source === 'gpura';
     const extLink = it ? Sources.getArchiveLink(it) : null;
+    // When this copy cannot load but the same edition is held on another
+    // reachable archive, offer that copy as the main way forward.
+    const altCopy =
+      it && Array.isArray(it.editionCopies)
+        ? it.editionCopies.find(
+            (c) => c.id !== it.id && !(P.isDegradedSource && P.isDegradedSource(c.source))
+          ) || null
+        : null;
     slot.innerHTML = `
       <div class="retrieval-error-banner retrieval-error-modal" role="alert">
         <div class="retrieval-error-head">
@@ -1298,10 +1364,15 @@
             <button type="button" class="retrieval-error-btn" id="modal-err-copy">Copy details</button>
             <button type="button" class="retrieval-error-btn" id="modal-err-retry">Retry</button>
             ${
+              altCopy
+                ? `<button type="button" class="retrieval-error-btn is-primary" id="modal-err-alt-copy" title="Open the copy of this edition held on ${escapeHtml(getSourceFacetLabel(altCopy.source))}">View ${escapeHtml(getSourceFacetLabel(altCopy.source))} copy</button>`
+                : ''
+            }
+            ${
               isGpura
                 ? '<button type="button" class="retrieval-error-btn is-primary" id="modal-err-report">✎ Suggest correction</button>'
                 : extLink && extLink.url
-                  ? `<a class="retrieval-error-btn is-primary" href="${escapeHtml(extLink.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLink.label)} ↗</a>`
+                  ? `<a class="retrieval-error-btn${altCopy ? '' : ' is-primary'}" href="${escapeHtml(extLink.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLink.label)} ↗</a>`
                   : ''
             }
             <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="modal-err-dismiss" title="Dismiss notice" aria-label="Dismiss notice">×</button>
@@ -1351,6 +1422,12 @@
         state.itemDetailCache.delete(cacheKey);
         state.itemRetrievalErrors.delete(it.id);
         openItemModal(it.id);
+      });
+    }
+    const altCopyBtn = slot.querySelector('#modal-err-alt-copy');
+    if (altCopyBtn && altCopy) {
+      altCopyBtn.addEventListener('click', () => {
+        openItemModal(altCopy.id);
       });
     }
     const reportBtn = slot.querySelector('#modal-err-report');
@@ -11433,6 +11510,7 @@
     const renderViewerErrorCard = () => {
       if (!viewerErrorEl || destroyed || !viewerErrorState.payload) return;
       const { source, url, message, onRetry, opts } = viewerErrorState.payload;
+      const curItemForErr = getItemById(itemId);
       const diag = P.describeRetrievalError
         ? P.describeRetrievalError({
             source,
@@ -11441,6 +11519,7 @@
             page: opts.page || currentPageNum(),
             isResUpgrade: Boolean(opts.isResUpgrade),
             hasVisibleScan: Boolean(opts.hasVisibleScan),
+            sourceNotice: getSourceNoticeText(curItemForErr && curItemForErr.source),
           })
         : {
             title: `${source} retrieval error`,
@@ -11452,7 +11531,6 @@
             url,
             copyText: formatRetrievalErrorLine({ source, url, message }),
           };
-      const curItemForErr = getItemById(itemId);
       const extLinkForErr = curItemForErr ? Sources.getArchiveLink(curItemForErr) : null;
       const isMin = viewerErrorState.minimized;
       viewerErrorEl.classList.toggle('is-minimized', isMin);
@@ -16174,6 +16252,35 @@
     return `<div class="meta-cell${spanWide ? ' is-wide' : ''}"><div class="meta-k">${escapeHtml(label)}</div><div class="meta-v">${valueHtml}</div></div>`;
   }
 
+  /**
+   * Details cell for a copy of a UB Tübingen Hermann Gundert Portal object.
+   * Links the original OpenDigi record by its shelfmark id, plus its DOI and
+   * URN, so a scan mirrored on archive.org, Commons, Wikisource, or
+   * Granthappura still credits the holding library and can be cited durably.
+   */
+  function renderHoldingLibraryCellHtml(it) {
+    if (!it || !it.tueId) return '';
+    const notice = getSourceNoticeText('tueb');
+    const openDigiUrl = `https://opendigi.ub.uni-tuebingen.de/opendigi/${encodeURIComponent(it.tueId)}`;
+    const openDigiTitle = notice
+      ? `Original record at UB Tübingen OpenDigi. ${notice}`
+      : 'Open the original record at UB Tübingen OpenDigi';
+    const parts = [
+      `<a class="modal-ext-inline" href="${escapeHtml(openDigiUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(openDigiTitle)}">UB Tübingen ${escapeHtml(it.tueId)} ↗</a>`,
+    ];
+    if (it.doi) {
+      parts.push(
+        `<a class="modal-ext-inline" href="https://doi.org/${escapeHtml(encodeURI(it.doi))}" target="_blank" rel="noopener noreferrer" title="Persistent DOI of the Tübingen original">doi:${escapeHtml(it.doi)} ↗</a>`
+      );
+    }
+    if (it.urn) {
+      parts.push(
+        `<a class="modal-ext-inline" href="https://nbn-resolving.org/${escapeHtml(encodeURI(it.urn))}" target="_blank" rel="noopener noreferrer" title="Persistent URN of the Tübingen original: ${escapeHtml(it.urn)}">URN ↗</a>`
+      );
+    }
+    return parts.join(' · ');
+  }
+
   const OCR_SOURCE_SHORT_LABELS = {
     gpura: 'Granthappura OCR',
     sarvam: 'Sarvam Vision',
@@ -16956,6 +17063,7 @@
         }`
       : '';
 
+    const holdingCellHtml = renderHoldingLibraryCellHtml(it);
     const localMetaCells = [
       renderMetaCell('Publication Year', escapeHtml(yearDisplay)),
       renderMetaCell('Authors', authorsHtml),
@@ -16963,6 +17071,7 @@
         'Original Archive',
         `<a class="modal-ext-inline" href="${escapeHtml(archiveLink.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(archiveLink.name)} ↗</a>`
       ),
+      holdingCellHtml ? renderMetaCell('Holding Library', holdingCellHtml) : '',
       scanQualityCellHtml ? renderMetaCell('Scan Quality', scanQualityCellHtml) : '',
       mirrorsHtml ? renderMetaCell('Alternate Copies', mirrorsHtml) : '',
       histScriptPillsHtml ? renderMetaCell('Scripts', histScriptPillsHtml) : '',
@@ -18560,8 +18669,11 @@
         }
       }
       const ocrUpdated = data && data.gpuraOcr ? applyGpuraOcrSummary(data.gpuraOcr) : false;
-      if (!rows.length && !ocrUpdated) return false;
+      applySourceNotices(data && data.sourceNotices);
+      const holdingUpdated = data && data.gpuraLinks ? applyGpuraHoldingLinks(data.gpuraLinks) : false;
+      if (!rows.length && !ocrUpdated && !holdingUpdated) return false;
       if (rows.length) appendExternalRows(rows);
+      else if (holdingUpdated) rebuildSeriesAndCopyLinks();
       updateHeaderStatus('');
       executeFilter(false, { preserveLimit: true });
       return true;

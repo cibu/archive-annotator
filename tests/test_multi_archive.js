@@ -82,7 +82,7 @@ check('parseExternalUrl canonicalizes BL EAP, Wellcome, BSB, Tuebingen, Gallica,
 
   const tueb = Sources.parseExternalUrl('https://opendigi.ub.uni-tuebingen.de/opendigi/MaI788');
   assert.equal(tueb.key, 'tueb:MaI788');
-  assert.equal(tueb.manifestUrl, 'https://idb.ub.uni-tuebingen.de/opendigi/MaI788/manifest');
+  assert.equal(tueb.manifestUrl, 'https://opendigi.ub.uni-tuebingen.de/opendigi/MaI788/manifest');
 
   const gal = Sources.parseExternalUrl('https://gallica.bnf.fr/ark:/12148/bpt6k5824628d');
   assert.equal(gal.source, 'iiif');
