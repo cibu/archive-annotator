@@ -1311,6 +1311,8 @@
       seriesKey: '',
       seriesLabel: '',
       keywords: [],
+      literalKeywords: [],
+      unknownColonTokens: [],
       sortBy: 'year',
       sortOrder: 'asc',
       sortExplicit: false,
@@ -1340,6 +1342,20 @@
     const quotedPhrases = [];
     working = working.replace(/"([^"]+)"/g, (_, phrase) => {
       if (phrase.trim()) quotedPhrases.push(phrase.trim());
+      return ' ';
+    });
+    result.literalKeywords = quotedPhrases.slice();
+
+    // Isolate token-start `seq:...` and `:...` spans before grammar rules and
+    // stopwords run so `:tamil` or `seq: KA A I` never trigger filters.
+    const seqSpanMatch = /(?:^|(?<=\s))(seq:[\s\S]*)$/i.exec(working);
+    const rawSeqSpan = seqSpanMatch ? seqSpanMatch[1].trim() : '';
+    if (seqSpanMatch) {
+      working = working.slice(0, seqSpanMatch.index) + ' ';
+    }
+    const colonTokens = [];
+    working = working.replace(/(?:^|(?<=\s))(:[^\s]*)/g, (tok) => {
+      colonTokens.push(tok);
       return ' ';
     });
 
@@ -2074,7 +2090,19 @@
       residualTokens.push(cleanTok);
     }
 
-    result.keywords = [...quotedPhrases, ...residualTokens];
+    const resolvedColonKeywords = [];
+    for (const tok of colonTokens) {
+      if (matchOcrCharSpec(tok)) {
+        resolvedColonKeywords.push(tok);
+      } else if (tok.length > 1) {
+        result.unknownColonTokens.push(tok);
+      }
+    }
+
+    result.keywords = [...quotedPhrases, ...residualTokens, ...resolvedColonKeywords];
+    if (rawSeqSpan) {
+      result.keywords.push(rawSeqSpan);
+    }
     // Keyword queries rank by match relevance unless the user explicitly requested
     // chronological, alphabetical, page-length, or date-added ordering.
     if (!result.sortExplicit && result.keywords.length > 0) {
@@ -3593,8 +3621,13 @@
   // Unicode Character & Short-Name Inspector (100% offline, Indic + Latin)
   // -------------------------------------------------------------------------
 
+  // Short character names derived from the Unicode Character Database (UCD),
+  // Copyright Unicode, Inc., used under the Unicode License v3.
   const UNICODE_INDIC_BLOCKS = [
     {
+      code: 'mlym',
+      label: 'Malayalam',
+      lang: 'ml',
       start: 0x0d00,
       end: 0x0d7f,
       names:
@@ -3602,6 +3635,9 @@
       comb: '00,01,02,03,3B,3C,3E,3F,40,41,42,43,44,46,47,48,4A,4B,4C,4D,57,62,63',
     },
     {
+      code: 'deva',
+      label: 'Devanagari',
+      lang: 'sa',
       start: 0x0900,
       end: 0x097f,
       names:
@@ -3609,13 +3645,19 @@
       comb: '00,01,02,03,3A,3B,3C,3E,3F,40,41,42,43,44,45,46,47,48,49,4A,4B,4C,4D,4E,4F,51,52,53,54,55,56,57,62,63',
     },
     {
+      code: 'taml',
+      label: 'Tamil',
+      lang: 'ta',
       start: 0x0b80,
       end: 0x0bff,
       names:
-        '02:ANUSVARA|03:VISARGA|05:A|06:AA|07:I|08:II|09:U|0A:UU|0E:E|0F:EE|10:AI|12:O|13:OO|14:AU|15:KA|19:NGA|1A:CA|1C:JA|1E:NYA|1F:TTA|23:NNA|24:TA|28:NA|29:NNNA|2A:PA|2E:MA|2F:YA|30:RA|31:RRA|32:LA|33:LLA|34:LLLA|35:VA|36:SHA|37:SSA|38:SA|39:HA|3E:SIGN AA|3F:SIGN I|40:SIGN II|41:SIGN U|42:SIGN UU|46:SIGN E|47:SIGN EE|48:SIGN AI|4A:SIGN O|4B:SIGN OO|4C:SIGN AU|4D:VIRAMA|50:OM|57:AU LENGTH MARK|66:DIGIT 0|67:DIGIT 1|68:DIGIT 2|69:DIGIT 3|6A:DIGIT 4|6B:DIGIT 5|6C:DIGIT 6|6D:DIGIT 7|6E:DIGIT 8|6F:DIGIT 9|70:TEN|71:ONE HUNDRED|72:ONE THOUSAND|73:DAY SIGN|74:MONTH SIGN|75:YEAR SIGN|76:DEBIT SIGN|77:CREDIT SIGN|78:AS ABOVE|79:RUPEE SIGN|7A:SIGN',
+        '02:ANUSVARA|03:VISARGA|05:A|06:AA|07:I|08:II|09:U|0A:UU|0E:E|0F:EE|10:AI|12:O|13:OO|14:AU|15:KA|19:NGA|1A:CA|1C:JA|1E:NYA|1F:TTA|23:NNA|24:TA|28:NA|29:NNNA|2A:PA|2E:MA|2F:YA|30:RA|31:RRA|32:LA|33:LLA|34:LLLA|35:VA|36:SHA|37:SSA|38:SA|39:HA|3E:SIGN AA|3F:SIGN I|40:SIGN II|41:SIGN U|42:SIGN UU|46:SIGN E|47:SIGN EE|48:SIGN AI|4A:SIGN O|4B:SIGN OO|4C:SIGN AU|4D:VIRAMA|50:OM|57:AU LENGTH MARK|66:DIGIT 0|67:DIGIT 1|68:DIGIT 2|69:DIGIT 3|6A:DIGIT 4|6B:DIGIT 5|6C:DIGIT 6|6D:DIGIT 7|6E:DIGIT 8|6F:DIGIT 9|70:TEN|71:ONE HUNDRED|72:ONE THOUSAND|73:DAY SIGN|74:MONTH SIGN|75:YEAR SIGN|76:DEBIT SIGN|77:CREDIT SIGN|78:AS ABOVE|79:RUPEE SIGN|7A:NUMBER SIGN',
       comb: '02,3E,3F,40,41,42,46,47,48,4A,4B,4C,4D,57',
     },
   ];
+  const SEQ_SCRIPTS = Object.freeze(
+    UNICODE_INDIC_BLOCKS.map((b) => Object.freeze({ code: b.code, label: b.label, lang: b.lang }))
+  );
 
   let unicodeNameMapCache = null;
   let unicodeCombSetCache = null;
@@ -4059,55 +4101,113 @@
 
   // Pre-normalization Unicode patterns tracked in `data/ocr_chars.json` (mirrors
   // `scripts/build_pagefind_shards.py:OCR_CHAR_PATTERNS`).
+  const LEGACY_CHILLU_NEEDLES = Object.freeze([
+    '\u0d23\u0d4d\u200d',
+    '\u0d28\u0d4d\u200d',
+    '\u0d30\u0d4d\u200d',
+    '\u0d32\u0d4d\u200d',
+    '\u0d33\u0d4d\u200d',
+    '\u0d15\u0d4d\u200d',
+  ]);
   const OCR_CHAR_SPECS = Object.freeze([
     Object.freeze({
       key: 'zwnj',
+      slug: 'zwnj',
+      title: 'Zero-width non-joiner',
+      seqText: 'ZWNJ',
+      codesText: 'U+200C',
+      swatch: '',
+      swatchBadge: 'ZWNJ',
+      exactFixed: true,
       label: 'ZWNJ [U+200C]',
       shortTag: 'ZWNJ',
       needle: '\u200c',
-      aliases: ['\u200c', 'zwnj', 'u+200c', '\\u200c'],
+      aliases: ['\u200c', 'zwnj', ':zwnj', 'u+200c', '\\u200c'],
     }),
     Object.freeze({
       key: 'zwj',
+      slug: 'zwj',
+      title: 'Zero-width joiner',
+      seqText: 'ZWJ',
+      codesText: 'U+200D',
+      swatch: '',
+      swatchBadge: 'ZWJ',
+      exactFixed: true,
       label: 'ZWJ [U+200D]',
       shortTag: 'ZWJ',
       needle: '\u200d',
-      aliases: ['\u200d', 'zwj', 'u+200d', '\\u200d'],
+      aliases: ['\u200d', 'zwj', ':zwj', 'u+200d', '\\u200d'],
     }),
     Object.freeze({
       key: 'legacyChillu',
+      slug: 'ml-zwj-chillu',
+      title: 'Malayalam legacy ZWJ chillu',
+      seqText: 'NNA/NA/RA/LA/LLA/KA VIRAMA ZWJ',
+      codesText: 'U+0D4D U+200D (6 bases)',
+      swatch: '\u25cc\u0d4d',
+      swatchBadge: 'ZWJ',
+      exactFixed: false,
       label: 'Legacy chillu (◌് + ZWJ [U+0D4D U+200D])',
       shortTag: 'ZWJ chillu',
       needle: '\u0d4d\u200d',
-      aliases: ['\u0d4d\u200d', 'legacy-chillu', 'zwj-chillu'],
+      needles: LEGACY_CHILLU_NEEDLES,
+      aliases: ['\u0d4d\u200d', 'legacy-chillu', 'zwj-chillu', 'ml-zwj-chillu', ':ml-zwj-chillu', ':legacy-chillu', ':zwj-chillu'],
     }),
     Object.freeze({
       key: 'dotReph',
+      slug: 'ml-dot-reph',
+      title: 'Malayalam dot reph',
+      seqText: 'DOT_REPH',
+      codesText: 'U+0D4E',
+      swatch: '\u0d4e',
+      swatchBadge: '',
+      exactFixed: true,
       label: 'Dot reph ൎ [U+0D4E]',
       shortTag: 'ൎ',
       needle: '\u0d4e',
-      aliases: ['\u0d4e', 'u+0d4e', '\\u0d4e'],
+      aliases: ['\u0d4e', 'ml-dot-reph', ':ml-dot-reph', 'u+0d4e', '\\u0d4e'],
     }),
     Object.freeze({
       key: 'ntaChillu',
+      slug: 'ml-nta-chillu',
+      title: 'Malayalam nta (chillu n)',
+      seqText: 'CHILLU_N VIRAMA RRA',
+      codesText: 'U+0D7B U+0D4D U+0D31',
+      swatch: '\u0d7b\u0d4d\u0d31',
+      swatchBadge: '',
+      exactFixed: true,
       label: 'ൻ്റ [0D7B 0D4D 0D31]',
       shortTag: 'ൻ്റ',
       needle: '\u0d7b\u0d4d\u0d31',
-      aliases: ['\u0d7b\u0d4d\u0d31'],
+      aliases: ['\u0d7b\u0d4d\u0d31', 'ml-nta-chillu', ':ml-nta-chillu'],
     }),
     Object.freeze({
       key: 'ntaNa',
+      slug: 'ml-nta-na',
+      title: 'Malayalam nta (letter na)',
+      seqText: 'NA VIRAMA RRA',
+      codesText: 'U+0D28 U+0D4D U+0D31',
+      swatch: '\u0d28\u0d4d\u0d31',
+      swatchBadge: '',
+      exactFixed: true,
       label: 'ന്റ [0D28 0D4D 0D31]',
       shortTag: 'ന്റ',
       needle: '\u0d28\u0d4d\u0d31',
-      aliases: ['\u0d28\u0d4d\u0d31'],
+      aliases: ['\u0d28\u0d4d\u0d31', 'ml-nta-na', ':ml-nta-na'],
     }),
     Object.freeze({
       key: 'nteVisual',
+      slug: 'ml-nte-visual',
+      title: 'Malayalam nte (visual sign e)',
+      seqText: 'CHILLU_N SIGN_E RRA',
+      codesText: 'U+0D7B U+0D46 U+0D31',
+      swatch: '\u0d7b\u0d46\u0d31',
+      swatchBadge: '',
+      exactFixed: true,
       label: 'ൻെറ [0D7B 0D46 0D31]',
       shortTag: 'ൻെറ',
       needle: '\u0d7b\u0d46\u0d31',
-      aliases: ['\u0d7b\u0d46\u0d31'],
+      aliases: ['\u0d7b\u0d46\u0d31', 'ml-nte-visual', ':ml-nte-visual'],
     }),
   ]);
   const LEGACY_CHILLU_SINGLE_RE = /^[\u0d23\u0d28\u0d30\u0d32\u0d33\u0d15]\u0d4d\u200d$/;
@@ -4119,6 +4219,311 @@
     0x200f: 'RLM',
     0xfeff: 'BOM',
   };
+
+  let seqScriptTablesCache = null;
+  let seqFormatByTokenCache = null;
+  let seqFormatListCache = null;
+
+  function ensureSeqTables() {
+    if (seqScriptTablesCache) return;
+    ensureUnicodeTables();
+    seqScriptTablesCache = new Map();
+    for (let i = 0; i < UNICODE_INDIC_BLOCKS.length; i++) {
+      const blk = UNICODE_INDIC_BLOCKS[i];
+      const byToken = new Map();
+      const list = [];
+      const parts = blk.names.split('|');
+      for (let j = 0; j < parts.length; j++) {
+        const sep = parts[j].indexOf(':');
+        if (sep < 0) continue;
+        const cp = blk.start + parseInt(parts[j].slice(0, sep), 16);
+        const rawName = parts[j].slice(sep + 1);
+        const token = rawName.replace(/\s+/g, '_').toUpperCase();
+        const hex = cp.toString(16).toUpperCase().padStart(4, '0');
+        const ch = String.fromCodePoint(cp);
+        const isCombining = unicodeCombSetCache.has(cp);
+        const entry = {
+          token,
+          cp,
+          hex,
+          char: ch,
+          display: isCombining ? `\u25cc${ch}` : ch,
+          badge: '',
+          name: rawName,
+          isCombining,
+          isFormat: false,
+          isScript: true,
+        };
+        byToken.set(token, entry);
+        list.push(entry);
+      }
+      seqScriptTablesCache.set(blk.code, {
+        code: blk.code,
+        label: blk.label,
+        lang: blk.lang,
+        byToken,
+        list,
+      });
+    }
+    seqFormatByTokenCache = new Map();
+    seqFormatListCache = [];
+    const fmtKeys = Object.keys(UNICODE_FORMAT_CHARS);
+    for (let i = 0; i < fmtKeys.length; i++) {
+      const cp = Number(fmtKeys[i]);
+      const fmt = UNICODE_FORMAT_CHARS[cp];
+      const hex = cp.toString(16).toUpperCase().padStart(4, '0');
+      const entry = {
+        token: fmt.badge,
+        cp,
+        hex,
+        char: String.fromCodePoint(cp),
+        display: '',
+        badge: fmt.badge,
+        name: fmt.name,
+        isCombining: false,
+        isFormat: true,
+        isScript: false,
+      };
+      seqFormatByTokenCache.set(entry.token, entry);
+      seqFormatListCache.push(entry);
+    }
+  }
+
+  /**
+   * Parses a `seq:` expression defaulting to Malayalam (`mlym`), with optional
+   * explicit script tag (`seq:deva:`, `seq:taml:`, `seq:mlym:`).
+   *
+   * Examples:
+   *   parseSeqExpression('seq: KA VIRAMA RA').text        -> 'ക്ര'
+   *   parseSeqExpression('seq:deva: KA VIRAMA RA').text   -> 'क्र'
+   *   parseSeqExpression('seq: CHILLU_N VIRAMA RRA').matchedSpec.key -> 'ntaChillu'
+   */
+  function parseSeqExpression(raw) {
+    const trimmed = String(raw || '').trim();
+    const m = /^seq:(?:([a-z]{2,8}):)?([\s\S]*)$/i.exec(trimmed);
+    if (!m) return null;
+    ensureSeqTables();
+    const scriptRaw = m[1] ? m[1].toLowerCase() : '';
+    const scriptCode = scriptRaw || 'mlym';
+    const table = seqScriptTablesCache.get(scriptCode) || null;
+    const body = m[2] || '';
+    if (!table) {
+      return {
+        raw: trimmed,
+        script: scriptCode,
+        scriptLabel: scriptCode,
+        scriptLang: '',
+        hasExplicitScript: Boolean(scriptRaw),
+        unknownScript: scriptCode,
+        tokens: [],
+        unknown: [],
+        text: '',
+        isEmpty: !body.trim(),
+        ok: false,
+        matchedSpec: null,
+      };
+    }
+    const rawTokens = body.trim() ? body.trim().split(/\s+/) : [];
+    const tokens = [];
+    const unknown = [];
+    let text = '';
+    for (let i = 0; i < rawTokens.length; i++) {
+      const tok = rawTokens[i];
+      const up = tok.toUpperCase();
+      const found = table.byToken.get(up) || seqFormatByTokenCache.get(up) || null;
+      if (found) {
+        tokens.push({ ...found, raw: tok, unknown: false });
+        text += found.char;
+      } else {
+        tokens.push({ raw: tok, token: up, unknown: true });
+        unknown.push(tok);
+      }
+    }
+    const isEmpty = rawTokens.length === 0;
+    const ok = !isEmpty && unknown.length === 0;
+    const matchedSpec = ok ? OCR_CHAR_SPECS.find((sp) => sp.exactFixed && sp.needle === text) || null : null;
+    return {
+      raw: trimmed,
+      script: table.code,
+      scriptLabel: table.label,
+      scriptLang: table.lang,
+      hasExplicitScript: Boolean(scriptRaw),
+      unknownScript: '',
+      tokens,
+      unknown,
+      text,
+      isEmpty,
+      ok,
+      matchedSpec,
+    };
+  }
+
+  function formatUnicodeSequenceText(text, { includeCodes = true } = {}) {
+    const infos = describeUnicodeChars(text);
+    if (!infos.length) return '';
+    const segments = [];
+    let visibleBuf = '';
+    let prevWasVisible = false;
+    for (let i = 0; i < infos.length; i++) {
+      const info = infos[i];
+      if (info.isFormat) {
+        if (visibleBuf) {
+          segments.push(visibleBuf);
+          visibleBuf = '';
+        }
+        segments.push(info.badge);
+        prevWasVisible = false;
+      } else {
+        visibleBuf += info.isCombining && !prevWasVisible ? info.display : info.char;
+        prevWasVisible = true;
+      }
+    }
+    if (visibleBuf) segments.push(visibleBuf);
+    const rendered = segments.join(' ');
+    if (!includeCodes) return rendered;
+    const codes = infos.map((info) => `U+${info.hex}`).join(' ');
+    return `${rendered} [${codes}]`;
+  }
+
+  function findUnquotedTokenSeqStart(beforeCaret) {
+    let inQuote = false;
+    for (let i = 0; i < beforeCaret.length; i++) {
+      const ch = beforeCaret[i];
+      if (ch === '"' || ch === '\u201c' || ch === '\u201d') {
+        inQuote = !inQuote;
+        continue;
+      }
+      if (inQuote) continue;
+      if ((i === 0 || /\s/.test(beforeCaret[i - 1])) && /^seq:/i.test(beforeCaret.slice(i))) {
+        return { inQuote: false, seqStart: i };
+      }
+    }
+    return { inQuote, seqStart: -1 };
+  }
+
+  function getSeqAutocompleteContext(value, caret) {
+    const src = String(value || '');
+    const pos = Math.max(0, Math.min(typeof caret === 'number' ? caret : src.length, src.length));
+    const before = src.slice(0, pos);
+    const scan = findUnquotedTokenSeqStart(before);
+    if (scan.inQuote) return null;
+    if (scan.seqStart >= 0) {
+      const sliceBefore = src.slice(scan.seqStart, pos);
+      const parsed = parseSeqExpression(sliceBefore);
+      if (!parsed) return null;
+      const fullParsed = parseSeqExpression(src.slice(scan.seqStart));
+      const headMatch = /^seq:(?:[a-z]{2,8}:)?([\s\S]*)$/i.exec(sliceBefore);
+      const bodyBefore = headMatch ? headMatch[1] : '';
+      const prefMatch = /([A-Za-z0-9_]*)$/.exec(bodyBefore);
+      const pref = prefMatch ? prefMatch[1] : '';
+      let replaceEnd = pos;
+      while (replaceEnd < src.length && /[A-Za-z0-9_]/.test(src[replaceEnd])) replaceEnd++;
+      return {
+        mode: 'seq',
+        seqStart: scan.seqStart,
+        script: parsed.script,
+        scriptLabel: parsed.scriptLabel,
+        scriptLang: parsed.scriptLang,
+        hasExplicitScript: parsed.hasExplicitScript,
+        unknownScript: parsed.unknownScript,
+        atSeqStart: !parsed.hasExplicitScript && bodyBefore === pref,
+        pref,
+        replaceStart: pos - pref.length,
+        replaceEnd,
+        parsed,
+        fullParsed: fullParsed || parsed,
+      };
+    }
+    const colonMatch = /(?:^|(?<=\s))(:([^\s]*))$/.exec(before);
+    if (!colonMatch) return null;
+    let replaceEnd = pos;
+    while (replaceEnd < src.length && !/\s/.test(src[replaceEnd])) replaceEnd++;
+    return {
+      mode: 'preset',
+      query: colonMatch[2],
+      replaceStart: pos - colonMatch[1].length,
+      replaceEnd,
+    };
+  }
+
+  function getSeqSuggestions(ctx, limit = 10) {
+    if (!ctx) return [];
+    if (ctx.mode === 'preset') {
+      const q = String(ctx.query || '').trim().toLowerCase();
+      const scored = [];
+      for (let i = 0; i < OCR_CHAR_SPECS.length; i++) {
+        const spec = OCR_CHAR_SPECS[i];
+        const slug = spec.slug.toLowerCase();
+        if (!q) {
+          scored.push({ spec, rank: 0, idx: i });
+          continue;
+        }
+        let rank = -1;
+        if (slug.startsWith(q)) rank = 0;
+        else if (slug.includes(q)) rank = 1;
+        else if (
+          spec.aliases.some((a) => /^:?[a-z0-9-]+$/i.test(a) && a.replace(/^:/, '').toLowerCase().includes(q))
+        ) {
+          rank = 2;
+        } else if (
+          spec.title.toLowerCase().includes(q) ||
+          spec.seqText.toLowerCase().includes(q) ||
+          spec.codesText.toLowerCase().includes(q)
+        ) {
+          rank = 3;
+        }
+        if (rank >= 0) scored.push({ spec, rank, idx: i });
+      }
+      scored.sort((a, b) => a.rank - b.rank || a.idx - b.idx);
+      return scored.slice(0, limit).map(({ spec }) => ({
+        kind: 'preset',
+        spec,
+        insert: `:${spec.slug}`,
+      }));
+    }
+    if (ctx.mode !== 'seq' || ctx.unknownScript) return [];
+    ensureSeqTables();
+    const pref = String(ctx.pref || '');
+    const loPref = pref.toLowerCase();
+    const upPref = pref.toUpperCase();
+    const scriptItems = [];
+    if (ctx.atSeqStart && loPref) {
+      for (let i = 0; i < SEQ_SCRIPTS.length; i++) {
+        const s = SEQ_SCRIPTS[i];
+        if (s.code.startsWith(loPref) || s.label.toLowerCase().startsWith(loPref)) {
+          scriptItems.push({ kind: 'script', script: s.code, label: s.label, insert: `${s.code}: ` });
+        }
+      }
+    }
+    if (!pref) return scriptItems.slice(0, limit);
+    const table = seqScriptTablesCache.get(ctx.script);
+    const pool = table ? table.list.concat(seqFormatListCache) : seqFormatListCache;
+    const matched = [];
+    for (let i = 0; i < pool.length; i++) {
+      const entry = pool[i];
+      if (entry.token === upPref) continue;
+      let rank = -1;
+      if (entry.token.startsWith(pref)) rank = 0;
+      else if (entry.token.startsWith(upPref)) rank = 1;
+      else if (upPref.length >= 2 && entry.token.includes(`_${upPref}`)) rank = 2;
+      else if (upPref.length >= 3 && entry.token.includes(upPref)) rank = 3;
+      if (rank >= 0) matched.push({ entry, rank });
+    }
+    matched.sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        (a.entry.isScript === b.entry.isScript ? 0 : a.entry.isScript ? -1 : 1) ||
+        a.entry.token.length - b.entry.token.length ||
+        a.entry.cp - b.entry.cp
+    );
+    const charItems = matched.map(({ entry }) => ({
+      kind: 'char',
+      entry,
+      scriptLang: entry.isScript ? ctx.scriptLang : '',
+      insert: entry.token,
+    }));
+    return scriptItems.concat(charItems).slice(0, limit);
+  }
 
   function parseUnicodeEscapeToken(raw) {
     const m = /^(?:u\+|\\u)([0-9a-f]{4,6})$/i.exec(String(raw || '').trim());
@@ -4140,11 +4545,30 @@
     if (LEGACY_CHILLU_SINGLE_RE.test(s)) {
       return OCR_CHAR_SPECS.find((sp) => sp.key === 'legacyChillu') || null;
     }
+    if (/^seq:/i.test(s)) {
+      const parsed = parseSeqExpression(s);
+      return parsed && parsed.ok ? parsed.matchedSpec : null;
+    }
     return null;
+  }
+
+  function isExactSeqQuery(raw) {
+    const s = String(raw || '').trim();
+    if (!s || /^"[\s\S]+"$/.test(s)) return false;
+    return (
+      /^seq:/i.test(s) ||
+      s.startsWith(':') ||
+      Boolean(matchOcrCharSpec(s)) ||
+      Boolean(parseUnicodeEscapeToken(s))
+    );
   }
 
   function resolveRawSearchNeedle(raw) {
     const s = String(raw || '').trim();
+    if (/^seq:/i.test(s)) {
+      const parsed = parseSeqExpression(s);
+      return parsed && parsed.ok ? parsed.text : '';
+    }
     const spec = matchOcrCharSpec(s);
     if (spec) return LEGACY_CHILLU_SINGLE_RE.test(s) ? s : spec.needle;
     const esc = parseUnicodeEscapeToken(s);
@@ -4162,6 +4586,10 @@
   function formatKeywordChipLabel(raw) {
     const s = String(raw || '').trim();
     if (!s) return '';
+    if (/^seq:/i.test(s)) {
+      const parsed = parseSeqExpression(s);
+      return parsed && parsed.ok ? `${parsed.scriptLabel}: ${formatUnicodeSequenceText(parsed.text)}` : s;
+    }
     const spec = matchOcrCharSpec(s);
     if (spec) return spec.label;
     const esc = parseUnicodeEscapeToken(s);
@@ -4170,7 +4598,9 @@
       if (name || esc.cp < 0x20 || (esc.cp >= 0x7f && esc.cp <= 0x9f)) {
         return name ? `${name} [U+${esc.hex}]` : `U+${esc.hex}`;
       }
-      return `${esc.char} [U+${esc.hex}]`;
+      ensureUnicodeTables();
+      const disp = unicodeCombSetCache.has(esc.cp) ? `\u25cc${esc.char}` : esc.char;
+      return `${disp} [U+${esc.hex}]`;
     }
     if (/^[\u200B-\u200F\uFEFF]+$/.test(s)) {
       return Array.from(s).map(formatInvisibleCharLabel).join(' + ');
@@ -4190,12 +4620,37 @@
       seen.add(f);
       out.push({ raw: t, folded: f, isFallback: Boolean(isFallback) });
     };
+    const pushExact = (t) => {
+      const f = foldLatinDiacritics(t);
+      if (!f.length || seen.has(f)) return;
+      seen.add(f);
+      out.push({ raw: t, folded: f, isFallback: false });
+    };
     for (let i = 0; i < baseList.length; i++) {
-      const q = baseList[i];
-      const resolved = resolveRawSearchNeedle(q);
-      if (resolved !== q) {
-        push(resolved, false);
+      let q = baseList[i];
+      const quoted = /^"([\s\S]+)"$/.exec(q);
+      if (quoted && quoted[1].trim()) {
+        q = quoted[1].trim();
+      } else if (/^seq:/i.test(q)) {
+        const parsed = parseSeqExpression(q);
+        if (parsed && parsed.ok && parsed.text) pushExact(parsed.text);
         continue;
+      } else {
+        const spec = matchOcrCharSpec(q);
+        if (spec) {
+          if (spec.needles && !LEGACY_CHILLU_SINGLE_RE.test(q)) {
+            for (let n = 0; n < spec.needles.length; n++) pushExact(spec.needles[n]);
+          } else {
+            pushExact(LEGACY_CHILLU_SINGLE_RE.test(q) ? q : spec.needle);
+          }
+          continue;
+        }
+        if (q.startsWith(':')) continue;
+        const esc = parseUnicodeEscapeToken(q);
+        if (esc) {
+          pushExact(esc.char);
+          continue;
+        }
       }
       push(q, false);
       if (/[a-z]/i.test(q)) {
@@ -4413,7 +4868,7 @@
         }
       }
       // Pass 3: Cross-script phonetic token fallback per term when literal/spelling passes found 0 hits
-      if (termFound === 0) {
+      if (termFound === 0 && !isExactSeqQuery(baseList[b])) {
         const words = baseList[b].split(/\s+/).filter((w) => w.length >= 3);
         const targetKeys = [];
         for (let w = 0; w < words.length; w++) {
@@ -5668,6 +6123,12 @@
     isOcrSuppressedForItem,
     hasUsableOcr,
     OCR_CHAR_SPECS,
+    SEQ_SCRIPTS,
+    parseSeqExpression,
+    isExactSeqQuery,
+    formatUnicodeSequenceText,
+    getSeqAutocompleteContext,
+    getSeqSuggestions,
     parseUnicodeEscapeToken,
     matchOcrCharSpec,
     resolveRawSearchNeedle,

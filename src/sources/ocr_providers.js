@@ -570,6 +570,7 @@
         sourceLabel: 'Internet Archive (auto-OCR)',
         trustTier: 'auto',
         defaultExpanded: false,
+        supportsExactSeq: Boolean(hasHocrIndex),
         async loadBook() {
           if (bookCache.has(cacheKey)) return bookCache.get(cacheKey);
           const p = (async () => {
@@ -687,6 +688,7 @@
         sourceLabel: 'Wikisource (proofread)',
         trustTier: 'proofread',
         defaultExpanded: true,
+        supportsExactSeq: true,
         async loadBook() {
           if (bookCache.has(cacheKey)) return bookCache.get(cacheKey);
           const p = (async () => {
@@ -825,6 +827,7 @@
         sourceLabel: label,
         trustTier: 'ocr',
         defaultExpanded: false,
+        supportsExactSeq: true,
         async loadBook() {
           return {
             pagesByCanvas,

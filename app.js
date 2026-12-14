@@ -13,6 +13,7 @@
   const PagefindSearch = window.ArchivePagefindSearch;
   const UrlDialog = window.ArchiveUrlDialog;
   const FontPicker = window.ArchiveFontPicker || null;
+  const SeqAutocomplete = window.ArchiveSeqAutocomplete || null;
   const fontManager = FontPicker
     ? new FontPicker.FontManager({
         onApply: () => {
@@ -592,6 +593,7 @@
   const elGlobalErrorBanner = document.getElementById('global-error-banner');
   const elQueryInput = document.getElementById('query-input');
   const elBtnClear = document.getElementById('btn-clear-query');
+  const elBtnSearchSeq = document.getElementById('btn-search-seq');
   const elBtnSearchMozhi = document.getElementById('btn-search-mozhi');
   const elExamplesRow = document.getElementById('examples-row');
   const elParsedBar = document.getElementById('parsed-bar');
@@ -681,11 +683,14 @@
     const terms = [];
     if (state.filter.authorQuery) terms.push(state.filter.authorQuery);
     if (Array.isArray(state.filter.keywords)) {
+      const literalSet = new Set(Array.isArray(state.filter.literalKeywords) ? state.filter.literalKeywords : []);
       for (let i = 0; i < state.filter.keywords.length; i++) {
         const kw = state.filter.keywords[i];
         if (!kw) continue;
-        if (P.matchOcrCharSpec && P.matchOcrCharSpec(kw)) continue;
-        const resolved = P.resolveRawSearchNeedle ? P.resolveRawSearchNeedle(kw) : kw;
+        const isLit = literalSet.has(kw);
+        if (!isLit && P.parseSeqExpression && /^seq:/i.test(kw)) continue;
+        if (!isLit && P.matchOcrCharSpec && P.matchOcrCharSpec(kw)) continue;
+        const resolved = !isLit && P.resolveRawSearchNeedle ? P.resolveRawSearchNeedle(kw) : kw;
         if (!P.normalizeSearchText(resolved)) continue;
         terms.push(resolved);
       }
@@ -1571,14 +1576,25 @@
       return {
         isEnabled: () => false,
         ensureLoaded: () => Promise.resolve(false),
+        setSuspended: () => {},
         reset: () => {},
         detach: () => {},
       };
     }
     let enabled = safeReadStorage(storageKey) === '1';
+    let suspended = false;
     let loading = false;
     let attachedCtrl = null;
     let disposed = false;
+
+    const syncAttachedEnabled = () => {
+      if (!attachedCtrl) return;
+      if (typeof attachedCtrl.setEnabled === 'function') {
+        attachedCtrl.setEnabled(enabled && !suspended);
+      } else if (!enabled || suspended) {
+        attachedCtrl.reset();
+      }
+    };
 
     const syncBtn = () => {
       btn.classList.toggle('is-active', enabled);
@@ -1596,9 +1612,10 @@
         if (disposed) return false;
         if (!attachedCtrl) {
           attachedCtrl = mod.attachMozhiInput(input, {
-            isEnabled: () => enabled,
+            isEnabled: () => enabled && !suspended,
             dispatchInputEvent: true,
           });
+          syncAttachedEnabled();
         }
         loading = false;
         syncBtn();
@@ -1617,7 +1634,7 @@
     const onBtnClick = async () => {
       enabled = !enabled;
       safeWriteStorage(storageKey, enabled ? '1' : '0');
-      if (!enabled && attachedCtrl) attachedCtrl.reset();
+      syncAttachedEnabled();
       syncBtn();
       if (onToggle) onToggle(enabled);
       if (enabled) await ensureLoaded();
@@ -1632,6 +1649,12 @@
     return {
       isEnabled: () => enabled,
       ensureLoaded,
+      setSuspended: (next) => {
+        const flag = Boolean(next);
+        if (flag === suspended) return;
+        suspended = flag;
+        syncAttachedEnabled();
+      },
       reset: () => {
         if (attachedCtrl) attachedCtrl.reset();
       },
@@ -1957,6 +1980,8 @@
     if (!Array.isArray(f.scripts)) f.scripts = f.script ? [f.script] : [];
     if (!Array.isArray(f.excludeScripts)) f.excludeScripts = [];
     if (!Array.isArray(f.keywords)) f.keywords = [];
+    if (!Array.isArray(f.literalKeywords)) f.literalKeywords = [];
+    if (!Array.isArray(f.unknownColonTokens)) f.unknownColonTokens = [];
     if (typeof f.seriesKey !== 'string') f.seriesKey = '';
     if (typeof f.seriesLabel !== 'string') f.seriesLabel = '';
     f.script = f.scripts.length === 1 ? f.scripts[0] : '';
@@ -2000,6 +2025,8 @@
         seriesKey: f.seriesKey || '',
         seriesLabel: f.seriesLabel || '',
         keywords: f.keywords,
+        literalKeywords: f.literalKeywords,
+        unknownColonTokens: f.unknownColonTokens,
         sortBy: f.sortBy,
         sortOrder: f.sortOrder,
         limit: f.limit,
@@ -2573,25 +2600,41 @@
     const rawAuthor = f.authorQuery || '';
     const normAuthor = P.normalizeSearchText(rawAuthor);
     const rawKeywords = f.keywords.filter(Boolean);
+    const literalSet = new Set(f.literalKeywords);
     const charSpecs = [];
     const normKeywords = [];
     const normRawKeywords = [];
     const rawOnlyKeywords = [];
+    const unindexedSeqs = [];
+    const invalidSeqs = [];
+    const unknownColons = f.unknownColonTokens.slice();
     for (let i = 0; i < rawKeywords.length; i++) {
       const k = rawKeywords[i];
-      const spec = P.matchOcrCharSpec ? P.matchOcrCharSpec(k) : null;
+      const isLit = literalSet.has(k);
+      if (!isLit && P.parseSeqExpression && /^seq:/i.test(k)) {
+        const parsed = P.parseSeqExpression(k);
+        if (parsed && parsed.ok && parsed.matchedSpec) {
+          charSpecs.push({ spec: parsed.matchedSpec, raw: k });
+        } else if (parsed && parsed.ok) {
+          unindexedSeqs.push({ raw: k, parsed });
+        } else if (parsed) {
+          invalidSeqs.push({ raw: k, parsed });
+        }
+        continue;
+      }
+      const spec = !isLit && P.matchOcrCharSpec ? P.matchOcrCharSpec(k) : null;
       if (spec) {
         charSpecs.push({ spec, raw: k });
         continue;
       }
-      const esc = P.parseUnicodeEscapeToken ? P.parseUnicodeEscapeToken(k) : null;
+      const esc = !isLit && P.parseUnicodeEscapeToken ? P.parseUnicodeEscapeToken(k) : null;
       const effectiveRaw = esc ? esc.char : k;
       const nk = P.normalizeSearchText(effectiveRaw);
       if (nk) {
         normKeywords.push(nk);
         normRawKeywords.push(effectiveRaw);
       } else {
-        rawOnlyKeywords.push(P.resolveRawSearchNeedle ? P.resolveRawSearchNeedle(k) : effectiveRaw);
+        rawOnlyKeywords.push(!isLit && P.resolveRawSearchNeedle ? P.resolveRawSearchNeedle(k) : effectiveRaw);
       }
     }
     const excAuthorKeys = new Set(
@@ -2600,7 +2643,7 @@
     if (normAuthor || normKeywords.length > 0 || excAuthorKeys.size > 0) {
       ensureAllPhoneticsSync();
     }
-    const ocrQueryKey = rawKeywords.join(' ').trim();
+    const ocrQueryKey = rawKeywords.map((k) => (literalSet.has(k) ? `lit:${k}` : k)).join(' ').trim();
     const ocrHitsMap =
       ocrQueryKey && state.ocrHitsQuery === ocrQueryKey && state.ocrHitsByItem.size > 0
         ? state.ocrHitsByItem
@@ -2613,6 +2656,9 @@
       normKeywords,
       normRawKeywords,
       rawOnlyKeywords,
+      unindexedSeqs,
+      invalidSeqs,
+      unknownColons,
       excAuthorKeys,
       ocrQueryKey,
       ocrHitsMap,
@@ -2779,6 +2825,9 @@
           }
         }
       }
+    }
+    if (ctx.unindexedSeqs.length > 0 || ctx.invalidSeqs.length > 0 || ctx.unknownColons.length > 0) {
+      return false;
     }
     if (ctx.rawOnlyKeywords.length > 0) {
       const rawHay = `${item.title || ''} ${(item.authors || []).join(' ')}`;
@@ -3118,7 +3167,12 @@
 
   function executeFilter(persist = true, opts = {}) {
     const f = normalizeFilterState(state.filter);
-    const ocrQueryKey = f.keywords.filter(Boolean).join(' ').trim();
+    const literalKeySet = new Set(f.literalKeywords);
+    const ocrQueryKey = f.keywords
+      .filter(Boolean)
+      .map((k) => (literalKeySet.has(k) ? `lit:${k}` : k))
+      .join(' ')
+      .trim();
     if (!ocrQueryKey || ocrQueryKey !== state.ocrHitsQuery) {
       if (state.ocrHitsByItem.size > 0) state.ocrHitsByItem = new Map();
       state.ocrHitsQuery = '';
@@ -3130,7 +3184,17 @@
     }
 
     const ctx = compileFilterContext(f);
+    const hasBlockingSeq =
+      ctx.unindexedSeqs.length > 0 || ctx.invalidSeqs.length > 0 || ctx.unknownColons.length > 0;
+    state.seqEmptyContext = hasBlockingSeq
+      ? { unindexedSeqs: ctx.unindexedSeqs, invalidSeqs: ctx.invalidSeqs, unknownColons: ctx.unknownColons }
+      : null;
+    if (hasBlockingSeq) {
+      scheduleCatalogPagefindSearch('');
+      state.ocrHitsPending = false;
+    }
     if (
+      !hasBlockingSeq &&
       ctx.charSpecs.length > 0 &&
       (state.ocrHitsQuery !== ocrQueryKey ||
         !state.ocrHitsMeta ||
@@ -3167,7 +3231,12 @@
       } else {
         state.ocrHitsPending = true;
         loadOcrCharsIndex().then(() => {
-          const cur = (state.filter.keywords || []).filter(Boolean).join(' ').trim();
+          const curLit = new Set(state.filter.literalKeywords || []);
+          const cur = (state.filter.keywords || [])
+            .filter(Boolean)
+            .map((k) => (curLit.has(k) ? `lit:${k}` : k))
+            .join(' ')
+            .trim();
           if (cur === ocrQueryKey) {
             executeFilter(false, { preserveLimit: true, skipOcrTrigger: true });
           }
@@ -3282,6 +3351,7 @@
     // title/author/TOC matches in the same sortable catalog table.
     const normQueryKey = ctx.normRawKeywords.join(' ').trim();
     const ocrEligible =
+      !hasBlockingSeq &&
       ctx.charSpecs.length === 0 &&
       ctx.rawOnlyKeywords.length === 0 &&
       (normQueryKey.length >= 2 || /[\u0900-\u0D7F]/.test(normQueryKey));
@@ -3744,14 +3814,34 @@
       });
     }
 
+    const literalChipSet = new Set(f.literalKeywords || []);
     for (const kw of f.keywords) {
-      const isChar = Boolean(P.matchOcrCharSpec && P.matchOcrCharSpec(kw));
-      const chipVal = P.formatKeywordChipLabel ? P.formatKeywordChipLabel(kw) : kw;
-      addChip(isChar ? 'OCR char' : 'Match', chipVal, () => {
+      const isLit = literalChipSet.has(kw);
+      const isSeq = !isLit && Boolean(P.parseSeqExpression && /^seq:/i.test(kw));
+      const isChar = !isLit && !isSeq && Boolean(P.matchOcrCharSpec && P.matchOcrCharSpec(kw));
+      const chipVal = !isLit && P.formatKeywordChipLabel ? P.formatKeywordChipLabel(kw) : kw;
+      addChip(isSeq ? 'Sequence' : isChar ? 'OCR char' : 'Match', chipVal, () => {
         f.keywords = f.keywords.filter((x) => x !== kw);
+        if (isLit) f.literalKeywords = f.literalKeywords.filter((x) => x !== kw);
         if (state.query) {
           const updated = P.removeKeywordFromQuery
             ? P.removeKeywordFromQuery(state.query, kw)
+            : state.query;
+          state.query = updated;
+          if (elQueryInput) elQueryInput.value = updated;
+          if (resetSearchMozhi) resetSearchMozhi();
+          if (elBtnClear) elBtnClear.classList.toggle('is-visible', Boolean(updated.trim()));
+        }
+        executeFilter(true);
+      });
+    }
+
+    for (const tok of f.unknownColonTokens) {
+      addChip('Preset', tok, () => {
+        f.unknownColonTokens = f.unknownColonTokens.filter((x) => x !== tok);
+        if (state.query) {
+          const updated = P.removeKeywordFromQuery
+            ? P.removeKeywordFromQuery(state.query, tok)
             : state.query;
           state.query = updated;
           if (elQueryInput) elQueryInput.value = updated;
@@ -5645,6 +5735,11 @@
   function formatQueryForDisplay(q) {
     const s = String(q || '');
     if (!P.formatKeywordChipLabel) return s;
+    const seqMatch = /(?:^|(?<=\s))(seq:[\s\S]*)$/i.exec(s);
+    if (seqMatch && (s.slice(0, seqMatch.index).split('"').length - 1) % 2 === 0) {
+      const head = s.slice(0, seqMatch.index).replace(/[^\s]+/g, (tok) => P.formatKeywordChipLabel(tok));
+      return head + P.formatKeywordChipLabel(seqMatch[1].trim());
+    }
     return s.replace(/[^\s]+/g, (tok) => P.formatKeywordChipLabel(tok));
   }
 
@@ -6767,9 +6862,11 @@
 
     const emptyQueryText = state.query.trim();
     const displayQueryText = formatQueryForDisplay(emptyQueryText);
+    const emptyLitSet = new Set(f.literalKeywords || []);
     const isCharIndexQuery = Boolean(
       (state.ocrHitsMeta && state.ocrHitsMeta.isCharIndex) ||
-        (Array.isArray(f.keywords) && f.keywords.some((k) => P.matchOcrCharSpec && P.matchOcrCharSpec(k)))
+        (Array.isArray(f.keywords) &&
+          f.keywords.some((k) => !emptyLitSet.has(k) && P.matchOcrCharSpec && P.matchOcrCharSpec(k)))
     );
     const hasUnindexedRawChar =
       !isCharIndexQuery &&
@@ -6787,8 +6884,36 @@
         : state.ocrHitsMeta && state.ocrHitsMeta.indexedBooks
           ? `0 matches in ${state.ocrHitsMeta.indexedBooks} indexed OCR volumes (${state.ocrHitsMeta.elapsedMs}ms). `
           : '';
+    const seqCtx = state.seqEmptyContext || null;
+    let seqFailMessage = '';
+    if (seqCtx) {
+      if (seqCtx.invalidSeqs && seqCtx.invalidSeqs.length > 0) {
+        const bad = seqCtx.invalidSeqs[0].parsed;
+        if (bad.unknownScript) {
+          seqFailMessage = `Unknown script “${bad.unknownScript}”. Use default Malayalam (seq:), seq:deva:, or seq:taml:.`;
+        } else if (bad.isEmpty) {
+          seqFailMessage = 'Enter character token names after seq: (for example, seq: CHILLU_N VIRAMA RRA).';
+        } else {
+          seqFailMessage = `Unknown sequence token(s) in ${bad.scriptLabel}: ${bad.unknown.join(', ')}.`;
+        }
+      } else if (seqCtx.unindexedSeqs && seqCtx.unindexedSeqs.length > 0) {
+        const u = seqCtx.unindexedSeqs[0].parsed;
+        const decoded = P.formatUnicodeSequenceText ? P.formatUnicodeSequenceText(u.text) : u.text;
+        const isSingleChillu =
+          u.script === 'mlym' && /^[\u0d23\u0d28\u0d30\u0d32\u0d33\u0d15]\u0d4d\u200d$/.test(u.text);
+        seqFailMessage = isSingleChillu
+          ? `Sequence “${u.scriptLabel}: ${decoded}” is not indexed per base across the catalog. Use :ml-zwj-chillu for the grouped legacy-chillu index, or open a book and use Find.`
+          : `Sequence “${u.scriptLabel}: ${decoded}” is not pre-indexed across the catalog. Open a book and use Find to search exact code points.`;
+      } else if (seqCtx.unknownColons && seqCtx.unknownColons.length > 0) {
+        seqFailMessage = `Unknown preset ${seqCtx.unknownColons.join(', ')}. Type : or click U+ to pick from the 7 pre-indexed presets.`;
+      }
+    }
     const emptyWsFallbackHtml =
-      emptyQueryText && (isCharIndexQuery || hasUnindexedRawChar)
+      emptyQueryText && seqFailMessage
+        ? `<div class="empty-ws-search-wrap">
+             <div class="inside-search-status" style="white-space:normal;max-width:620px;line-height:1.45">${escapeHtml(seqFailMessage)}</div>
+           </div>`
+        : emptyQueryText && (isCharIndexQuery || hasUnindexedRawChar)
         ? `<div class="empty-ws-search-wrap">
              <div class="inside-search-status" style="white-space:normal;max-width:620px;line-height:1.45">${escapeHtml(ocrIndexedNote)}${
                hasUnindexedRawChar
@@ -8211,6 +8336,7 @@
               <svg class="doc-ocr-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
               <input type="search" id="doc-ocr-search-input" class="doc-ocr-search-input" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search document OCR…" aria-label="Search OCR text across whole document" />
               <button type="button" id="doc-ocr-search-clear" class="doc-ocr-search-clear is-hidden" aria-label="Clear OCR search" title="Clear OCR search (Esc)">×</button>
+              <button type="button" id="doc-ocr-search-seq" class="doc-ocr-search-mozhi doc-ocr-search-seq" aria-haspopup="listbox" aria-expanded="false" aria-label="Insert special Unicode character or sequence" title="Special characters and sequences (type : or seq:)">U+</button>
               <button type="button" id="doc-ocr-search-mozhi" class="doc-ocr-search-mozhi" aria-pressed="false" title="Mozhi 2 Malayalam typing (e.g. nyuuttan → ന്യൂട്ടൻ, \word for English)">മൊഴി</button>
             </div>
             <span class="doc-ocr-search-meta is-hidden" id="doc-ocr-search-meta" aria-live="polite"></span>
@@ -8377,6 +8503,7 @@
     const ocrSearchInputEl = container.querySelector('#doc-ocr-search-input');
     const ocrSearchClearEl = container.querySelector('#doc-ocr-search-clear');
     const ocrSearchCloseEl = container.querySelector('#doc-ocr-search-close');
+    const ocrSearchSeqBtn = container.querySelector('#doc-ocr-search-seq');
     const ocrSearchMozhiBtn = container.querySelector('#doc-ocr-search-mozhi');
     const ocrSearchMetaEl = container.querySelector('#doc-ocr-search-meta');
     const ocrSearchNavEl = container.querySelector('#doc-ocr-search-nav');
@@ -8396,11 +8523,14 @@
     const ocrFontBtnLabelEl = container.querySelector('#doc-font-btn-label');
     const ocrFontPopEl = container.querySelector('#doc-font-pop');
     let fontPickerCtrl = null;
+    let ocrSeqAc = null;
+    let ocrSearchStatusMsg = '';
     let ocrScriptMode = 'orig';
     let ocrScriptReplace = false;
     const setScriptMenuOpen = (open) => {
       if (!ocrScriptPopEl || !ocrScriptBtn) return;
       if (open && fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
+      if (open && ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
       ocrScriptPopEl.classList.toggle('is-hidden', !open);
       ocrScriptBtn.setAttribute('aria-expanded', String(Boolean(open)));
     };
@@ -8555,6 +8685,7 @@
     const setMoreMenuOpen = (open) => {
       if (!moreMenu || !moreBtn) return;
       if (open && fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
+      if (open && ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
       moreMenu.classList.toggle('is-hidden', !open);
       moreBtn.setAttribute('aria-expanded', String(open));
     };
@@ -8570,6 +8701,9 @@
 
     const setOcrSearchOpen = (open, focusInput = false) => {
       ocrSearchOpen = Boolean(open);
+      if (!ocrSearchOpen && ocrSeqAc && ocrSeqAc.isOpen()) {
+        ocrSeqAc.close(false, { revertAutoColon: true, silentDismiss: true });
+      }
       if (!ocrSearchOpen && ocrSearchWrapEl && ocrSearchWrapEl.contains(document.activeElement)) {
         if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
       }
@@ -15298,10 +15432,12 @@
       if (!ocrPageData || !ocrLinesEl) return;
       // If a query matches only in raw auto-OCR lines (not in the cleaned subset),
       // temporarily surface the raw page so Find never lands on zero highlights.
-      if (ocrSearchQuery && ocrPageRawData && ocrPageData !== ocrPageRawData && !ocrShowRaw) {
-        const cleanHit = P.findOcrLineMatchRanges(ocrPageData.lines, ocrSearchQuery);
+      const activeHighlightQuery =
+        ocrSearchState === 'seq-error' || ocrSearchState === 'unsupported' ? '' : ocrSearchQuery;
+      if (activeHighlightQuery && ocrPageRawData && ocrPageData !== ocrPageRawData && !ocrShowRaw) {
+        const cleanHit = P.findOcrLineMatchRanges(ocrPageData.lines, activeHighlightQuery);
         if (cleanHit.hitCount === 0) {
-          const rawHit = P.findOcrLineMatchRanges(ocrPageRawData.lines, ocrSearchQuery);
+          const rawHit = P.findOcrLineMatchRanges(ocrPageRawData.lines, activeHighlightQuery);
           if (rawHit.hitCount > 0) {
             ocrShowRaw = true;
             renderOcrPage(ocrPageRawData, ocrPageCanvas, { preserveSelection: true });
@@ -15309,8 +15445,8 @@
           }
         }
       }
-      const hitInfo = ocrSearchQuery
-        ? P.findOcrLineMatchRanges(ocrPageData.lines, ocrSearchQuery)
+      const hitInfo = activeHighlightQuery
+        ? P.findOcrLineMatchRanges(ocrPageData.lines, activeHighlightQuery)
         : { byLineId: new Map(), firstLineId: '', hitCount: 0 };
       const lineById = new Map();
       for (let i = 0; i < ocrPageData.lines.length; i++) {
@@ -15790,6 +15926,7 @@
           sourceLabel: 'Gpura Corpus',
           trustTier: 'curated',
           defaultExpanded: true,
+          supportsExactSeq: true,
           loadBook: () => loadOcrBook(corpusId),
           loadPage: (_canvas, pageId) => loadOcrPage(corpusId, pageId),
           loadFullText: (book) => loadOcrBookFullText(corpusId, book),
@@ -15855,6 +15992,7 @@
           setMoreMenuOpen(false);
           setScriptMenuOpen(false);
           setAdjustPanelOpen(false);
+          if (ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
         },
         onStateChange: () => {
           syncOcrFontControl();
@@ -15934,6 +16072,15 @@
         ocrSearchNavEl.classList.add('is-hidden');
         return;
       }
+      if (ocrSearchState === 'seq-error' || ocrSearchState === 'unsupported') {
+        ocrSearchMetaEl.classList.remove('is-hidden');
+        ocrSearchMetaEl.classList.add('is-empty');
+        ocrSearchMetaEl.textContent = ocrSearchStatusMsg || 'Exact sequence search unavailable';
+        ocrSearchNavEl.classList.add('is-hidden');
+        if (ocrMatchPrevBtn) ocrMatchPrevBtn.disabled = true;
+        if (ocrMatchNextBtn) ocrMatchNextBtn.disabled = true;
+        return;
+      }
       if (ocrSearchState === 'error') {
         ocrSearchMetaEl.classList.remove('is-hidden');
         ocrSearchMetaEl.classList.add('is-empty');
@@ -16007,10 +16154,12 @@
       ocrSearchSeq++;
       ocrSearchQuery = '';
       ocrSearchState = 'idle';
+      ocrSearchStatusMsg = '';
       ocrSearchResult = { query: '', matches: [], totalHits: 0, pageMap: new Map() };
       pendingOcrSearchFocusCanvas = 0;
       pendingOcrSearchAlignCanvas = 0;
       if (ocrSearchInputEl) ocrSearchInputEl.value = '';
+      if (ocrSeqAc) ocrSeqAc.close(false, { silentDismiss: true });
       if (ocrSearchMozhi) ocrSearchMozhi.reset();
       restoreFullStrip();
       applyOcrSearchHighlightsToPage(false);
@@ -16029,11 +16178,46 @@
       if (!activeOcrProvider || mode !== 'iiif') return;
       const mySeq = ++ocrSearchSeq;
       ocrSearchQuery = cleaned;
+      ocrSearchStatusMsg = '';
+      const failClosedFind = (nextState, msg) => {
+        ocrSearchState = nextState;
+        ocrSearchStatusMsg = msg;
+        ocrSearchResult = { query: cleaned, matches: [], totalHits: 0, pageMap: new Map() };
+        restoreFullStrip();
+        applyOcrSearchHighlightsToPage(false);
+        syncOcrSearchMeta();
+      };
+      const seqParsed = P.parseSeqExpression && /^seq:/i.test(cleaned) ? P.parseSeqExpression(cleaned) : null;
+      if (seqParsed && !seqParsed.ok) {
+        const msg = seqParsed.unknownScript
+          ? `Unknown script "${seqParsed.unknownScript}"`
+          : seqParsed.isEmpty
+            ? 'Add token names after seq:'
+            : `Unknown: ${seqParsed.unknown.join(', ')}`;
+        failClosedFind('seq-error', msg);
+        return;
+      }
+      if (cleaned.startsWith(':') && cleaned.length > 1 && !(P.matchOcrCharSpec && P.matchOcrCharSpec(cleaned))) {
+        failClosedFind('seq-error', `Unknown preset ${cleaned}`);
+        return;
+      }
+      const needsExactSeq = Boolean(P.isExactSeqQuery && P.isExactSeqQuery(cleaned));
       if (!ocrBookFullTextCache.has(activeOcrProvider.id)) {
         ocrSearchState = 'loading';
         syncOcrSearchMeta();
       }
       try {
+        if (needsExactSeq) {
+          const canExact =
+            typeof activeOcrProvider.canSearchExactSeq === 'function'
+              ? await activeOcrProvider.canSearchExactSeq()
+              : activeOcrProvider.supportsExactSeq !== false && typeof activeOcrProvider.searchBook !== 'function';
+          if (destroyed || mySeq !== ocrSearchSeq) return;
+          if (!canExact) {
+            failClosedFind('unsupported', 'Exact sequence search unavailable for remote-indexed IA text');
+            return;
+          }
+        }
         const book = ocrBook || (await activeOcrProvider.loadBook());
         if (destroyed || mySeq !== ocrSearchSeq) return;
         if (!ocrBook) {
@@ -16044,11 +16228,13 @@
         if (typeof activeOcrProvider.searchBook === 'function') {
           rawRes = await activeOcrProvider.searchBook(cleaned);
         } else {
-          let fullPages = ocrBookFullTextCache.get(activeOcrProvider.id);
-          if (!fullPages) {
-            fullPages = await activeOcrProvider.loadFullText(book);
-            ocrBookFullTextCache.set(activeOcrProvider.id, fullPages);
+          let fullPagesPromise = ocrBookFullTextCache.get(activeOcrProvider.id);
+          if (!fullPagesPromise) {
+            fullPagesPromise = Promise.resolve(activeOcrProvider.loadFullText(book));
+            fullPagesPromise.catch(() => ocrBookFullTextCache.delete(activeOcrProvider.id));
+            ocrBookFullTextCache.set(activeOcrProvider.id, fullPagesPromise);
           }
+          const fullPages = await fullPagesPromise;
           if (destroyed || mySeq !== ocrSearchSeq) return;
           rawRes = P.searchOcrBookPages(fullPages, cleaned);
         }
@@ -16095,6 +16281,7 @@
           ocrSearchClearEl.classList.toggle('is-hidden', !ocrSearchInputEl.value);
         }
         clearTimeout(ocrSearchTimer);
+        if (ocrSeqAc && ocrSeqAc.isDraftActive()) return;
         const rawVal = ocrSearchInputEl.value;
         if (!String(rawVal || '').trim()) {
           clearOcrSearch({ focusInput: false });
@@ -16113,10 +16300,39 @@
           loadOcrBookFullText(ocrCorpusItem, ocrBook).catch(() => {});
         }
       });
+      if (SeqAutocomplete) {
+        ocrSeqAc = SeqAutocomplete.createSeqAutocomplete({
+          input: ocrSearchInputEl,
+          button: ocrSearchSeqBtn,
+          mountEl: viewerSection || document.body,
+          P,
+          isMainBar: false,
+          getAnchorEl: () => (ocrSearchWrapEl && ocrSearchWrapEl.querySelector('.doc-ocr-search-box')) || ocrSearchInputEl,
+          mozhiCtrl: ocrSearchMozhi,
+          onBeforeOpen: () => {
+            setMoreMenuOpen(false);
+            setScriptMenuOpen(false);
+            if (fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
+          },
+          onDraftUpdate: (val) => {
+            if (ocrSearchClearEl) ocrSearchClearEl.classList.toggle('is-hidden', !val);
+          },
+          onCommit: (val) => {
+            clearTimeout(ocrSearchTimer);
+            runOcrBookSearch(val, { jumpIfOffMatch: true });
+          },
+          onDismiss: (val) => {
+            if (ocrSearchClearEl) ocrSearchClearEl.classList.toggle('is-hidden', !val);
+            if (String(val || '').replace(/\s+/g, ' ').trim() !== ocrSearchQuery) {
+              scheduleOcrSearch();
+            }
+          },
+        });
+      }
       ocrSearchInputEl.addEventListener('input', scheduleOcrSearch);
       ocrSearchInputEl.addEventListener('compositionend', scheduleOcrSearch);
       ocrSearchInputEl.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.isComposing) {
           e.preventDefault();
           e.stopPropagation();
           clearTimeout(ocrSearchTimer);
@@ -16400,6 +16616,10 @@
       undoAnnotation: undoPageAnnotation,
       deleteSelectedAnnotation,
       closeTextEditorIfOpen: () => {
+        if (ocrSeqAc && ocrSeqAc.isOpen()) {
+          ocrSeqAc.close(true, { markDismissed: true, revertAutoColon: true });
+          return true;
+        }
         if (moreMenu && !moreMenu.classList.contains('is-hidden')) {
           setMoreMenuOpen(false);
           return true;
@@ -16452,6 +16672,7 @@
         if (popDragCancel) popDragCancel();
         closeAnyTextEditor(true);
         if (charCardsLayerEl) charCardsLayerEl.innerHTML = '';
+        if (ocrSeqAc) ocrSeqAc.destroy();
         if (ocrSearchMozhi) ocrSearchMozhi.detach();
         if (fontPickerCtrl) fontPickerCtrl.destroy();
         clearTimeout(ocrSearchTimer);
@@ -17426,6 +17647,10 @@
         sourceLabel,
         trustTier,
         defaultExpanded: false,
+        async canSearchExactSeq() {
+          const inner = await ensureInner();
+          return inner.supportsExactSeq !== false && typeof inner.searchBook !== 'function';
+        },
         async loadBook() {
           const inner = await ensureInner();
           const book = await inner.loadBook();
@@ -19397,8 +19622,13 @@
     // Tools, Keyman, PramukhIME) that mutate input.value without firing
     // `input`, paste/drop replacements, Enter, blur, and bfcache restore.
     let querySyncPoll = null;
+    let searchSeqAc = null;
     const syncQueryFromInput = (force) => {
       const val = elQueryInput.value;
+      if (!force && searchSeqAc && searchSeqAc.isDraftActive()) {
+        elBtnClear.classList.toggle('is-visible', Boolean(val.trim()));
+        return;
+      }
       if (!force && val === state.query) return;
       runRealtimeParse(val);
     };
@@ -19419,30 +19649,6 @@
       }
     };
 
-    elQueryInput.addEventListener('input', () => syncQueryFromInput(false));
-    elQueryInput.addEventListener('compositionend', scheduleQuerySync);
-    elQueryInput.addEventListener('change', () => syncQueryFromInput(false));
-    elQueryInput.addEventListener('search', () => syncQueryFromInput(false));
-    elQueryInput.addEventListener('paste', () => {
-      setTimeout(() => syncQueryFromInput(false), 0);
-      setTimeout(() => syncQueryFromInput(false), 60);
-    });
-    elQueryInput.addEventListener('drop', () => {
-      setTimeout(() => syncQueryFromInput(false), 0);
-      setTimeout(() => syncQueryFromInput(false), 60);
-    });
-    elQueryInput.addEventListener('keyup', () => syncQueryFromInput(false));
-    elQueryInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        if (pendingPastedUrl) {
-          e.preventDefault();
-          openExternalTarget(pendingPastedUrl);
-          return;
-        }
-        syncQueryFromInput(true);
-        setTimeout(() => syncQueryFromInput(false), 40);
-      }
-    });
     const defaultSearchPlaceholder = elQueryInput.placeholder;
     const syncSearchPlaceholder = (mozhiOn) => {
       if (isMobileViewport()) {
@@ -19468,6 +19674,52 @@
       },
     });
     resetSearchMozhi = () => searchMozhi.reset();
+    if (SeqAutocomplete) {
+      searchSeqAc = SeqAutocomplete.createSeqAutocomplete({
+        input: elQueryInput,
+        button: elBtnSearchSeq,
+        mountEl: document.body,
+        P,
+        isMainBar: true,
+        getAnchorEl: () => elQueryInput.closest('.search-input-row') || elQueryInput,
+        mozhiCtrl: searchMozhi,
+        onDraftUpdate: (val) => {
+          elBtnClear.classList.toggle('is-visible', Boolean(String(val || '').trim()));
+        },
+        onCommit: (val) => {
+          runRealtimeParse(val, { historyMode: 'push' });
+        },
+        onDismiss: (val) => {
+          elBtnClear.classList.toggle('is-visible', Boolean(String(val || '').trim()));
+          syncQueryFromInput(false);
+        },
+      });
+    }
+
+    elQueryInput.addEventListener('input', () => syncQueryFromInput(false));
+    elQueryInput.addEventListener('compositionend', scheduleQuerySync);
+    elQueryInput.addEventListener('change', () => syncQueryFromInput(false));
+    elQueryInput.addEventListener('search', () => syncQueryFromInput(false));
+    elQueryInput.addEventListener('paste', () => {
+      setTimeout(() => syncQueryFromInput(false), 0);
+      setTimeout(() => syncQueryFromInput(false), 60);
+    });
+    elQueryInput.addEventListener('drop', () => {
+      setTimeout(() => syncQueryFromInput(false), 0);
+      setTimeout(() => syncQueryFromInput(false), 60);
+    });
+    elQueryInput.addEventListener('keyup', () => syncQueryFromInput(false));
+    elQueryInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        if (pendingPastedUrl) {
+          e.preventDefault();
+          openExternalTarget(pendingPastedUrl);
+          return;
+        }
+        syncQueryFromInput(true);
+        setTimeout(() => syncQueryFromInput(false), 40);
+      }
+    });
     syncSearchPlaceholder(searchMozhi.isEnabled());
     elQueryInput.addEventListener('focus', () => {
       if (searchMozhi.isEnabled()) searchMozhi.ensureLoaded();
@@ -19490,6 +19742,7 @@
     startQuerySyncPoll();
 
     elBtnClear.addEventListener('click', () => {
+      if (searchSeqAc) searchSeqAc.close(false, { silentDismiss: true });
       searchMozhi.reset();
       elQueryInput.value = '';
       runRealtimeParse('', { historyMode: 'push' });
@@ -19500,6 +19753,7 @@
       elExamplesRow.addEventListener('click', (e) => {
         const btn = e.target.closest('.example-pill');
         if (!btn) return;
+        if (searchSeqAc) searchSeqAc.close(false, { silentDismiss: true });
         const q = btn.dataset.query || '';
         elQueryInput.value = q;
         runRealtimeParse(q, { historyMode: 'push' });

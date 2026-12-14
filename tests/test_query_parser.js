@@ -1883,4 +1883,125 @@ assert.equal(blankF.seriesLabel, '');
   assert.equal(wiped.page.lines.length, 0);
 }
 
-console.log(`All ${cases.length + 380} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, and Unicode assertions passed!`);
+// 26. Minimal `:` preset syntax, `seq:` short-name parser, and immediate autocomplete
+{
+  // Tamil U+0BFA renamed from SIGN to NUMBER SIGN so `SIGN` never resolves as a standalone token
+  const tamlSignInfo = P.describeUnicodeChars('\u0bfa')[0];
+  assert.equal(tamlSignInfo.name, 'NUMBER SIGN');
+  assert.equal(P.parseSeqExpression('seq:taml: SIGN').ok, false);
+  assert.equal(P.parseSeqExpression('seq:taml: NUMBER_SIGN').text, '\u0bfa');
+
+  // Default Malayalam + explicit Devanagari / Tamil + unknown script / unknown token
+  const mlKra = P.parseSeqExpression('seq: KA VIRAMA RA');
+  assert.equal(mlKra.ok, true);
+  assert.equal(mlKra.script, 'mlym');
+  assert.equal(mlKra.text, '\u0d15\u0d4d\u0d30');
+  assert.equal(mlKra.matchedSpec, null);
+
+  const mlCompact = P.parseSeqExpression('seq:KA VIRAMA RA');
+  assert.equal(mlCompact.text, '\u0d15\u0d4d\u0d30');
+
+  const devaKra = P.parseSeqExpression('seq:deva: KA VIRAMA RA');
+  assert.equal(devaKra.ok, true);
+  assert.equal(devaKra.script, 'deva');
+  assert.equal(devaKra.text, '\u0915\u094d\u0930');
+
+  const tamlKa = P.parseSeqExpression('seq:taml: KA SIGN_AA');
+  assert.equal(tamlKa.ok, true);
+  assert.equal(tamlKa.text, '\u0b95\u0bbe');
+
+  const indexedSeq = P.parseSeqExpression('seq: CHILLU_N VIRAMA RRA');
+  assert.equal(indexedSeq.ok, true);
+  assert.equal(indexedSeq.matchedSpec.key, 'ntaChillu');
+  assert.equal(P.matchOcrCharSpec('seq: CHILLU_N VIRAMA RRA').key, 'ntaChillu');
+
+  // Single legacy-chillu sequence is NOT matched as exactFixed in main-bar seq:, while `:ml-zwj-chillu` is
+  const singleChilluSeq = P.parseSeqExpression('seq: NA VIRAMA ZWJ');
+  assert.equal(singleChilluSeq.ok, true);
+  assert.equal(singleChilluSeq.text, '\u0d28\u0d4d\u200d');
+  assert.equal(singleChilluSeq.matchedSpec, null);
+  assert.equal(P.matchOcrCharSpec('seq: NA VIRAMA ZWJ'), null);
+  assert.equal(P.matchOcrCharSpec(':ml-zwj-chillu').key, 'legacyChillu');
+  assert.equal(P.matchOcrCharSpec(':ml-nta-chillu').key, 'ntaChillu');
+
+  const badScript = P.parseSeqExpression('seq:xyz: KA');
+  assert.equal(badScript.ok, false);
+  assert.equal(badScript.unknownScript, 'xyz');
+  assert.equal(P.parseSeqExpression('seq:').isEmpty, true);
+  assert.equal(P.parseSeqExpression('seq:').ok, false);
+  assert.deepEqual(P.parseSeqExpression('seq: KA NOPE').unknown, ['NOPE']);
+
+  // Formatted sequence preview keeps ◌ on leading combining marks, bare ൎ, and badge on ZWJ
+  assert.equal(P.formatUnicodeSequenceText('\u0d4d'), '\u25cc\u0d4d [U+0D4D]');
+  assert.equal(P.formatUnicodeSequenceText('\u0d4e'), '\u0d4e [U+0D4E]');
+  assert.equal(P.formatUnicodeSequenceText('\u0d28\u0d4d\u200d'), '\u0d28\u0d4d ZWJ [U+0D28 U+0D4D U+200D]');
+  assert.equal(P.formatKeywordChipLabel('U+0D4D'), '\u25cc\u0d4d [U+0D4D]');
+  assert.ok(P.formatKeywordChipLabel('seq:deva: KA VIRAMA RA').startsWith('Devanagari: \u0915\u094d\u0930'));
+
+  // Grammar isolation: `:tamil` does not set language, `seq:` protects stopwords A/I, quotes stay literal
+  const fColonLang = P.parseWithGrammar(':tamil');
+  assert.deepEqual(fColonLang.languages, []);
+  assert.deepEqual(fColonLang.keywords, []);
+  assert.deepEqual(fColonLang.unknownColonTokens, [':tamil']);
+
+  const fMixedSeq = P.parseWithGrammar('newton seq: KA A I');
+  assert.deepEqual(fMixedSeq.keywords, ['newton', 'seq: KA A I']);
+  assert.equal(P.removeKeywordFromQuery('newton seq: KA A I', 'seq: KA A I'), 'newton');
+  assert.equal(P.removeKeywordFromQuery('newton :ml-nta-chillu', ':ml-nta-chillu'), 'newton');
+
+  const fQuotedLit = P.parseWithGrammar('"zwnj"');
+  assert.deepEqual(fQuotedLit.keywords, ['zwnj']);
+  assert.deepEqual(fQuotedLit.literalKeywords, ['zwnj']);
+
+  const fQuotedSeq = P.parseWithGrammar('"seq: KA"');
+  assert.deepEqual(fQuotedSeq.keywords, ['seq: KA']);
+  assert.deepEqual(fQuotedSeq.literalKeywords, ['seq: KA']);
+
+  // `gundert legacy` and mid-token colons remain unaffected
+  assert.ok(P.parseWithGrammar('gundert legacy').collections.includes('63'));
+  assert.equal(P.getSeqAutocompleteContext('12:30', 5), null);
+  assert.equal(P.getSeqAutocompleteContext('https://example.com', 6), null);
+  assert.equal(P.getSeqAutocompleteContext('"seq: KA', 8), null);
+  assert.equal(P.getSeqAutocompleteContext('":nt', 4), null);
+
+  // `:nt` preset filtering and `:legacy` alias filtering
+  const ntCtx = P.getSeqAutocompleteContext(':nt', 3);
+  assert.equal(ntCtx.mode, 'preset');
+  assert.deepEqual(
+    P.getSeqSuggestions(ntCtx).map((x) => x.insert),
+    [':ml-nta-chillu', ':ml-nta-na', ':ml-nte-visual']
+  );
+  const legCtx = P.getSeqAutocompleteContext('newton :legacy', 14);
+  assert.equal(P.getSeqSuggestions(legCtx)[0].insert, ':ml-zwj-chillu');
+
+  // Immediate autocomplete on `SIGN` without a trailing space (CLDR SEQ Demo ordering)
+  const signCtx = P.getSeqAutocompleteContext('seq: SIGN', 9);
+  assert.equal(signCtx.mode, 'seq');
+  const signTokens = P.getSeqSuggestions(signCtx).map((x) => x.insert);
+  assert.ok(signTokens.includes('SIGN_I'));
+  assert.ok(signTokens.includes('SIGN_AA'));
+  assert.equal(signTokens[0], 'SIGN_I');
+
+  // Script-prefix suggestion right after `seq:` with no space
+  const devaCtx = P.getSeqAutocompleteContext('seq:de', 6);
+  assert.equal(P.getSeqSuggestions(devaCtx)[0].kind, 'script');
+  assert.equal(P.getSeqSuggestions(devaCtx)[0].insert, 'deva: ');
+
+  // Tightened 6-base `legacyChillu` needle & disabled Pass-3 phonetic fallback on `seq:`
+  const pages = [
+    { canvas: 1, pageId: 'p1', text: 'ന\u0d4d\u200d പ\u0d4d\u200d virama ക്ര' },
+  ];
+  assert.equal(P.searchOcrBookPages(pages, ':ml-zwj-chillu').totalHits, 1);
+  assert.equal(P.searchOcrBookPages(pages, 'seq: KA VIRAMA RA').totalHits, 1);
+  assert.equal(P.searchOcrBookPages(pages, 'seq: NOPE').totalHits, 0);
+  const noPhon = P.findOcrLineMatchRanges([{ id: 'l1', text: 'virama sample' }], 'seq: KA VIRAMA PA');
+  assert.equal(noPhon.hitCount, 0);
+  const chilluRanges = P.findOcrLineMatchRanges([{ id: 'l1', text: 'ന\u0d4d\u200d പ\u0d4d\u200d' }], ':ml-zwj-chillu');
+  assert.deepEqual(chilluRanges.byLineId.get('l1'), [[0, 3]]);
+  const quotedFind = P.findOcrLineMatchRanges([{ id: 'l1', text: 'contains zwnj word' }], '"zwnj"');
+  assert.equal(quotedFind.hitCount, 1);
+  assert.equal(P.isExactSeqQuery('"zwnj"'), false);
+  assert.equal(P.isExactSeqQuery('seq: KA'), true);
+}
+
+console.log(`All ${cases.length + 444} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, Unicode, and sequence-search assertions passed!`);

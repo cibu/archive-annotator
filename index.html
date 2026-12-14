@@ -133,6 +133,17 @@
             </button>
             <button
               type="button"
+              id="btn-search-seq"
+              class="btn-mozhi-toggle btn-seq-toggle"
+              aria-haspopup="listbox"
+              aria-expanded="false"
+              aria-label="Insert special Unicode character or sequence"
+              title="Special characters and sequences (type : or seq:)"
+            >
+              U+
+            </button>
+            <button
+              type="button"
               id="btn-search-mozhi"
               class="btn-mozhi-toggle"
               aria-pressed="false"
@@ -458,6 +469,7 @@
   <script src="src/permalink_v5.js"></script>
   <script src="src/ui/open_url_dialog.js"></script>
   <script src="src/ui/font_picker.js"></script>
+  <script src="src/ui/seq_autocomplete.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
