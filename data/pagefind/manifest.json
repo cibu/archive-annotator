@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "builderVersion": "1.0.1",
+  "builderVersion": "1.0.2",
   "pagefindVersion": "1.6.0",
   "scope": "pilot",
-  "inputHash": "c1766867c271e617",
-  "builtAt": "2026-12-13T20:57:43Z",
+  "inputHash": "739eb5d6a84c2fec",
+  "builtAt": "2026-12-14T14:38:25Z",
   "totalBooks": 577,
   "totalPages": 148846,
-  "totalSizeBytes": 312792250,
+  "totalSizeBytes": 312792261,
   "shards": [
     {
       "id": "indic",
@@ -20,7 +20,7 @@
       "rawTextBytes": 8054821,
       "sizeBytes": 6925206,
       "fileCount": 220,
-      "buildSec": 4.72,
+      "buildSec": 4.67,
       "bookIds": [
         "1108",
         "1191",
@@ -142,9 +142,9 @@
       "pages": 145460,
       "chunks": 7517,
       "rawTextBytes": 322264208,
-      "sizeBytes": 305867044,
+      "sizeBytes": 305867055,
       "fileCount": 3205,
-      "buildSec": 131.68,
+      "buildSec": 133.81,
       "bookIds": [
         "ia:10213517bsb",
         "ia:10354889bsb",
