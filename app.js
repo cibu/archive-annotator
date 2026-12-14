@@ -12,6 +12,16 @@
   const ContentSearch = window.ArchiveContentSearch;
   const PagefindSearch = window.ArchivePagefindSearch;
   const UrlDialog = window.ArchiveUrlDialog;
+  const FontPicker = window.ArchiveFontPicker || null;
+  const fontManager = FontPicker
+    ? new FontPicker.FontManager({
+        onApply: () => {
+          if (activeViewerControls && activeViewerControls.onFontChange) {
+            activeViewerControls.onFontChange();
+          }
+        },
+      })
+    : null;
 
   let CATALOG = window.GPURA_CATALOG || {
     syncedAt: '',
@@ -7912,6 +7922,7 @@
                     </label>
                   </div>
                 </div>
+                <button type="button" class="doc-tool-btn doc-font-btn is-hidden" id="doc-font-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-font-pop" title="Change font for OCR text and scripts (includes Sulekha)"><span id="doc-font-btn-label" class="doc-font-btn-label">Font</span><span aria-hidden="true"> ▾</span></button>
                 <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Search OCR text across the whole document">
                   <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
                   <span>Find</span>
@@ -8048,6 +8059,7 @@
               </aside>
               <svg id="doc-bridge-annot-svg" class="doc-bridge-annot-svg" aria-label="Cross-pane annotations"></svg>
               <div class="doc-char-cards-layer" id="doc-char-cards-layer" aria-label="Unicode character cards"></div>
+              <div class="font-picker-popover" id="doc-font-pop" role="dialog" aria-label="Choose reading font" aria-hidden="true"></div>
             </div>
             <div class="iiif-strip${mode === 'iiif' ? '' : ' is-hidden'}" id="iiif-strip" role="list"></div>
           </div>
@@ -8127,12 +8139,47 @@
     const ocrScriptBtnLabelEl = container.querySelector('#doc-script-btn-label');
     const ocrScriptPopEl = container.querySelector('#doc-script-pop');
     const ocrScriptReplaceEl = container.querySelector('#doc-script-replace');
+    const ocrFontBtn = container.querySelector('#doc-font-btn');
+    const ocrFontBtnLabelEl = container.querySelector('#doc-font-btn-label');
+    const ocrFontPopEl = container.querySelector('#doc-font-pop');
+    let fontPickerCtrl = null;
     let ocrScriptMode = 'orig';
     let ocrScriptReplace = false;
     const setScriptMenuOpen = (open) => {
       if (!ocrScriptPopEl || !ocrScriptBtn) return;
+      if (open && fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
       ocrScriptPopEl.classList.toggle('is-hidden', !open);
       ocrScriptBtn.setAttribute('aria-expanded', String(Boolean(open)));
+    };
+    const getOcrFontContext = () => {
+      const cur = getItemById(itemId);
+      const joined =
+        ocrPageData && ocrPageData.lines && ocrPageData.lines.length
+          ? ocrPageData.lines.map((l) => l.text).join('\n')
+          : '';
+      return {
+        text: joined,
+        translitMode: getEffectiveOcrScriptMode(ocrPageData),
+        itemLang: (cur && cur.lang) || '',
+      };
+    };
+    const syncOcrFontControl = () => {
+      if (!ocrFontBtn) return;
+      const show = Boolean(FontPicker && fontManager && ocrCorpusItem && mode === 'iiif' && ocrPaneOpen);
+      ocrFontBtn.classList.toggle('is-hidden', !show);
+      if (!show) {
+        if (fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
+        return;
+      }
+      const ctx = getOcrFontContext();
+      const tabs = FontPicker.detectScriptTabs(ctx.text, ctx);
+      const customFont =
+        tabs
+          .map((k) => (!fontManager.isDefault(k) ? fontManager.getActiveFont(k) : null))
+          .find(Boolean) || null;
+      const open = Boolean(fontPickerCtrl && fontPickerCtrl.isOpen());
+      if (ocrFontBtnLabelEl) ocrFontBtnLabelEl.textContent = customFont ? customFont.name : 'Font';
+      ocrFontBtn.classList.toggle('is-active', Boolean(customFont) || open);
     };
     const getEffectiveOcrScriptMode = (data) => {
       if (!ScriptTranslit || ocrScriptMode === 'orig' || !data || !data.lines || !data.lines.length) {
@@ -8254,6 +8301,7 @@
 
     const setMoreMenuOpen = (open) => {
       if (!moreMenu || !moreBtn) return;
+      if (open && fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
       moreMenu.classList.toggle('is-hidden', !open);
       moreBtn.setAttribute('aria-expanded', String(open));
     };
@@ -11182,13 +11230,13 @@
     if (stageRowEl) {
       stageRowEl.addEventListener('mousedown', (e) => {
         if (e.button !== 0 || activeTool === 'pan') return;
-        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop')) return;
+        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop, .font-picker-popover')) return;
         e.preventDefault();
       });
       stageRowEl.addEventListener('pointerdown', (e) => {
         if (activeTool === 'pan') return;
         if (e.button !== 0 && e.pointerType === 'mouse') return;
-        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop')) return;
+        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop, .font-picker-popover')) return;
         startNewMarkAtPoint(stageRowEl, 'row', e, 'scan');
       });
       stageRowEl.addEventListener('pointermove', (e) => {
@@ -13354,6 +13402,7 @@
       if (!adjustPopEl || !adjustToggleBtn) return;
       const isOpen = Boolean(open) && !pdfUseNative;
       if (isOpen) {
+        if (fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
         // Refresh history from storage in case another tab or book updated it.
         const latestStore = readScanAdjustStore();
         if (latestStore.history.length) adjustHistory = latestStore.history;
@@ -14111,6 +14160,7 @@
           : 'This page has no OCR text yet. Open the text pane to jump to pages that do.';
       if (ocrCopyBtn) ocrCopyBtn.classList.toggle('is-hidden', !(available && ocrPaneOpen));
       syncOcrScriptControl();
+      syncOcrFontControl();
       if (ocrFindToggleBtn) ocrFindToggleBtn.classList.toggle('is-hidden', !available);
       if (!available && ocrSearchOpen) setOcrSearchOpen(false);
       if (ocrSearchWrapEl) ocrSearchWrapEl.classList.toggle('is-hidden', !(available && ocrSearchOpen));
@@ -15113,6 +15163,7 @@
       ocrScrollEl.scrollTop = opts.preserveScroll ? prevScrollTop : 0;
       ocrCopyBtn.disabled = data.lines.length === 0;
       syncOcrScriptControl();
+      syncOcrFontControl();
       syncOcrFontSize();
       updateModalOcrSourceCell(itemId, {
         providerLabel: activeOcrProvider ? activeOcrProvider.sourceLabel : '',
@@ -15181,6 +15232,7 @@
       ocrPageCanvas = canvas;
       ocrCopyBtn.disabled = true;
       syncOcrScriptControl();
+      syncOcrFontControl();
       clearRetrievalError({ itemId, source: OCR_ERROR_SOURCE });
       syncOcrFontSize();
       updateModalOcrSourceCell(itemId, {
@@ -15508,6 +15560,29 @@
       await copyTextToClipboard(paragraphs.join('\n\n'));
       showViewerToast(`Text of page ${ocrPageCanvas} copied`);
     });
+
+    if (FontPicker && fontManager && ocrFontPopEl && ocrFontBtn) {
+      fontPickerCtrl = FontPicker.createFontPickerPopover({
+        manager: fontManager,
+        popEl: ocrFontPopEl,
+        triggerBtn: ocrFontBtn,
+        getContext: getOcrFontContext,
+        getAnchorRects: () => ({
+          trigRect: ocrFontBtn.getBoundingClientRect(),
+          resizerRect: ocrResizerEl ? ocrResizerEl.getBoundingClientRect() : null,
+          sideBySide: ocrIsSideBySide(),
+        }),
+        onToast: showViewerToast,
+        onBeforeOpen: () => {
+          setMoreMenuOpen(false);
+          setScriptMenuOpen(false);
+          setAdjustPanelOpen(false);
+        },
+        onStateChange: () => {
+          syncOcrFontControl();
+        },
+      });
+    }
 
     if (ocrScriptBtn && ocrScriptPopEl) {
       ocrScriptBtn.addEventListener('click', (e) => {
@@ -15929,6 +16004,13 @@
       toggleOcrSourceHighlight: (src) => {
         if (!destroyed) setOcrSourceHighlight(src && src === ocrSourceHighlight ? '' : src);
       },
+      onFontChange: () => {
+        if (destroyed) return;
+        syncOcrFontControl();
+        requestAnimationFrame(() => {
+          if (!destroyed) renderAnnotations();
+        });
+      },
       toggleAnnotTool: (tool) => {
         if (pdfUseNative) return false;
         const normalized = tool === 'l' ? 'u' : tool;
@@ -16048,6 +16130,10 @@
           setScriptMenuOpen(false);
           return true;
         }
+        if (fontPickerCtrl && fontPickerCtrl.isOpen()) {
+          fontPickerCtrl.close(true);
+          return true;
+        }
         if (isAdjustPanelOpen()) {
           setAdjustPanelOpen(false);
           return true;
@@ -16089,6 +16175,7 @@
         closeAnyTextEditor(true);
         if (charCardsLayerEl) charCardsLayerEl.innerHTML = '';
         if (ocrSearchMozhi) ocrSearchMozhi.detach();
+        if (fontPickerCtrl) fontPickerCtrl.destroy();
         clearTimeout(ocrSearchTimer);
         window.removeEventListener('pagehide', persistBookView);
         document.removeEventListener('pointerdown', onAdjustOutsidePointerDown, true);
@@ -19734,6 +19821,7 @@
     const tocShardPromise = fetch('data/toc_index.json', { cache: 'no-cache' })
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
+    if (fontManager) fontManager.init();
     loadCatalogPayload(CATALOG);
     updateHeaderStatus('');
     initTryExamples();

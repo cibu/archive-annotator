@@ -64,9 +64,16 @@
   --dur-fast: 110ms;
 
   /* Typography: 100% Serif + Monospace with modulated South Asian script fallbacks */
-  --font-title: 'Fraunces', Georgia, 'Noto Serif Malayalam', 'Noto Serif Kannada', 'Noto Serif Tamil', 'Noto Serif Devanagari', 'Malayalam MN', 'Rachana', serif;
-  --font-body: Georgia, 'Noto Serif Malayalam', 'Noto Serif Kannada', 'Noto Serif Tamil', 'Noto Serif Devanagari', 'Malayalam MN', 'Rachana', 'Times New Roman', serif;
-  --font-mono: 'Inconsolata', 'Noto Serif Malayalam', 'Noto Serif Kannada', 'Noto Serif Tamil', 'Noto Serif Devanagari', 'Malayalam MN', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --ml-font-family: 'Noto Serif Malayalam', 'Malayalam MN', 'Rachana';
+  --ta-font-family: 'Noto Serif Tamil';
+  --kn-font-family: 'Noto Serif Kannada';
+  --deva-font-family: 'Noto Serif Devanagari';
+  --te-font-family: 'Noto Serif Telugu';
+  --ocr-latin-font: Georgia;
+  --ocr-font-family: var(--ocr-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), Georgia, 'Times New Roman', serif;
+  --font-title: 'Fraunces', Georgia, var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), serif;
+  --font-body: Georgia, var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), 'Times New Roman', serif;
+  --font-mono: 'Inconsolata', var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* 3-tier semantic radii: 3px controls, 6px cards/modals/popovers, 999px filter pills */
   --radius: 3px;
@@ -1914,13 +1921,14 @@ a:hover {
 /* Optical balance between Georgia and variable Noto Serif Malayalam so Latin and
    Malayalam text share matching visual weight and serif fallbacks offline. */
 .ml-text {
-  font-family: 'Noto Serif Malayalam', 'Malayalam MN', 'Rachana', Georgia, serif;
+  font-family: var(--ml-font-family), Georgia, serif;
   font-size: 1em;
-  font-weight: 450;
+  font-weight: var(--ml-font-weight, 450);
+  font-feature-settings: normal;
 }
 
 [data-theme="dark"] .ml-text {
-  font-weight: 480;
+  font-weight: var(--ml-font-weight-dark, 480);
 }
 
 .row-title .ml-text,
@@ -1929,7 +1937,7 @@ a:hover {
 .series-child-title .ml-text,
 .hbar-label .ml-text {
   font-size: 1em;
-  font-weight: 450;
+  font-weight: var(--ml-font-weight, 450);
 }
 
 [data-theme="dark"] .row-title .ml-text,
@@ -1937,7 +1945,7 @@ a:hover {
 [data-theme="dark"] .col-author .ml-text,
 [data-theme="dark"] .series-child-title .ml-text,
 [data-theme="dark"] .hbar-label .ml-text {
-  font-weight: 480;
+  font-weight: var(--ml-font-weight-dark, 480);
 }
 
 .card-title .ml-text,
@@ -3676,6 +3684,22 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   border-color: var(--teal-border);
   color: var(--teal-d);
 }
+.doc-font-btn.is-hidden {
+  display: none;
+}
+.doc-font-btn.is-active {
+  background: var(--teal-l);
+  border-color: var(--teal-border);
+  color: var(--teal-d);
+}
+.doc-font-btn-label {
+  display: inline-block;
+  max-width: 118px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
 .doc-script-pop {
   position: absolute;
   top: calc(100% + 4px);
@@ -4908,9 +4932,10 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .doc-ocr-body {
   padding: calc(16px + var(--ocr-pad-top, 0px)) 20px calc(20px + var(--ocr-pad-bottom, 0px));
-  font-family: var(--font-body);
+  font-family: var(--ocr-font-family);
   font-size: var(--ocr-font-size, 14.5px);
   line-height: var(--ocr-line-height, 1.7);
+  font-feature-settings: normal;
   color: var(--ink);
   user-select: text;
   transition: opacity 0.12s ease;
@@ -5183,13 +5208,14 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 /* Offset Noto Serif Malayalam's smaller visual loop height relative to Tamil/Devanagari. */
 .ocr-line-translit[lang="ml"] {
-  font-family: 'Noto Serif Malayalam', 'Malayalam MN', 'Rachana', Georgia, serif;
-  font-size: 1.1em;
-  font-weight: 450;
+  font-family: var(--ml-font-family), Georgia, serif;
+  font-size: var(--ml-translit-size, 1.1em);
+  font-weight: var(--ml-font-weight, 450);
+  font-feature-settings: normal;
 }
 
 [data-theme="dark"] .ocr-line-translit[lang="ml"] {
-  font-weight: 480;
+  font-weight: var(--ml-font-weight-dark, 480);
 }
 
 .ocr-furniture .ocr-line-translit {
@@ -8888,4 +8914,529 @@ a.retrieval-error-url:hover {
 [data-theme="dark"] .inside-hit-snippet mark {
   background: rgba(224, 159, 62, 0.28);
   color: #f8e7c2;
+}
+
+/* Fallback language-system override for Malayalam fonts whose mlm2/MAL omits akhn conjuncts */
+html.ml-langsys-default [lang="ml"] {
+  font-language-override: "DFLT";
+}
+
+/* Non-occluding multi-script font picker popover (docks left of OCR divider on desktop) */
+.font-picker-popover {
+  position: fixed;
+  width: 340px;
+  max-height: min(540px, 80vh);
+  display: none;
+  flex-direction: column;
+  background: var(--white);
+  border: 1px solid var(--line-strong);
+  border-top: 2.5px solid var(--teal);
+  border-right: 2px solid var(--teal-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  z-index: 1050;
+  overflow: hidden;
+  user-select: none;
+}
+
+.font-picker-popover.is-open {
+  display: flex;
+}
+
+.font-pop-head {
+  flex: 0 0 auto;
+  padding: 7px 8px;
+  background: var(--tint);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.font-pop-head .doc-adjust-close:hover {
+  background: var(--tint-hover);
+}
+
+.font-script-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  overflow-x: auto;
+}
+
+.font-script-tab {
+  flex: 1 0 auto;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--soft);
+  font-family: var(--font-body);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.font-script-tab:hover {
+  color: var(--ink);
+  background: var(--tint);
+}
+
+.font-script-tab.is-active {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.font-pop-controls {
+  flex: 0 0 auto;
+  background: var(--white);
+  border-bottom: 1px solid var(--line);
+}
+
+.font-search-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+}
+
+.font-search-input {
+  width: 100%;
+  height: 27px;
+  padding: 0 26px 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 12.5px;
+}
+
+.font-search-input:focus {
+  background: var(--white);
+  border-color: var(--teal);
+  outline: none;
+}
+
+.font-search-clear {
+  position: absolute;
+  right: 12px;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--mute);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: none;
+}
+
+.font-search-clear.is-visible {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.font-search-clear:hover {
+  color: var(--ink);
+  background: var(--tint);
+}
+
+.font-preview-ribbon {
+  height: 23px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--mute);
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.font-preview-ribbon.is-previewing {
+  color: var(--saff-d);
+  background: var(--saff-l);
+}
+
+.font-preview-ribbon.is-loading {
+  color: var(--teal-d);
+  background: var(--teal-l);
+}
+
+.font-preview-ribbon.is-error {
+  color: var(--red);
+  background: var(--red-l);
+}
+
+.font-list-scroll {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.font-group-label {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--soft);
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.font-group-label:first-child {
+  border-top: 0;
+}
+
+.font-group-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--mute);
+}
+
+.font-option-row {
+  width: 100%;
+  height: 30px;
+  scroll-margin-top: 28px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-body);
+  transition: background-color 80ms ease;
+}
+
+.font-option-row:hover,
+.font-option-row.is-previewing {
+  background: var(--tint);
+  box-shadow: inset 3px 0 0 var(--saff);
+}
+
+.font-option-row.is-active {
+  background: var(--teal-l);
+  color: var(--teal-d);
+  box-shadow: inset 3px 0 0 var(--teal);
+}
+
+.font-family-row {
+  width: 100%;
+  height: 31px;
+  scroll-margin-top: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+  background: color-mix(in srgb, var(--paper) 82%, var(--white));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  font-family: var(--font-body);
+  transition: background-color 100ms ease;
+}
+
+.font-family-row:hover {
+  background: var(--tint);
+}
+
+.font-family-row.is-expanded {
+  background: var(--teal-l);
+}
+
+.font-family-row.has-active {
+  box-shadow: inset 3px 0 0 var(--teal);
+}
+
+[data-theme="dark"] .font-family-row {
+  background: #172336;
+}
+
+[data-theme="dark"] .font-family-row.is-expanded {
+  background: #132833;
+}
+
+.font-family-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: var(--radius);
+  background: var(--white);
+  border: 1px solid var(--line-strong);
+  color: var(--soft);
+  font-size: 9.5px;
+  line-height: 1;
+  flex-shrink: 0;
+  transition: transform 130ms ease, background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+}
+
+.font-family-row.is-expanded .font-family-chevron {
+  transform: rotate(90deg);
+  background: var(--teal);
+  border-color: var(--teal);
+  color: var(--on-accent);
+}
+
+.font-family-active-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--teal-d);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-family-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  height: 18px;
+  border-radius: var(--radius);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  background: var(--saff-l);
+  color: var(--saff-d);
+  border: 1px solid var(--saff-border);
+  white-space: nowrap;
+}
+
+.font-option-row.is-family-child {
+  position: relative;
+  height: 28px;
+  padding-left: 28px;
+  background: color-mix(in srgb, var(--paper) 62%, var(--white));
+}
+
+.font-option-row.is-family-child::before {
+  content: '';
+  position: absolute;
+  left: 17px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--teal);
+  opacity: 0.42;
+}
+
+.font-option-row.is-family-child:hover,
+.font-option-row.is-family-child.is-previewing {
+  background: var(--tint);
+}
+
+.font-option-row.is-family-child.is-active {
+  background: var(--teal-l);
+}
+
+.font-option-row.is-family-child .font-opt-name {
+  font-weight: 500;
+}
+
+.font-opt-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.font-opt-check {
+  width: 12px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--teal-d);
+  flex-shrink: 0;
+  text-align: center;
+}
+
+.font-opt-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-option-row.is-active .font-opt-name {
+  color: var(--teal-d);
+  font-weight: 600;
+}
+
+.font-opt-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.font-opt-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: transparent;
+  opacity: 0;
+}
+
+.font-option-row.is-loading .font-opt-state-dot {
+  background: var(--teal);
+  opacity: 1;
+  animation: font-opt-pulse 1s ease-in-out infinite;
+}
+
+@keyframes font-opt-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 1; }
+}
+
+.font-tag-pill {
+  padding: 1px 5px;
+  border-radius: 2px;
+  background: var(--tint);
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--soft);
+  white-space: nowrap;
+}
+
+.font-empty-state {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--mute);
+  font-style: italic;
+}
+
+.font-del-btn {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--mute);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.font-del-btn:hover {
+  background: var(--red-l);
+  color: var(--red);
+}
+
+.font-add-box {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  background: var(--tint);
+  border-top: 1px solid var(--line);
+  user-select: text;
+}
+
+.font-add-details summary {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--teal-d);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.font-add-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.font-add-details summary:hover {
+  text-decoration: underline;
+}
+
+.font-add-details[open] summary {
+  margin-bottom: 6px;
+  color: var(--ink);
+}
+
+.font-add-row {
+  display: flex;
+  gap: 6px;
+}
+
+.font-custom-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--white);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+}
+
+.font-custom-input:focus {
+  border-color: var(--teal);
+  outline: none;
+}
+
+.font-add-status {
+  margin-top: 5px;
+  min-height: 18px;
+  font-size: 11.5px;
+  color: var(--soft);
+}
+
+.font-add-status.is-error {
+  color: var(--red);
+}
+
+@media (max-width: 819px) {
+  .font-picker-popover {
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    top: auto !important;
+    width: 100% !important;
+    max-height: 44dvh !important;
+    border-radius: 10px 10px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    box-shadow: 0 -10px 30px rgba(14, 21, 34, 0.24);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
 }

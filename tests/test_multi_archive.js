@@ -21,11 +21,21 @@ const PagefindSearch = require('../src/sources/pagefind_search.js');
 const ScanFilters = require('../src/viewer/scan_filters.js');
 const ScanGeo = require('../src/viewer/scan_geometry.js');
 const ScriptTranslit = require('../src/viewer/script_translit.js');
+const FontPicker = require('../src/ui/font_picker.js');
 
 let passed = 0;
+const pendingChecks = [];
 function check(label, fn) {
-  fn();
-  passed++;
+  const res = fn();
+  if (res && typeof res.then === 'function') {
+    pendingChecks.push(
+      res.then(() => {
+        passed++;
+      })
+    );
+  } else {
+    passed++;
+  }
 }
 
 // 1. Canonical item keys
@@ -1282,4 +1292,89 @@ check('ScriptTranslit converts Indic scripts deterministically to everyday Malay
   assert.equal(ScriptTranslit.transliterateText('സർ ഐസക് ന്യൂട്ടൻ', 'iso'), 'sar aisak nyūṭṭan');
 });
 
-console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`);
+check('FontPicker catalog, script tab routing, URL helpers, and persistence', async () => {
+  const mlFonts = FontPicker.CATALOGS.ml;
+  const sulekha = mlFonts.find((f) => f.id === 'other-sulekha');
+  assert.ok(sulekha, 'Sulekha must be in Malayalam catalog');
+  assert.equal(sulekha.faces[0].url, 'https://cibu.github.io/sulekha/fonts/Sulekha.woff2');
+  assert.ok(
+    sulekha.fallbackUrls.includes('https://cdn.jsdelivr.net/gh/cibu/sulekha@main/fonts/Sulekha.woff2')
+  );
+  for (const f of mlFonts) {
+    for (const face of f.faces || []) {
+      assert.ok(!face.url.startsWith('./fonts/'), `No local relative font URL: ${face.url}`);
+    }
+  }
+
+  assert.deepEqual(FontPicker.detectScriptTabs('സർ ഐസക് ന്യൂട്ടൻ'), ['ml', 'latin']);
+  assert.deepEqual(FontPicker.detectScriptTabs('மேல்காணியார் குளத்துக்கும்'), ['ta', 'latin']);
+  assert.deepEqual(
+    FontPicker.detectScriptTabs('மேல்காணியார்', { translitMode: 'ml' }),
+    ['ml', 'ta', 'latin']
+  );
+  assert.deepEqual(
+    FontPicker.detectScriptTabs('மேல்காணியார்', { translitMode: 'iso' }),
+    ['latin', 'ta']
+  );
+  assert.deepEqual(FontPicker.detectScriptTabs('स्वस्ति श्री'), ['deva', 'latin']);
+  assert.deepEqual(FontPicker.detectScriptTabs('தமிழ் தமிழ் മലയാളം'), ['ta', 'ml', 'latin']);
+  assert.deepEqual(FontPicker.detectScriptTabs('Plain English'), ['latin', 'ml']);
+  assert.deepEqual(FontPicker.detectScriptTabs('Plain English', { itemLang: 'ta' }), ['ta', 'latin']);
+
+  assert.deepEqual(
+    FontPicker.rewriteGitHubFontUrls('https://github.com/cibu/sulekha/blob/main/fonts/Sulekha.woff2?raw=true'),
+    [
+      'https://cdn.jsdelivr.net/gh/cibu/sulekha@main/fonts/Sulekha.woff2',
+      'https://raw.githubusercontent.com/cibu/sulekha/main/fonts/Sulekha.woff2',
+    ]
+  );
+  assert.deepEqual(FontPicker.rewriteGitHubFontUrls('javascript:alert(1)'), []);
+  assert.deepEqual(FontPicker.rewriteGitHubFontUrls('data:font/woff2;base64,AAA'), []);
+
+  assert.equal(FontPicker.inferFontNameFromUrl('https://example.com/My_Font-Regular.woff2'), 'My Font');
+  assert.equal(FontPicker.inferFontFormatTag('https://example.com/Font.otf?v=2'), 'OTF');
+  assert.equal(FontPicker.detectFontInputKind(''), 'empty');
+  assert.equal(FontPicker.detectFontInputKind('Manjari'), 'web');
+  assert.equal(FontPicker.detectFontInputKind('https://example.com/a.ttf'), 'url');
+  assert.equal(FontPicker.buildScriptFontValue('ml', FontPicker.CATALOGS.ml[0]), FontPicker.SCRIPTS.ml.fallback);
+  assert.ok(FontPicker.buildScriptFontValue('ml', sulekha).startsWith("'Sulekha', "));
+  assert.equal(FontPicker.buildScriptFontValue('latin', { id: 'latin:lora', cssFamily: 'Lora' }), "'Lora'");
+
+  const store = new Map();
+  const prevStorage = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  try {
+    const mgr = new FontPicker.FontManager();
+    assert.equal(mgr.isDefault('ml'), true);
+    await mgr.selectFont('ml', sulekha);
+    assert.equal(mgr.isDefault('ml'), false);
+    assert.equal(mgr.getActiveFont('ml').id, 'other-sulekha');
+
+    const mgr2 = new FontPicker.FontManager();
+    assert.equal(mgr2.getActiveFont('ml').id, 'other-sulekha');
+    assert.deepEqual(JSON.parse(store.get('aa_fonts_v1')), { ml: 'other-sulekha' });
+
+    const added = await mgr2.addAndSelectCustomInput('ml', 'https://example.com/TestFace.woff2');
+    assert.equal(added.name, 'TestFace');
+    assert.equal(mgr2.getActiveFont('ml').id, added.id);
+    assert.equal(mgr2.removeCustomFont('ml', added.id), true);
+    assert.equal(mgr2.getCustomFonts('ml').length, 0);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(mgr2.isDefault('ml'), true);
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevStorage;
+  }
+});
+
+Promise.all(pendingChecks).then(
+  () => console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`),
+  (err) => {
+    console.error(err);
+    process.exit(1);
+  }
+);

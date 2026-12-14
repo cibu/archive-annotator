@@ -36,6 +36,7 @@ src/
   sources/pagefind_search.js       Lazy dual-shard Pagefind WASM client (exactDiacritics for Indic, diacritic-folding for Latin)
   permalink_v5.js                  Collision-free ?p=~<b64u> v5 multi-archive permalink codec (100% compatible with v1-v4)
   ui/open_url_dialog.js            Open & Annotate Any URL dialog with Google Books mirror resolver
+  ui/font_picker.js                Multi-script font manager & non-occluding picker popover (incl. Sulekha)
 app.js                             Catalog hydration, charts, table/grid views, viewer & cross-pane annotator
 scripts/
   sync_catalog.py                  Refreshes Granthappura base snapshot (catalog_data.js)
