@@ -8430,6 +8430,44 @@ a.retrieval-error-url:hover {
   color: #f3c16c;
 }
 
+.modal-copy-ocr-tag.is-auto {
+  background: color-mix(in srgb, var(--mute) 16%, transparent);
+  color: var(--soft);
+  font-weight: 500;
+}
+
+.modal-copy-btn.is-active .modal-copy-ocr-tag.is-auto {
+  background: rgba(255, 255, 255, 0.18);
+  color: var(--on-accent);
+}
+
+.modal-copy-pp-tag {
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  font-weight: 400;
+  color: var(--mute);
+  font-variant-numeric: tabular-nums;
+}
+
+.modal-copy-btn.is-active .modal-copy-pp-tag {
+  color: color-mix(in srgb, var(--on-accent) 82%, transparent);
+}
+
+.ocr-search-hit.is-fmt {
+  display: inline-block;
+  padding: 0 3px;
+  margin: 0 1px;
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 0.68em;
+  line-height: 1.25;
+  vertical-align: middle;
+}
+
+.ocr-search-hit.is-fmt::after {
+  content: attr(data-fmt);
+}
+
 .modal-copy-q-tag {
   font-family: var(--font-mono);
   font-size: 0.65rem;

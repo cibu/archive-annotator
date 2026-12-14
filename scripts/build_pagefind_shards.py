@@ -51,7 +51,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-BUILDER_VERSION = "1.0.1"
+BUILDER_VERSION = "1.0.2"
 PAGEFIND_VERSION = "1.6.0"
 GPURA_CORPUS_INDEX = "https://beniza.github.io/gpura-corpus/specimen/index.json"
 GPURA_CORPUS_BASE = "https://beniza.github.io/gpura-corpus/specimen/"
@@ -125,13 +125,23 @@ ZWJ_CHILLU_MAP = (
 
 
 def fetch_bytes(url: str, timeout: int = 45, retries: int = 3) -> bytes:
-    """Fetches a URL with polite retries and exponential backoff."""
+    """Fetches a URL with polite retries, backoff, and a bounded total read deadline."""
     last_err = None
+    max_total_s = max(timeout * 2, 90)
     for attempt in range(retries):
         try:
+            started = time.monotonic()
             req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read()
+                chunks = []
+                while True:
+                    chunk = resp.read(262144)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    if time.monotonic() - started > max_total_s:
+                        raise TimeoutError(f"Timed out after {max_total_s}s reading {url}")
+                return b"".join(chunks)
         except (urllib.error.URLError, TimeoutError, OSError) as err:
             last_err = err
             if isinstance(err, urllib.error.HTTPError) and err.code in (400, 403, 404, 410):
@@ -198,7 +208,71 @@ def load_gpura_slug_to_id(repo_root: str) -> dict:
     return out
 
 
-def parse_gpura_tei_pages(tei_xml: str) -> list:
+# Raw pre-normalization Unicode patterns tracked in `data/ocr_chars.json` so
+# searches for invisible format characters and Malayalam encoding variants work
+# even though full-text search indexes strip or fold them.
+OCR_CHAR_PATTERNS = (
+    ("zwnj", re.compile(r"\u200c")),
+    ("zwj", re.compile(r"\u200d")),
+    ("legacyChillu", re.compile(r"[\u0d23\u0d28\u0d30\u0d32\u0d33\u0d15]\u0d4d\u200d")),
+    ("dotReph", re.compile(r"\u0d4e")),
+    ("ntaChillu", re.compile(r"\u0d7b\u0d4d\u0d31")),
+    ("ntaNa", re.compile(r"\u0d28\u0d4d\u0d31")),
+    ("nteVisual", re.compile(r"\u0d7b\u0d46\u0d31")),
+)
+
+
+def record_page_char_hits(pno: int, raw_text: str, char_hits: dict) -> None:
+    """Records total count and matching 1-based page numbers before text normalization."""
+    if not raw_text:
+        return
+    for key, pat in OCR_CHAR_PATTERNS:
+        cnt = len(pat.findall(raw_text))
+        if cnt > 0:
+            bucket = char_hits.get(key)
+            if bucket is None:
+                char_hits[key] = [cnt, pno]
+            else:
+                bucket[0] += cnt
+                if bucket[-1] != pno:
+                    bucket.append(pno)
+
+
+def write_ocr_chars_index(out_path: str, gp_books: list, ia_books: list, scope: str) -> dict:
+    """Writes compact `data/ocr_chars.json` sidecar mapping pattern key -> bookId -> [count, ...pages]."""
+    patterns = {key: {} for key, _ in OCR_CHAR_PATTERNS}
+    indic_count = 0
+    latin_count = 0
+    for is_gp, bk in [(True, b) for b in gp_books] + [(False, b) for b in ia_books]:
+        if bk.get("type") == "manuscript" and bk.get("source") == "ia":
+            continue
+        if is_gp:
+            indic_count += 1
+        else:
+            latin_count += 1
+        bid = str(bk.get("id") or "")
+        hits = bk.get("charHits") or {}
+        if not bid or not hits:
+            continue
+        for key, bucket in hits.items():
+            if key in patterns and isinstance(bucket, list) and len(bucket) >= 2 and bucket[0] > 0:
+                patterns[key][bid] = bucket
+    payload = {
+        "version": 1,
+        "scope": scope,
+        "builtAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "indexedBooks": indic_count + latin_count,
+        "indicBooks": indic_count,
+        "latinBooks": latin_count,
+        "patterns": patterns,
+    }
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+    return payload
+
+
+def parse_gpura_tei_pages(tei_xml: str, char_hits: dict = None) -> list:
     """Mirrors `query_parser.js:parseOcrTeiPages` for Gpura Corpus TEI XML."""
     m = re.search(r"<body\b[^>]*>([\s\S]*?)</body>", tei_xml, re.I)
     body = m.group(1) if m else tei_xml
@@ -218,13 +292,15 @@ def parse_gpura_tei_pages(tei_xml: str) -> list:
         chunk = re.sub(r"</(?:p|ab|head|l|div)>", "\n", chunk, flags=re.I)
         chunk = re.sub(r"<[^>]+>", " ", chunk)
         chunk = html.unescape(chunk)
+        if char_hits is not None:
+            record_page_char_hits(pno, chunk, char_hits)
         cleaned = clean_text_for_index(chunk)
         if cleaned:
             pages.append({"page": pno, "text": cleaned})
     return pages
 
 
-def parse_djvu_xml_pages(xml_bytes: bytes) -> list:
+def parse_djvu_xml_pages(xml_bytes: bytes, char_hits: dict = None) -> list:
     """Extracts 1-based page text from an Internet Archive `_djvu.xml` file."""
     text_str = xml_bytes.decode("utf-8", "replace")
     objs = re.findall(r"<OBJECT\b[^>]*>([\s\S]*?)</OBJECT>", text_str)
@@ -236,7 +312,10 @@ def parse_djvu_xml_pages(xml_bytes: bytes) -> list:
             if words:
                 lines.append(html.unescape(" ".join(words)))
         if lines:
-            cleaned = clean_text_for_index("\n".join(lines))
+            raw_page = "\n".join(lines)
+            if char_hits is not None:
+                record_page_char_hits(idx, raw_page, char_hits)
+            cleaned = clean_text_for_index(raw_page)
             if cleaned:
                 pages.append({"page": idx, "text": cleaned})
     return pages
@@ -278,7 +357,8 @@ def fetch_gpura_book(entry: dict, slug_to_id: dict, cache_dir: str) -> dict:
     tei_raw = fetch_bytes(
         f"{GPURA_CORPUS_BASE}{urllib.parse.quote(corpus_slug)}/{urllib.parse.quote(tei_name)}"
     ).decode("utf-8", "replace")
-    pages = parse_gpura_tei_pages(tei_raw)
+    char_hits = {}
+    pages = parse_gpura_tei_pages(tei_raw, char_hits)
 
     rec = {
         "fingerprint": fp,
@@ -291,6 +371,7 @@ def fetch_gpura_book(entry: dict, slug_to_id: dict, cache_dir: str) -> dict:
         "lang": str(entry.get("language_group") or "ml"),
         "ocrFormat": "tei",
         "pages": pages,
+        "charHits": char_hits,
     }
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     json.dump(rec, open(cache_path, "w", encoding="utf-8"), ensure_ascii=False)
@@ -316,6 +397,7 @@ def fetch_ia_book(item: dict, cache_dir: str) -> dict:
     djvu_txt = next((f["name"] for f in files if str(f.get("name", "")).endswith("_djvu.txt")), None)
 
     pages = []
+    char_hits = {}
     ocr_fmt = "none"
     if hocr_txt and hocr_idx:
         raw_txt = gzip.decompress(
@@ -331,7 +413,9 @@ def fetch_ia_book(item: dict, cache_dir: str) -> dict:
             if isinstance(entry, list) and len(entry) >= 2:
                 s, e = int(entry[0]), int(entry[1])
                 if e > s:
-                    cleaned = clean_text_for_index(raw_txt[s:e])
+                    raw_slice = raw_txt[s:e]
+                    record_page_char_hits(i, raw_slice, char_hits)
+                    cleaned = clean_text_for_index(raw_slice)
                     if cleaned:
                         pages.append({"page": i, "text": cleaned})
         ocr_fmt = "hocr_searchtext"
@@ -340,7 +424,7 @@ def fetch_ia_book(item: dict, cache_dir: str) -> dict:
             f"https://archive.org/download/{urllib.parse.quote(ia_id)}/{urllib.parse.quote(djvu_xml)}",
             timeout=90,
         )
-        pages = parse_djvu_xml_pages(xml_bytes)
+        pages = parse_djvu_xml_pages(xml_bytes, char_hits)
         ocr_fmt = "djvu_xml"
     elif djvu_txt:
         raw_txt = fetch_bytes(
@@ -349,6 +433,7 @@ def fetch_ia_book(item: dict, cache_dir: str) -> dict:
         ).decode("utf-8", "replace")
         parts = raw_txt.split("\f")
         for i, part in enumerate(parts, 1):
+            record_page_char_hits(i, part, char_hits)
             cleaned = clean_text_for_index(part)
             if cleaned:
                 pages.append({"page": i, "text": cleaned})
@@ -359,11 +444,13 @@ def fetch_ia_book(item: dict, cache_dir: str) -> dict:
         "id": f"ia:{ia_id}",
         "slug": ia_id,
         "source": "ia",
+        "type": str(item.get("type") or "book"),
         "title": str(item.get("title") or ia_id),
         "year": str(item.get("year") or "")[:4],
         "lang": str(item.get("lang") or "en"),
         "ocrFormat": ocr_fmt,
         "pages": pages,
+        "charHits": char_hits,
     }
     os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     json.dump(rec, open(cache_path, "w", encoding="utf-8"), ensure_ascii=False)
@@ -583,6 +670,8 @@ def main():
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--pagefind-bin", default="")
     parser.add_argument("--skip-if-unchanged", action="store_true")
+    parser.add_argument("--chars-only", action="store_true", help="Only build data/ocr_chars.json without rebuilding Pagefind shards")
+    parser.add_argument("--chars-out", default="", help="Output path for ocr_chars.json (default: <repo>/data/ocr_chars.json)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
@@ -618,14 +707,15 @@ def main():
             print(f"  IA {i:3d}. {x['sourceId']:45s} | {str(x.get('year')):4s} | {x.get('title','')[:65]}")
         return
 
+    chars_out = args.chars_out or os.path.join(args.repo_root, "data", "ocr_chars.json")
     manifest_path = os.path.join(out_dir, "manifest.json")
-    if args.skip_if_unchanged and os.path.exists(manifest_path):
+    if not args.chars_only and args.skip_if_unchanged and os.path.exists(manifest_path):
         prev = json.load(open(manifest_path, encoding="utf-8"))
-        if prev.get("inputHash") == input_hash:
+        if prev.get("inputHash") == input_hash and os.path.exists(chars_out):
             print(f"Index already up to date (fingerprint {input_hash}); skipping rebuild.")
             return
 
-    pf_bin = ensure_pagefind_binary(args.pagefind_bin, args.cache_dir)
+    pf_bin = "" if args.chars_only else ensure_pagefind_binary(args.pagefind_bin, args.cache_dir)
 
     # Fetch Granthappura Corpus books (parallel + cached)
     t0 = time.time()
@@ -662,6 +752,13 @@ def main():
             if done_n % 15 == 0 or done_n == len(ia_selected):
                 print(f"  IA progress: {done_n}/{len(ia_selected)} ({len(ia_books)} ok, {len(ia_errors)} errors)", flush=True)
     print(f"Loaded {len(ia_books)}/{len(ia_selected)} IA books in {time.time() - t1:.1f}s", flush=True)
+
+    chars_payload = write_ocr_chars_index(chars_out, gp_books, ia_books, args.scope)
+    chars_size = os.path.getsize(chars_out)
+    counts_str = ", ".join(f"{k}={len(v)}" for k, v in chars_payload["patterns"].items())
+    print(f"Wrote {chars_out} ({chars_size:,} bytes; {counts_str})", flush=True)
+    if args.chars_only:
+        return
 
     os.makedirs(out_dir, exist_ok=True)
     shards = []

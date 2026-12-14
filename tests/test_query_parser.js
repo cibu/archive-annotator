@@ -1740,4 +1740,147 @@ assert.equal(blankF.seriesLabel, '');
   assert.equal(P.LANGUAGE_LABELS.tcy, 'Tulu');
 }
 
-console.log(`All ${cases.length + 322} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, and Unicode assertions passed!`);
+// 25. Raw OCR code-point matching, multi-copy OCR ranking, manuscript suppression, and Indic garble tightening
+{
+  // Spec matching, Unicode escape parsing, raw needle resolution, and readable chip labels
+  assert.equal(P.matchOcrCharSpec('\u200c').key, 'zwnj');
+  assert.equal(P.matchOcrCharSpec('U+200C').key, 'zwnj');
+  assert.equal(P.matchOcrCharSpec('\\u200c').key, 'zwnj');
+  assert.equal(P.matchOcrCharSpec('zwnj').key, 'zwnj');
+  assert.equal(P.matchOcrCharSpec('ZWJ').key, 'zwj');
+  assert.equal(P.matchOcrCharSpec('legacy-chillu').key, 'legacyChillu');
+  assert.equal(P.matchOcrCharSpec('ന\u0d4d\u200d').key, 'legacyChillu');
+  assert.equal(P.matchOcrCharSpec('U+0D4E').key, 'dotReph');
+  assert.equal(P.matchOcrCharSpec('ൻ്റ').key, 'ntaChillu');
+  assert.equal(P.matchOcrCharSpec('ന്റ').key, 'ntaNa');
+  assert.equal(P.matchOcrCharSpec('ൻെറ').key, 'nteVisual');
+  assert.equal(P.matchOcrCharSpec('U+200B'), null);
+
+  assert.deepEqual(P.parseUnicodeEscapeToken('U+200B'), { cp: 0x200b, char: '\u200b', hex: '200B' });
+  assert.deepEqual(P.parseUnicodeEscapeToken('\\u0d3a'), { cp: 0x0d3a, char: 'ഺ', hex: '0D3A' });
+  assert.equal(P.parseUnicodeEscapeToken('U+D800'), null);
+
+  assert.equal(P.resolveRawSearchNeedle('U+200C'), '\u200c');
+  assert.equal(P.resolveRawSearchNeedle('ന\u0d4d\u200d'), 'ന\u0d4d\u200d');
+  assert.equal(P.resolveRawSearchNeedle('U+200B'), '\u200b');
+  assert.equal(P.formatKeywordChipLabel('\u200c'), 'ZWNJ [U+200C]');
+  assert.equal(P.formatKeywordChipLabel('U+200B'), 'ZWSP [U+200B]');
+  assert.equal(P.formatKeywordChipLabel('U+0D3A'), 'ഺ [U+0D3A]');
+  assert.equal(P.normalizeSearchText('\u200b'), '');
+  assert.equal(P.matchesPhoneticQuery('\u200b', { pkTokens: ['abc'], plTokens: ['abc'] }), false);
+
+  // Grammar preserves ZWNJ, escapes, and compound tokens without dropping them
+  assert.deepEqual(P.parseWithGrammar('\u200c').keywords, ['\u200c']);
+  assert.deepEqual(P.parseWithGrammar('newton U+200C').keywords, ['newton', 'U+200C']);
+  assert.deepEqual(P.parseWithGrammar('legacy-chillu').keywords, ['legacy-chillu']);
+
+  // findOcrLineMatchRanges resolves escapes/aliases to literal raw needles and matches in lines
+  const zwnjRanges = P.findOcrLineMatchRanges([{ id: 'l1', text: 'അ\u200cവൻ' }], 'U+200C');
+  assert.equal(zwnjRanges.hitCount, 1);
+  assert.deepEqual(zwnjRanges.byLineId.get('l1'), [[1, 2]]);
+  const zwjRanges = P.findOcrLineMatchRanges([{ id: 'l2', text: 'അവ\u0d28\u0d4d\u200d' }], 'zwj');
+  assert.equal(zwjRanges.hitCount, 1);
+  assert.deepEqual(zwjRanges.byLineId.get('l2'), [[4, 5]]);
+  const chilluRanges = P.findOcrLineMatchRanges([{ id: 'l3', text: 'അവ\u0d28\u0d4d\u200d' }], 'legacy-chillu');
+  assert.equal(chilluRanges.hitCount, 1);
+
+  // Manuscript auto-OCR suppression vs. curated manuscript OCR
+  const iaMs = { id: 'ia:ms1', source: 'ia', type: 'manuscript', ocr: { p: 55, s: ['ml'] }, pageCount: 55 };
+  const bsbMs = { id: 'bsb:ms2', source: 'bsb', type: 'manuscript', ocr: { p: 10, s: ['de'] }, pageCount: 10 };
+  const wsMs = { id: 'ws:ms3', source: 'ws', type: 'manuscript', ocr: { p: 55, s: ['ml'] }, pageCount: 55 };
+  const gpMs = { id: '99', source: 'gpura', type: 'manuscript', ocr: { p: 55, s: ['ml'] }, pageCount: 55 };
+  const iaBook = { id: 'ia:bk1', source: 'ia', type: 'book', ocr: { p: 55, s: ['ml'] }, pageCount: 55 };
+  assert.equal(P.isOcrSuppressedForItem(iaMs), true);
+  assert.equal(P.isOcrSuppressedForItem(bsbMs), true);
+  assert.equal(P.isOcrSuppressedForItem(wsMs), false);
+  assert.equal(P.isOcrSuppressedForItem(gpMs), false);
+  assert.equal(P.hasUsableOcr(iaMs), false);
+  assert.equal(P.hasUsableOcr(wsMs), true);
+  assert.equal(P.hasUsableOcr(gpMs), true);
+  assert.equal(P.hasUsableOcr(iaBook), true);
+  assert.equal(P.hasCuratedOcr(gpMs), true);
+  assert.equal(P.hasCuratedOcr(iaBook), false);
+  assert.deepEqual(P.classifyItemOcrBuckets(iaMs), ['none']);
+  assert.ok(P.classifyItemOcrBuckets(wsMs).includes('lot'));
+  assert.ok(P.classifyItemOcrBuckets(gpMs).includes('lot'));
+
+  // Copy ranking prefers curated OCR over bare source priority at equal scan quality
+  const mkCopy = (id, source, extra) => ({
+    id,
+    source,
+    sourceId: id.includes(':') ? id.slice(id.indexOf(':') + 1) : id,
+    title: 'Sample Work',
+    displayTitle: 'Sample Work',
+    year: 1900,
+    pageCount: 100,
+    scanQuality: 'hi',
+    seriesInfo: P.extractSeriesInfo('Sample Work', id),
+    ...extra,
+  });
+  const gpNoOcr = mkCopy('101', 'gpura', {});
+  const wsWithOcr = mkCopy('ws:sample', 'ws', { ocr: { p: 100, s: ['ml'] } });
+  const iaWithOcr = mkCopy('ia:sample', 'ia', { ocr: { p: 100, s: ['ml'] } });
+  const rankedCurated = P.linkEditionCopies([gpNoOcr, wsWithOcr])[0];
+  assert.equal(rankedCurated[0].id, 'ws:sample');
+  // At equal scan quality without curated OCR, source priority keeps gpura ahead of auto-OCR IA
+  const rankedAuto = P.linkEditionCopies([iaWithOcr, gpNoOcr])[0];
+  assert.equal(rankedAuto[0].id, '101');
+
+  // coalesceEditionCopies promotes ocrHitsMap match or preferOcr sibling
+  const linked = [gpNoOcr, iaWithOcr];
+  P.linkEditionCopies(linked);
+  assert.equal(P.coalesceEditionCopies(linked)[0].id, '101');
+  assert.equal(P.coalesceEditionCopies(linked, { preferOcr: true })[0].id, 'ia:sample');
+  const hitsMap = new Map([['ia:sample', { totalHits: 3 }]]);
+  assert.equal(P.coalesceEditionCopies(linked, { ocrHitsMap: hitsMap })[0].id, 'ia:sample');
+
+  // Tighter Indic garble detection drops fragmented palm-leaf auto-OCR and preserves valid Malayalam
+  const palmLines = [
+    '് ടടി പ ലം പിഛ് ക ച ി ധി ട് 4 ി ട്ട ലൂിി ീ ീ ച',
+    'ന യി പിവി എ; നു',
+    'ൊ ീ ാ ് ി',
+  ];
+  const palmCtx = P.analyzeOcrPageScripts(palmLines);
+  assert.equal(P.cleanGarbledOcrLine(palmLines[0], palmCtx).keep, false);
+  assert.equal(P.cleanGarbledOcrLine(palmLines[1], palmCtx).keep, false);
+  assert.equal(P.cleanGarbledOcrLine(palmLines[2], palmCtx).keep, false);
+
+  const validMlLines = [
+    'അത് ആ ഒരു വീട്',
+    'അതു നല്ലതു ആണു്.',
+    'ക\u0d47\u0d3eഴിക്കോട് നഗരം',
+    'ക\u0d46\u0d3eല്ലം, ക\u0d46\u0d57സല്യ',
+  ];
+  const validMlCtx = P.analyzeOcrPageScripts(validMlLines);
+  assert.equal(P.cleanGarbledOcrLine(validMlLines[0], validMlCtx).keep, true);
+  assert.equal(P.cleanGarbledOcrLine(validMlLines[1], validMlCtx).keep, true);
+  assert.equal(P.cleanGarbledOcrLine(validMlLines[2], validMlCtx).keep, true);
+  assert.equal(P.cleanGarbledOcrLine(validMlLines[3], validMlCtx).keep, true);
+  assert.equal(P.cleanGarbledOcrLine('ലൂിി ളൂിി പ്ി', validMlCtx).keep, false);
+
+  // 3-line fragmented palm leaf (2 hidden + 1 trimmed <= 3 letters) wipes the whole page
+  const tinyPalmPage = {
+    width: 1000,
+    height: 300,
+    lines: [
+      { id: 'p1', text: palmLines[0], src: 'ia-ocr' },
+      { id: 'p2', text: palmLines[1], src: 'ia-ocr' },
+      { id: 'p3', text: 'വീട് ് ി ാ', src: 'ia-ocr' },
+    ],
+    regions: [
+      {
+        type: 'paragraph',
+        lines: [
+          { id: 'p1', text: palmLines[0], src: 'ia-ocr' },
+          { id: 'p2', text: palmLines[1], src: 'ia-ocr' },
+          { id: 'p3', text: 'വീട് ് ി ാ', src: 'ia-ocr' },
+        ],
+      },
+    ],
+    sourceCounts: { 'ia-ocr': 3 },
+  };
+  const wiped = P.cleanGarbledOcrPage(tinyPalmPage);
+  assert.equal(wiped.page.lines.length, 0);
+}
+
+console.log(`All ${cases.length + 380} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, and Unicode assertions passed!`);

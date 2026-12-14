@@ -167,7 +167,7 @@
     s = s.replace(/\u0D7B\u0D4D\u0D31/g, '\u0D28\u0D4D\u0D31'); // ൻ്റ -> ന്റ
     s = s.replace(/\u0D4E/g, '\u0D7C'); // ൎ -> ർ
     s = s.replace(/([\u0D15-\u0D39])\u0D57/g, '$1\u0D46\u0D57');
-    s = s.replace(/[\u200C\u200D]/g, '');
+    s = s.replace(/[\u200B-\u200F\uFEFF]/g, '');
     return s.replace(/\s+/g, ' ').trim();
   }
 
@@ -489,7 +489,7 @@
    */
   function matchesPhoneticQuery(rawQuery, profile) {
     const qk = phoneticKey(rawQuery);
-    if (!qk) return true;
+    if (!qk) return !String(rawQuery || '').trim();
     const qTokens = qk.split(' ');
     const qlTokens = phoneticLoose(qk).split(' ');
 
@@ -1103,9 +1103,24 @@
     return clustersOut;
   }
 
+  function hasCuratedOcr(item) {
+    return Boolean(item && item.ocr && (item.source === 'ws' || item.source === 'gpura'));
+  }
+
+  function isOcrSuppressedForItem(item) {
+    return Boolean(
+      item && item.type === 'manuscript' && item.source !== 'ws' && item.source !== 'gpura'
+    );
+  }
+
+  function hasUsableOcr(item) {
+    return Boolean(item && item.ocr && !isOcrSuppressedForItem(item));
+  }
+
   /**
    * Orders the copies of one edition: reachable archives first, then best scan
-   * quality, archive priority, camera-scan ids, OCR availability, and id.
+   * quality, curated/proofread OCR, archive priority, camera-scan ids, usable
+   * OCR availability, and id.
    */
   function compareEditionCopies(a, b) {
     const da = isDegradedSource(a.source) ? 1 : 0;
@@ -1114,14 +1129,17 @@
     const qa = getScanQualityRank(a);
     const qb = getScanQualityRank(b);
     if (qa !== qb) return qa - qb;
+    const ca = hasCuratedOcr(a) ? 0 : 1;
+    const cb = hasCuratedOcr(b) ? 0 : 1;
+    if (ca !== cb) return ca - cb;
     const pa = EDITION_SOURCE_PRIORITY[a.source || 'gpura'] ?? 99;
     const pb = EDITION_SOURCE_PRIORITY[b.source || 'gpura'] ?? 99;
     if (pa !== pb) return pa - pb;
     const sa = PREFERRED_SCRIBE_ID_RE.test(String(a.sourceId || a.id || '')) ? 0 : 1;
     const sb = PREFERRED_SCRIBE_ID_RE.test(String(b.sourceId || b.id || '')) ? 0 : 1;
     if (sa !== sb) return sa - sb;
-    const oa = a.ocr ? 0 : 1;
-    const ob = b.ocr ? 0 : 1;
+    const oa = hasUsableOcr(a) ? 0 : 1;
+    const ob = hasUsableOcr(b) ? 0 : 1;
     if (oa !== ob) return oa - ob;
     return String(a.id).localeCompare(String(b.id));
   }
@@ -1129,12 +1147,15 @@
   /**
    * Collapses any items belonging to the same multi-archive `editionCopies`
    * cluster into one displayed row, picking the highest-priority copy among
-   * the items present in `items` (so filtering to `ml.wikisource.org` surfaces
-   * the Wikisource copy, while unfiltered views show one clean primary row).
+   * the items present in `items`. When `opts.ocrHitsMap` matches a sibling copy,
+   * that copy is promoted; when `opts.preferOcr` is set (active OCR filter), a
+   * copy with usable OCR is preferred over an image-only sibling.
    */
-  function coalesceEditionCopies(items) {
+  function coalesceEditionCopies(items, opts) {
     if (!Array.isArray(items) || items.length <= 1) return Array.isArray(items) ? items.slice() : [];
     const presentIds = new Set(items.map((it) => it && it.id));
+    const ocrHitsMap = opts && opts.ocrHitsMap && opts.ocrHitsMap.size > 0 ? opts.ocrHitsMap : null;
+    const preferOcr = Boolean(opts && opts.preferOcr);
     const emittedClusters = new Set();
     const out = [];
     for (let i = 0; i < items.length; i++) {
@@ -1147,7 +1168,16 @@
       }
       if (emittedClusters.has(cluster)) continue;
       emittedClusters.add(cluster);
-      const best = cluster.find((c) => presentIds.has(c.id)) || it;
+      let best = null;
+      if (ocrHitsMap) {
+        best = cluster.find((c) => presentIds.has(c.id) && ocrHitsMap.has(String(c.id))) || null;
+      }
+      if (!best && preferOcr) {
+        best = cluster.find((c) => presentIds.has(c.id) && hasUsableOcr(c)) || null;
+      }
+      if (!best) {
+        best = cluster.find((c) => presentIds.has(c.id)) || it;
+      }
       out.push(best);
     }
     return out;
@@ -2332,7 +2362,7 @@
   function classifyItemOcrBuckets(item) {
     if (!item) return ['none'];
     const sources = [];
-    if (item.ocr) sources.push({ ocr: item.ocr, pageCount: item.pageCount });
+    if (hasUsableOcr(item)) sources.push({ ocr: item.ocr, pageCount: item.pageCount });
     const copyList = Array.isArray(item.editionCopies)
       ? item.editionCopies
       : Array.isArray(item.copies)
@@ -2341,7 +2371,7 @@
     if (copyList) {
       for (let i = 0; i < copyList.length; i++) {
         const cp = copyList[i];
-        if (cp && cp !== item && cp.ocr) {
+        if (cp && cp !== item && hasUsableOcr(cp)) {
           sources.push({ ocr: cp.ocr, pageCount: cp.pageCount });
         }
       }
@@ -4027,6 +4057,127 @@
     return foldLatinDiacriticsWithMap(str).folded;
   }
 
+  // Pre-normalization Unicode patterns tracked in `data/ocr_chars.json` (mirrors
+  // `scripts/build_pagefind_shards.py:OCR_CHAR_PATTERNS`).
+  const OCR_CHAR_SPECS = Object.freeze([
+    Object.freeze({
+      key: 'zwnj',
+      label: 'ZWNJ [U+200C]',
+      shortTag: 'ZWNJ',
+      needle: '\u200c',
+      aliases: ['\u200c', 'zwnj', 'u+200c', '\\u200c'],
+    }),
+    Object.freeze({
+      key: 'zwj',
+      label: 'ZWJ [U+200D]',
+      shortTag: 'ZWJ',
+      needle: '\u200d',
+      aliases: ['\u200d', 'zwj', 'u+200d', '\\u200d'],
+    }),
+    Object.freeze({
+      key: 'legacyChillu',
+      label: 'Legacy chillu (◌് + ZWJ [U+0D4D U+200D])',
+      shortTag: 'ZWJ chillu',
+      needle: '\u0d4d\u200d',
+      aliases: ['\u0d4d\u200d', 'legacy-chillu', 'zwj-chillu'],
+    }),
+    Object.freeze({
+      key: 'dotReph',
+      label: 'Dot reph ൎ [U+0D4E]',
+      shortTag: 'ൎ',
+      needle: '\u0d4e',
+      aliases: ['\u0d4e', 'u+0d4e', '\\u0d4e'],
+    }),
+    Object.freeze({
+      key: 'ntaChillu',
+      label: 'ൻ്റ [0D7B 0D4D 0D31]',
+      shortTag: 'ൻ്റ',
+      needle: '\u0d7b\u0d4d\u0d31',
+      aliases: ['\u0d7b\u0d4d\u0d31'],
+    }),
+    Object.freeze({
+      key: 'ntaNa',
+      label: 'ന്റ [0D28 0D4D 0D31]',
+      shortTag: 'ന്റ',
+      needle: '\u0d28\u0d4d\u0d31',
+      aliases: ['\u0d28\u0d4d\u0d31'],
+    }),
+    Object.freeze({
+      key: 'nteVisual',
+      label: 'ൻെറ [0D7B 0D46 0D31]',
+      shortTag: 'ൻെറ',
+      needle: '\u0d7b\u0d46\u0d31',
+      aliases: ['\u0d7b\u0d46\u0d31'],
+    }),
+  ]);
+  const LEGACY_CHILLU_SINGLE_RE = /^[\u0d23\u0d28\u0d30\u0d32\u0d33\u0d15]\u0d4d\u200d$/;
+  const FORMAT_CHAR_NAMES = {
+    0x200b: 'ZWSP',
+    0x200c: 'ZWNJ',
+    0x200d: 'ZWJ',
+    0x200e: 'LRM',
+    0x200f: 'RLM',
+    0xfeff: 'BOM',
+  };
+
+  function parseUnicodeEscapeToken(raw) {
+    const m = /^(?:u\+|\\u)([0-9a-f]{4,6})$/i.exec(String(raw || '').trim());
+    if (!m) return null;
+    const cp = parseInt(m[1], 16);
+    if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return null;
+    const hex = cp.toString(16).toUpperCase().padStart(4, '0');
+    return { cp, char: String.fromCodePoint(cp), hex };
+  }
+
+  function matchOcrCharSpec(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return null;
+    const low = s.toLowerCase();
+    for (let i = 0; i < OCR_CHAR_SPECS.length; i++) {
+      const spec = OCR_CHAR_SPECS[i];
+      if (spec.aliases.includes(low) || spec.aliases.includes(s)) return spec;
+    }
+    if (LEGACY_CHILLU_SINGLE_RE.test(s)) {
+      return OCR_CHAR_SPECS.find((sp) => sp.key === 'legacyChillu') || null;
+    }
+    return null;
+  }
+
+  function resolveRawSearchNeedle(raw) {
+    const s = String(raw || '').trim();
+    const spec = matchOcrCharSpec(s);
+    if (spec) return LEGACY_CHILLU_SINGLE_RE.test(s) ? s : spec.needle;
+    const esc = parseUnicodeEscapeToken(s);
+    if (esc) return esc.char;
+    return s;
+  }
+
+  function formatInvisibleCharLabel(ch) {
+    const cp = ch.codePointAt(0);
+    const hex = cp.toString(16).toUpperCase().padStart(4, '0');
+    const name = FORMAT_CHAR_NAMES[cp];
+    return name ? `${name} [U+${hex}]` : `U+${hex}`;
+  }
+
+  function formatKeywordChipLabel(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const spec = matchOcrCharSpec(s);
+    if (spec) return spec.label;
+    const esc = parseUnicodeEscapeToken(s);
+    if (esc) {
+      const name = FORMAT_CHAR_NAMES[esc.cp];
+      if (name || esc.cp < 0x20 || (esc.cp >= 0x7f && esc.cp <= 0x9f)) {
+        return name ? `${name} [U+${esc.hex}]` : `U+${esc.hex}`;
+      }
+      return `${esc.char} [U+${esc.hex}]`;
+    }
+    if (/^[\u200B-\u200F\uFEFF]+$/.test(s)) {
+      return Array.from(s).map(formatInvisibleCharLabel).join(' + ');
+    }
+    return s;
+  }
+
   function expandOcrSearchTerms(rawQuery) {
     const baseList = Array.isArray(rawQuery)
       ? rawQuery.map((q) => String(q || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
@@ -4041,6 +4192,11 @@
     };
     for (let i = 0; i < baseList.length; i++) {
       const q = baseList[i];
+      const resolved = resolveRawSearchNeedle(q);
+      if (resolved !== q) {
+        push(resolved, false);
+        continue;
+      }
       push(q, false);
       if (/[a-z]/i.test(q)) {
         const low = foldLatinDiacritics(q);
@@ -4491,8 +4647,14 @@
     /[\u0966-\u096F\u09E6-\u09EF\u0BE6-\u0BF2\u0C66-\u0C6F\u0CE6-\u0CEF\u0D66-\u0D6F]/g;
   const OCR_PUNCT_INDIC_NUM_RE =
     /^[\u0966-\u096F\u09E6-\u09EF\u0BE6-\u0BEF\u0C66-\u0C6F\u0CE6-\u0CEF\u0D66-\u0D6F]{1,3}[.)\],:]$/;
+  const OCR_INDIC_MARK_G =
+    /[\u093E-\u094D\u09BE-\u09CD\u0A3E-\u0A4D\u0ABE-\u0ACD\u0B3E-\u0B4D\u0BBE-\u0BCD\u0C3E-\u0C4D\u0CBE-\u0CCD\u0D3E-\u0D4D\u0D57]/g;
   const OCR_INDIC_LEADING_MARK_RE =
     /^[\u093E-\u094D\u09BE-\u09CD\u0A3E-\u0A4D\u0ABE-\u0ACD\u0B3E-\u0B4D\u0BBE-\u0BCD\u0C3E-\u0C4D\u0CBE-\u0CCD\u0D3E-\u0D4D\u0D57]/;
+  // Consecutive or conflicting dependent vowel signs (e.g. ലൂിി) and virama + vowel sign.
+  // Allows decomposed Malayalam two-part vowels (◌െ+◌ാ, ◌േ+◌ാ, ◌െ+◌ൗ) and samvruthokaram (◌ു+◌്).
+  const OCR_INDIC_DUP_MATRA_RE =
+    /(?:[\u0D3E-\u0D44\u0D48\u0D4A-\u0D4C\u0D57][\u0D3E-\u0D4C\u0D57]|[\u0D46\u0D47][\u0D3F-\u0D4C]|\u0D4D[\u0D3E-\u0D4C\u0D57]|([\u093E-\u094C\u0BBE-\u0BCC\u0C3E-\u0C4C\u0CBE-\u0CCC])\1|[\u094D\u0BCD\u0C4D\u0CCD][\u093E-\u094C\u0BBE-\u0BCC\u0C3E-\u0C4C\u0CBE-\u0CCC])/;
   const OCR_INDIC_MEDIAL_INDEP_VOWEL_RE =
     /[\u0905-\u0939\u093E-\u094D\u0B85-\u0BB9\u0BBE-\u0BCD\u0C05-\u0C39\u0C3E-\u0C4D\u0C85-\u0CB9\u0CBE-\u0CCD\u0D05-\u0D3A\u0D3E-\u0D4D][\u0905-\u0914\u0B85-\u0B94\u0C05-\u0C14\u0C85-\u0C94\u0D05-\u0D14]/;
   const OCR_INDIC_EDITORIAL_BRACKET_G = /\[[\u0900-\u0DFF\u200C\u200D]{1,4}\]/g;
@@ -4573,11 +4735,15 @@
     if (!core) return { kind: 'punct', score: 0, hardSyms: 0 };
 
     const indicLetters = (tok.match(OCR_INDIC_LETTER_G) || []).length;
+    const indicMarks = (core.match(OCR_INDIC_MARK_G) || []).length;
     const indicDigits = (tok.match(OCR_INDIC_DIGIT_G) || []).length;
     const cyrLetters = (tok.match(OCR_CYRILLIC_G) || []).length;
     const latLetters = (tok.match(OCR_LATIN_LETTER_G) || []).length;
     const otherLetters = (tok.match(OCR_OTHER_SCRIPT_G) || []).length;
     const hardSyms = (tok.match(OCR_HARD_NOISE_SYM_G) || []).length;
+    if (indicLetters === 0 && indicMarks > 0 && latLetters === 0) {
+      return { kind: 'garble', score: 2, hardSyms };
+    }
     const digits = (core.match(/\d/g) || []).length;
     const innerJunkRe = /[()\[\]{}<>\/\\|^~_*•♦■#&$£¥©®§¶«»=+?!:;,%@™]/g;
     // Allow short scholarly bracketed insertions inside Indic words (e.g. இலை[ஞ], செல்லுப்பு[லை]யரும்).
@@ -4587,6 +4753,7 @@
       indicLetters > 0 &&
       (OCR_INDIC_LEADING_MARK_RE.test(core) ||
         OCR_INDIC_MEDIAL_INDEP_VOWEL_RE.test(indicCore) ||
+        OCR_INDIC_DUP_MATRA_RE.test(indicCore) ||
         hasUnmatchedBracket(tok));
 
     // Protect clean Indic / Arabic / Greek / CJK words; let digit-fused or symbol-corrupted
@@ -4785,6 +4952,35 @@
       if (info[i].kind !== 'punct') nonPunctCount++;
     }
     if (!nonPunctCount) nonPunctCount = 1;
+
+    // Drop Indic-only lines heavily shattered into single-letter fragments (typical of
+    // print-trained OCR run on palm leaves or speckles, e.g. "ന യി പിവി എ; നു").
+    const lineIndic = (trimmedRaw.match(OCR_INDIC_LETTER_G) || []).length;
+    const lineLat = (trimmedRaw.match(OCR_LATIN_LETTER_G) || []).length;
+    if (lineIndic >= 3 && lineLat === 0 && nonPunctCount >= 4) {
+      let indicToks = 0;
+      let singleToks = 0;
+      let hasLongClean = false;
+      for (let i = 0; i < n; i++) {
+        const t = info[i].tok;
+        const il = (t.match(OCR_INDIC_LETTER_G) || []).length;
+        const im = (t.match(OCR_INDIC_MARK_G) || []).length;
+        if (il === 0 && im === 0) continue;
+        indicToks++;
+        if (il <= 1) singleToks++;
+        if (info[i].kind === 'strong' && il >= 4) hasLongClean = true;
+      }
+      if (indicToks >= 4) {
+        const avgIndic = lineIndic / indicToks;
+        const singleFrac = singleToks / indicToks;
+        const severeFrag = singleFrac >= 0.7 && indicToks >= 5;
+        const frag = singleFrac >= 0.55 && avgIndic < 1.9;
+        const noisyFrag = garbleCount >= 1 && singleFrac >= 0.45 && avgIndic < 2.2;
+        if (severeFrag || noisyFrag || (frag && !hasLongClean)) {
+          return { keep: false, text: '', trimmed: false };
+        }
+      }
+    }
 
     // Fast path: 0 garbled tokens
     if (garbleCount === 0) {
@@ -5124,7 +5320,24 @@
     const keptNonNumLines = lines.filter(
       (ln) => !OCR_PURE_NUM_RE.test(String(ln.text || '').trim())
     ).length;
-    if (rawNonNumLines >= 8 && keptNonNumLines <= 1 && hiddenLines / rawNonNumLines >= 0.85) {
+    const maxKeptWordLetters = lines.reduce((mx, ln) => {
+      const toks = String(ln.text || '').trim().split(/\s+/);
+      for (let i = 0; i < toks.length; i++) {
+        const cnt =
+          (toks[i].match(OCR_LATIN_LETTER_G) || []).length +
+          (toks[i].match(OCR_INDIC_LETTER_G) || []).length +
+          (toks[i].match(OCR_OTHER_SCRIPT_G) || []).length;
+        if (cnt > mx) mx = cnt;
+      }
+      return mx;
+    }, 0);
+    if (
+      (rawNonNumLines >= 8 && keptNonNumLines <= 1 && hiddenLines / rawNonNumLines >= 0.85) ||
+      (rawNonNumLines >= 3 &&
+        keptNonNumLines <= 1 &&
+        (hiddenLines + trimmedLines) / rawNonNumLines >= 0.75 &&
+        maxKeptWordLetters <= 3)
+    ) {
       hiddenLines += lines.length;
       regions.length = 0;
       lines.length = 0;
@@ -5451,6 +5664,15 @@
     OCR_BUCKET_LABELS,
     classifyItemOcrBuckets,
     matchesOcrFilter,
+    hasCuratedOcr,
+    isOcrSuppressedForItem,
+    hasUsableOcr,
+    OCR_CHAR_SPECS,
+    parseUnicodeEscapeToken,
+    matchOcrCharSpec,
+    resolveRawSearchNeedle,
+    formatInvisibleCharLabel,
+    formatKeywordChipLabel,
     SCAN_QUALITY_DEFS,
     SCAN_QUALITY_LABELS,
     SCAN_QUALITY_SHORT,
