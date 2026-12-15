@@ -86,12 +86,15 @@ def norm_title_key(title: str) -> str:
   return s
 
 
-def load_existing_catalog(path: str) -> tuple[dict[str, dict], dict[tuple, dict]]:
-  """Loads an existing catalog_data.js to preserve Omeka IDs & Media Types."""
+def load_existing_catalog(
+    path: str,
+) -> tuple[dict[str, dict], dict[str, dict], dict[tuple, dict]]:
+  """Loads an existing catalog_data.js to preserve frozen IDs & Media Types."""
+  by_slug: dict[str, dict] = {}
   by_thumb: dict[str, dict] = {}
   by_title_year: dict[tuple, dict] = {}
   if not path or not os.path.isfile(path):
-    return by_thumb, by_title_year
+    return by_slug, by_thumb, by_title_year
 
   with open(path, encoding="utf-8") as f:
     text = f.read()
@@ -99,6 +102,7 @@ def load_existing_catalog(path: str) -> tuple[dict[str, dict], dict[tuple, dict]
   end = text.rindex("}") + 1
   data = json.loads(text[start:end])
   for r in data.get("rows") or []:
+    slug = (r[9] or "").strip() if len(r) > 9 else ""
     rec = {
         "omeka_id": int(r[0]),
         "title": r[1] or "",
@@ -106,13 +110,16 @@ def load_existing_catalog(path: str) -> tuple[dict[str, dict], dict[tuple, dict]
         "type": r[4] or "untyped",
         "lang": r[5] or "und",
         "thumb": r[8] or "",
+        "slug": slug,
     }
+    if slug:
+      by_slug[slug] = rec
     if rec["thumb"]:
       by_thumb[rec["thumb"]] = rec
     tk = (norm_title_key(rec["title"]), rec["year"])
     if tk[0]:
       by_title_year[tk] = rec
-  return by_thumb, by_title_year
+  return by_slug, by_thumb, by_title_year
 
 
 def fetch_beta_all_items(max_workers: int = 4) -> list[dict]:
@@ -260,6 +267,7 @@ def normalize_beta_items(
     item_to_cols: dict[int, list[int]],
     ms_ids: set[int],
     per_ids: set[int],
+    by_slug: dict[str, dict],
     by_thumb: dict[str, dict],
     by_title_year: dict[tuple, dict],
 ) -> tuple[list[list], dict[str, int]]:
@@ -285,7 +293,19 @@ def normalize_beta_items(
   """
   rows = []
   used_ids: set[int] = set()
-  stats = {"matched_thumb": 0, "matched_title": 0, "new_beta_only": 0, "typed": 0}
+  stats = {
+      "matched_slug": 0,
+      "matched_thumb": 0,
+      "matched_title": 0,
+      "new_beta_only": 0,
+      "typed": 0,
+  }
+  # Reserve IDs already owned by a surviving slug so heuristic thumb/title
+  # matches on unrelated items can never steal an existing permalink ID.
+  incoming_slugs = {(it.get("slug") or "").strip() for it in beta_items}
+  reserved_slug_ids = {
+      rec["omeka_id"] for s, rec in by_slug.items() if s and s in incoming_slugs
+  }
 
   # Map collection IDs -> slugs for type inference on brand-new records
   cid_to_slug = {int(k): v["slug"] for k, v in collections_meta.items()}
@@ -310,22 +330,28 @@ def normalize_beta_items(
     cover = (it.get("cover") or "").strip()
     thumb = cover[len(THUMB_PREFIX):] if cover.startswith(THUMB_PREFIX) else cover
 
-    # Match against existing Omeka snapshot to retain production ID & Media Type
+    # Match against existing snapshot by exact slug first so existing permalink
+    # IDs stay frozen even when a title, year, or cover thumbnail is edited.
     legacy = None
-    if thumb and thumb in by_thumb:
+    matched_by_slug = False
+    if slug and slug in by_slug:
+      legacy = by_slug[slug]
+      matched_by_slug = True
+      stats["matched_slug"] += 1
+    elif thumb and thumb in by_thumb and by_thumb[thumb]["omeka_id"] not in reserved_slug_ids:
       legacy = by_thumb[thumb]
       stats["matched_thumb"] += 1
     else:
       tk = (norm_title_key(title), year)
-      if tk[0] and tk in by_title_year:
+      if tk[0] and tk in by_title_year and by_title_year[tk]["omeka_id"] not in reserved_slug_ids:
         legacy = by_title_year[tk]
         stats["matched_title"] += 1
       else:
         stats["new_beta_only"] += 1
 
-    # Preserve production Omeka ID when available (unique); otherwise use beta ID
+    # Preserve existing ID when available (unique); otherwise use deterministic 1000000 + beta_id
     item_id = legacy["omeka_id"] if legacy else (1000000 + beta_id)
-    if item_id in used_ids:
+    if item_id in used_ids or (not matched_by_slug and item_id in reserved_slug_ids):
       item_id = 1000000 + beta_id
     used_ids.add(item_id)
 
@@ -403,7 +429,7 @@ def main() -> None:
   if not args.fetch_api:
     raise SystemExit("Pass --fetch-api to sync from https://gpura.org/api/catalog/")
 
-  by_thumb, by_title_year = load_existing_catalog(args.merge_existing or args.output)
+  by_slug, by_thumb, by_title_year = load_existing_catalog(args.merge_existing or args.output)
   beta_items = fetch_beta_all_items()
   collections_meta, item_to_cols = fetch_beta_collections_map()
   ms_ids, per_ids = fetch_beta_format_sets()
@@ -413,6 +439,7 @@ def main() -> None:
       item_to_cols,
       ms_ids,
       per_ids,
+      by_slug,
       by_thumb,
       by_title_year,
   )

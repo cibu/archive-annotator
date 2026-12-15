@@ -421,11 +421,27 @@
     const host = u.hostname.toLowerCase();
     const path = u.pathname;
 
-    // 2. Granthappura item URLs (open existing local record directly!)
+    // 2. Granthappura item URLs (open existing local record directly, preserving explicit page!)
     if (host === 'gpura.org' || host === 'www.gpura.org' || host === 'beta.gpura.org') {
+      const hashPageMatch = (u.hash || '').match(/^#(?:.*&)?(?:page|pg)=(\d+)(?:&|$)/i);
+      const rawPage = (
+        u.searchParams.get('page') ||
+        u.searchParams.get('pg') ||
+        (hashPageMatch ? hashPageMatch[1] : '')
+      ).trim();
+      const parsedPage = /^\d+$/.test(rawPage) ? parseInt(rawPage, 10) : 0;
+      const pageOpt = parsedPage >= 1 && parsedPage <= 100000 ? { page: parsedPage } : {};
       const mId = path.match(/^\/item\/(\d+)\/?$/);
       if (mId) {
-        return { ok: true, source: 'gpura', sourceId: mId[1], key: mId[1], itemUrl: trimmed, label: 'gpura.org' };
+        return {
+          ok: true,
+          source: 'gpura',
+          sourceId: mId[1],
+          key: mId[1],
+          itemUrl: trimmed,
+          label: 'gpura.org',
+          ...pageOpt,
+        };
       }
       const mSlug = path.match(/^\/items\/([^/]+)\/?$/);
       if (mSlug) {
@@ -437,6 +453,7 @@
           key: '',
           itemUrl: trimmed,
           label: 'gpura.org',
+          ...pageOpt,
         };
       }
     }

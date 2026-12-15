@@ -1437,6 +1437,60 @@ check('v6 permalink extended 8-color palette round-trips while keeping 4-color t
   assert.equal(PermV5.decodeV5Permalink(tok5, Sources).annotations[0].color, 'r');
 });
 
+check('parseExternalUrl preserves explicit page on gpura.org URLs and omits when absent/invalid', () => {
+  const withPage = Sources.parseExternalUrl(
+    'https://gpura.org/items/2025-swargarani-church-silver-jubilee-souvenir/?page=58#reader'
+  );
+  assert.equal(withPage.ok, true);
+  assert.equal(withPage.source, 'gpura');
+  assert.equal(withPage.slug, '2025-swargarani-church-silver-jubilee-souvenir');
+  assert.equal(withPage.page, 58);
+
+  const legacyId = Sources.parseExternalUrl('https://www.gpura.org/item/38871?pg=12');
+  assert.equal(legacyId.ok, true);
+  assert.equal(legacyId.sourceId, '38871');
+  assert.equal(legacyId.page, 12);
+
+  const hashPage = Sources.parseExternalUrl('https://gpura.org/items/foo-bar/#page=7');
+  assert.equal(hashPage.page, 7);
+
+  const explicitOne = Sources.parseExternalUrl('https://gpura.org/items/foo-bar/?page=1');
+  assert.equal(explicitOne.page, 1);
+
+  const noPage = Sources.parseExternalUrl('https://gpura.org/items/foo-bar/#reader');
+  assert.equal('page' in noPage, false);
+
+  const zeroPage = Sources.parseExternalUrl('https://gpura.org/items/foo-bar/?page=0');
+  assert.equal('page' in zeroPage, false);
+
+  const badPage = Sources.parseExternalUrl('https://gpura.org/items/foo-bar/?page=abc');
+  assert.equal('page' in badPage, false);
+
+  const negPage = Sources.parseExternalUrl('https://gpura.org/items/foo-bar/?page=-3');
+  assert.equal('page' in negPage, false);
+});
+
+check('gpura beta-offset permalink tokens decode and round-trip stably', () => {
+  const dec1 = PermV5.decodeDocPermalinkAny('BMBY', { sources: Sources, parser: P });
+  assert.equal(dec1.itemId, '1024620');
+  assert.equal(dec1.source, 'gpura');
+  assert.equal(dec1.page, 1);
+
+  const dec58 = PermV5.decodeDocPermalinkAny('hMBZBg', { sources: Sources, parser: P });
+  assert.equal(dec58.itemId, '1024620');
+  assert.equal(dec58.source, 'gpura');
+  assert.equal(dec58.page, 58);
+
+  assert.equal(
+    PermV5.encodeDocPermalinkAny({ itemId: '1024620', page: 1 }, { sources: Sources, parser: P }),
+    'BMBY'
+  );
+  assert.equal(
+    PermV5.encodeDocPermalinkAny({ itemId: '1024620', page: 58 }, { sources: Sources, parser: P }),
+    'hMBZBg'
+  );
+});
+
 Promise.all(pendingChecks).then(
   () => console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`),
   (err) => {

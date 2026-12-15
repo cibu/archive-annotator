@@ -1,0 +1,113 @@
+name: Sync Granthappura Catalog Metadata
+
+on:
+  schedule:
+    # Daily 02:00 UTC (before the weekly Sunday 03:00 UTC Pagefind shard build)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-catalog
+  cancel-in-progress: false
+
+jobs:
+  sync-catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch latest gpura.org catalog and verify ID stability
+        run: |
+          python3 - <<'PY'
+          import json
+          with open('catalog_data.js', encoding='utf-8') as f:
+            txt = f.read()
+          old = json.loads(txt[txt.index('{'):txt.rindex('}') + 1])
+          old_by_slug = {}
+          old_id_counts = {}
+          for r in old.get('rows') or []:
+            rid = int(r[0])
+            old_id_counts[str(rid)] = old_id_counts.get(str(rid), 0) + 1
+            slug = (r[9] or '').strip() if len(r) > 9 else ''
+            if slug:
+              old_by_slug[slug] = rid
+          with open('/tmp/old_catalog_snapshot.json', 'w', encoding='utf-8') as out:
+            json.dump({
+                'total': len(old.get('rows') or []),
+                'by_slug': old_by_slug,
+                'id_counts': old_id_counts,
+            }, out)
+          PY
+
+          python3 scripts/sync_catalog.py \
+            --fetch-api \
+            --merge-existing catalog_data.js \
+            --output /tmp/catalog_data.new.js
+
+          python3 - <<'PY'
+          import json, shutil
+          snap = json.load(open('/tmp/old_catalog_snapshot.json', encoding='utf-8'))
+          with open('/tmp/catalog_data.new.js', encoding='utf-8') as f:
+            txt = f.read()
+          new = json.loads(txt[txt.index('{'):txt.rindex('}') + 1])
+          rows = new.get('rows') or []
+          if len(rows) < snap['total'] - 50:
+            raise SystemExit(
+                f"Aborting sync: row count dropped sharply from {snap['total']} to {len(rows)}"
+            )
+          new_id_counts = {}
+          old_id_counts = snap.get('id_counts') or {}
+          shifted = []
+          for r in rows:
+            rid = int(r[0])
+            new_id_counts[rid] = new_id_counts.get(rid, 0) + 1
+            slug = (r[9] or '').strip() if len(r) > 9 else ''
+            if slug and slug in snap['by_slug'] and snap['by_slug'][slug] != rid:
+              shifted.append((slug, snap['by_slug'][slug], rid))
+          new_dups = [
+              (rid, old_id_counts.get(str(rid), 0), cnt)
+              for rid, cnt in new_id_counts.items()
+              if cnt > max(1, old_id_counts.get(str(rid), 0))
+          ]
+          if new_dups:
+            raise SystemExit(f"Aborting sync: new duplicate IDs detected: {new_dups[:10]}")
+          if shifted:
+            raise SystemExit(f"Aborting sync: existing slug IDs shifted: {shifted[:10]}")
+          print(f"Verified ID stability: {snap['total']} -> {len(rows)} rows, 0 shifted slugs, 0 new duplicate IDs.")
+          shutil.copyfile('/tmp/catalog_data.new.js', 'catalog_data.js')
+          PY
+
+      - name: Commit updated catalog if rows or metadata changed
+        run: |
+          # Avoid no-op daily commits that only bump syncedAt when rows and collections are identical.
+          CHANGED=$(python3 - <<'PY'
+          import json, subprocess
+          def strip_volatile(txt):
+            d = json.loads(txt[txt.index('{'):txt.rindex('}') + 1])
+            d.pop('syncedAt', None)
+            return d
+          head_txt = subprocess.check_output(['git', 'show', 'HEAD:catalog_data.js'], text=True)
+          cur_txt = open('catalog_data.js', encoding='utf-8').read()
+          print('1' if strip_volatile(head_txt) != strip_volatile(cur_txt) else '0')
+          PY
+          )
+          if [ "$CHANGED" = "1" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add catalog_data.js
+            COUNT=$(python3 -c "import json; t=open('catalog_data.js', encoding='utf-8').read(); print(json.loads(t[t.index('{'):t.rindex('}')+1])['totalCount'])")
+            git commit -m "Sync gpura.org catalog metadata (${COUNT} items)"
+            git push
+          else
+            git checkout -- catalog_data.js
+            echo "No catalog row or collection changes to commit."
+          fi

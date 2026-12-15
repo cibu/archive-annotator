@@ -181,6 +181,14 @@
   let ITEMS = [];
   let ITEMS_BY_ID = new Map();
   let ITEMS_BY_SLUG = new Map();
+  // IDs shipped in the static catalog_data.js bundle (used to append a `&g=<slug>`
+  // fallback only for newer gpura.org items fetched dynamically via sync/API).
+  const STATIC_GPURA_IDS = new Set();
+  const EPHEMERAL_SLUGS = new Map();
+  const INFLIGHT_GPURA_SLUGS = new Map();
+  let idbCatalogHydrated = false;
+  let pendingGpuraDeepLink = null;
+  let pendingDeepLinkSeq = 0;
   let SERIES_MAP_ALL = new Map();
   let TOC_BY_ID = new Map();
   let GPURA_OCR_SUMMARY = new Map();
@@ -1796,6 +1804,111 @@
     ];
   }
 
+  function getGpuraItemBySlug(slug) {
+    if (!slug) return null;
+    return ITEMS_BY_SLUG.get(slug) || EPHEMERAL_SLUGS.get(slug) || null;
+  }
+
+  function clearPendingGpuraDeepLink() {
+    pendingGpuraDeepLink = null;
+    pendingDeepLinkSeq += 1;
+  }
+
+  function isGpuraDeepLink(dl) {
+    return Boolean(
+      dl && (dl.source === 'gpura' || (!dl.source && dl.itemId && /^\d+$/.test(String(dl.itemId))))
+    );
+  }
+
+  /**
+   * Fetches a single gpura.org item by slug (checking cached detail records first),
+   * warms `itemDetailCache` + IndexedDB to avoid a duplicate request on modal open,
+   * and registers the hydrated record in `EPHEMERAL_ITEMS` so it can be viewed and
+   * linked even before `catalog_data.js` or a delta sync includes it.
+   */
+  function fetchAndRegisterGpuraSlug(rawSlug) {
+    const slug = String(rawSlug || '').trim().replace(/^\/+|\/+$/g, '');
+    if (!slug) return Promise.resolve({ item: null, notFound: true });
+    const existing = getGpuraItemBySlug(slug);
+    if (existing) return Promise.resolve({ item: existing, notFound: false });
+    if (INFLIGHT_GPURA_SLUGS.has(slug)) return INFLIGHT_GPURA_SLUGS.get(slug);
+
+    const reqPromise = (async () => {
+      const registerData = (data) => {
+        if (!data || (!data.slug && !data.id)) return null;
+        const canonicalSlug = String(data.slug || slug).trim();
+        const raceHit = getGpuraItemBySlug(canonicalSlug) || getGpuraItemBySlug(slug);
+        if (raceHit) return raceHit;
+        const cacheKey = `v3:${canonicalSlug}`;
+        const wrapped = { _source: 'beta', data };
+        state.itemDetailCache.set(cacheKey, wrapped);
+        idbPut(IDB_STORE_ITEMS, cacheKey, wrapped);
+        const row = betaApiItemToRow(data);
+        if (!row[0]) return null;
+        const item = hydrateRow(row);
+        EPHEMERAL_ITEMS.set(item.id, item);
+        if (item.slug) EPHEMERAL_SLUGS.set(item.slug, item);
+        EPHEMERAL_SLUGS.set(slug, item);
+        return item;
+      };
+
+      try {
+        const cacheKey = `v3:${slug}`;
+        const mem = state.itemDetailCache.get(cacheKey);
+        const cached = mem || (await idbGet(IDB_STORE_ITEMS, cacheKey));
+        if (cached && cached.data && (cached.data.slug || cached.data.id)) {
+          const item = registerData(cached.data);
+          if (item) return { item, notFound: false };
+        }
+      } catch (_) {}
+
+      const apiBase = normalizeGpuraOrigin(CATALOG.betaApiBase || API_BASE_DEFAULT);
+      const url = `${apiBase}/items/${encodeURIComponent(slug)}/`;
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
+      try {
+        const resp = await fetch(url, { signal: ctrl ? ctrl.signal : undefined });
+        if (resp.status === 404) return { item: null, notFound: true };
+        if (!resp.ok) return { item: null, notFound: false };
+        const data = await resp.json();
+        const item = registerData(data);
+        return { item, notFound: !item };
+      } catch (_) {
+        return { item: null, notFound: false };
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    })().finally(() => {
+      INFLIGHT_GPURA_SLUGS.delete(slug);
+    });
+
+    INFLIGHT_GPURA_SLUGS.set(slug, reqPromise);
+    return reqPromise;
+  }
+
+  function retryPendingGpuraDeepLink() {
+    if (!pendingGpuraDeepLink) return false;
+    const { deepLink, opts } = pendingGpuraDeepLink;
+    const targetId =
+      deepLink.itemId !== null && deepLink.itemId !== undefined ? String(deepLink.itemId) : '';
+    const hit =
+      (targetId && getItemById(targetId)) ||
+      (deepLink.slug && getGpuraItemBySlug(deepLink.slug)) ||
+      null;
+    if (!hit) return false;
+    openItemModal(hit.id, deepLink, opts);
+    return true;
+  }
+
+  function finishIdbCatalogHydration() {
+    idbCatalogHydrated = true;
+    retryPendingGpuraDeepLink();
+    if (pendingGpuraDeepLink && pendingGpuraDeepLink.slugFetchFailed) {
+      clearPendingGpuraDeepLink();
+      showToast('Could not load this record from gpura.org right now.');
+    }
+  }
+
   function updateHeaderStatus(syncNote) {
     const uniqueCount = P.coalesceEditionCopies(ITEMS).length;
     const countStr = `${uniqueCount.toLocaleString()} items`;
@@ -1836,23 +1949,39 @@
           updateHeaderStatus('');
           executeFilter(false, { preserveLimit: true });
         }
-        if (!force && cached.refreshedAtMs && Date.now() - cached.refreshedAtMs < SYNC_STALE_MS) {
+        finishIdbCatalogHydration();
+        const needDeltaForDeepLink = Boolean(
+          pendingGpuraDeepLink &&
+            !pendingGpuraDeepLink.deltaChecked &&
+            !pendingGpuraDeepLink.deepLink.slug
+        );
+        if (
+          !force &&
+          !needDeltaForDeepLink &&
+          cached.refreshedAtMs &&
+          Date.now() - cached.refreshedAtMs < SYNC_STALE_MS
+        ) {
           return;
         }
       }
     } catch (_) {}
+    finishIdbCatalogHydration();
 
     const apiBase = normalizeGpuraOrigin(CATALOG.betaApiBase || API_BASE_DEFAULT);
     const knownSlugs = new Set(ITEMS_BY_SLUG.keys());
     const newRows = [];
     const MAX_DELTA_PAGES = 5;
+    const pendingAtStart = pendingGpuraDeepLink;
+    if (pendingAtStart && !pendingAtStart.deltaChecked) {
+      pendingAtStart.deltaChecked = true;
+    }
+    let anySuccess = false;
+    let syncErrorRecorded = false;
 
     state.syncActive = true;
     try {
       let latestAddedSeen = CATALOG.latestAdded || '';
       let reachedKnown = false;
-      let anySuccess = false;
-      let syncErrorRecorded = false;
 
       for (let page = 1; page <= MAX_DELTA_PAGES; page++) {
         const url = `${apiBase}/items/?sort=newest&per_page=100&page=${page}`;
@@ -1950,6 +2079,7 @@
         `Catalog updated (+${newRows.length} new archive ${newRows.length === 1 ? 'item' : 'items'})`
       );
       executeFilter(false, { preserveLimit: true });
+      retryPendingGpuraDeepLink();
     } catch (err) {
       recordRetrievalError({
         source: 'Catalog Sync API',
@@ -1959,6 +2089,17 @@
       updateHeaderStatus('');
     } finally {
       state.syncActive = false;
+      if (
+        anySuccess &&
+        !syncErrorRecorded &&
+        pendingAtStart &&
+        pendingGpuraDeepLink &&
+        pendingGpuraDeepLink.seq === pendingAtStart.seq &&
+        !pendingAtStart.deepLink.slug
+      ) {
+        clearPendingGpuraDeepLink();
+        showToast('Record not found in the archive catalog.');
+      }
     }
   }
 
@@ -2219,7 +2360,14 @@
     return `${location.origin}${location.pathname}${qs ? '?' + qs : ''}`;
   }
 
-  const DOC_LINK_KEYS = ['p', 'item', 'v', 'pg', 'z', 'vp', 'fs', 'ann'];
+  const DOC_LINK_KEYS = ['p', 'item', 'v', 'pg', 'z', 'vp', 'fs', 'ann', 'g'];
+
+  function stripSlugParamFromQs(rawQs) {
+    return String(rawQs || '')
+      .split('&')
+      .filter((seg) => seg && seg !== 'g' && !seg.startsWith('g='))
+      .join('&');
+  }
 
   function buildDocumentPermalinkQs(opts) {
     if (!opts || !opts.itemId) return buildStateParams().toString();
@@ -2227,13 +2375,23 @@
       ? P.encodeDocPermalinkAny(opts)
       : P.encodeDocPermalink(opts);
     if (!token) return buildStateParams().toString();
-    // v6 tokens (`~` with tag 12..14) pack rotation inside and use bare `?~...` (no `p=` or `&rot=`).
+    let qs;
+    // v6 tokens (`~` with tag 12..15) pack rotation inside and use bare `?~...` (no `p=` or `&rot=`).
     if (P.isV6Permalink && P.isV6Permalink(token)) {
-      return token;
+      qs = token;
+    } else {
+      // Legacy v1-v5 tokens keep `?p=<token>` with optional `&rot=90|180|270`.
+      const rot = ScanGeo.normalizeRotation(opts.rotation);
+      qs = rot ? `p=${token}&rot=${rot}` : `p=${token}`;
     }
-    // Legacy v1-v5 tokens keep `?p=<token>` with optional `&rot=90|180|270`.
-    const rot = ScanGeo.normalizeRotation(opts.rotation);
-    return rot ? `p=${token}&rot=${rot}` : `p=${token}`;
+    // Append a slug fallback only for gpura.org items not yet in static catalog_data.js,
+    // so shared links resolve directly via /api/catalog/items/<slug>/ even on a fresh browser
+    // or after >500 newer uploads. Once synced into catalog_data.js, links shrink back.
+    const it = getItemById(opts.itemId);
+    if (it && it.source === 'gpura' && it.slug && !STATIC_GPURA_IDS.has(String(it.id))) {
+      qs += `&g=${encodeURIComponent(it.slug)}`;
+    }
+    return qs;
   }
 
   function buildDocumentPermalink(opts) {
@@ -2287,6 +2445,9 @@
     const force = Boolean(opts && opts.force);
     if (kind === 'catalog') {
       lastCatalogQs = cleanQs;
+      if (!isRestoringFromPopstate) {
+        clearPendingGpuraDeepLink();
+      }
     }
     if (isRestoringFromPopstate && !force) return;
     if (!force && cleanQs === lastCommittedQs) {
@@ -2347,12 +2508,14 @@
 
   function parseDocDeepLink(params, rawQs) {
     const rotParam = params ? ScanGeo.normalizeRotation(parseInt(params.get('rot') || '0', 10)) : 0;
+    const slugParam = params ? String(params.get('g') || '').trim() : '';
+    const attachSlug = (dl) => (dl && slugParam ? Object.assign(dl, { slug: slugParam }) : dl);
     const bareTok = extractBareCompactToken(rawQs);
     if (bareTok && P.decodeDocPermalinkAny) {
       const compact = P.decodeDocPermalinkAny(bareTok);
       if (compact) {
         const rotation = compact.rotation ? ScanGeo.normalizeRotation(compact.rotation) : rotParam;
-        return resolveCatalogDeepLink(Object.assign(compact, { rotation }));
+        return attachSlug(resolveCatalogDeepLink(Object.assign(compact, { rotation })));
       }
     }
     if (!params) return null;
@@ -2363,7 +2526,7 @@
         : P.decodeDocPermalink(rawP);
       if (compact) {
         const rotation = compact.rotation ? ScanGeo.normalizeRotation(compact.rotation) : rotParam;
-        return resolveCatalogDeepLink(Object.assign(compact, { rotation }));
+        return attachSlug(resolveCatalogDeepLink(Object.assign(compact, { rotation })));
       }
     }
     if (!params.has('item')) return null;
@@ -2379,7 +2542,7 @@
     const viewport = P.parseViewportParam(params.get('vp') || '');
     const fullscreen = params.get('fs') === '1';
     const annotations = P.parseAnnotations(params.get('ann') || '');
-    return {
+    return attachSlug({
       itemId,
       source: parsedKey.source,
       sourceId: parsedKey.sourceId,
@@ -2390,7 +2553,63 @@
       fullscreen,
       annotations,
       rotation: rotParam,
-    };
+    });
+  }
+
+  function tryOpenResolvedDeepLink(rawDl, openOpts) {
+    const dl = resolveCatalogDeepLink(rawDl);
+    if (!dl) return { opened: false, needsSync: false };
+    const targetId = dl.itemId !== null && dl.itemId !== undefined ? String(dl.itemId) : '';
+    const directItem = targetId ? getItemById(targetId) : null;
+    if (directItem) {
+      openItemModal(directItem.id, dl, openOpts);
+      return { opened: true, needsSync: false };
+    }
+    if (isGpuraDeepLink(dl)) {
+      if (dl.slug) {
+        const bySlug = getGpuraItemBySlug(dl.slug);
+        if (bySlug) {
+          openItemModal(bySlug.id, dl, openOpts);
+          return { opened: true, needsSync: false };
+        }
+      }
+      const seq = ++pendingDeepLinkSeq;
+      pendingGpuraDeepLink = { deepLink: dl, opts: openOpts || {}, deltaChecked: false, seq };
+      if (dl.slug) {
+        fetchAndRegisterGpuraSlug(dl.slug).then((res) => {
+          if (!pendingGpuraDeepLink || pendingGpuraDeepLink.seq !== seq) return;
+          if (res && res.item) {
+            openItemModal(res.item.id, dl, openOpts);
+            return;
+          }
+          if (res && !res.notFound && !idbCatalogHydrated) {
+            pendingGpuraDeepLink.slugFetchFailed = true;
+            return;
+          }
+          clearPendingGpuraDeepLink();
+          showToast(
+            res && res.notFound
+              ? 'Record not found on gpura.org.'
+              : 'Could not load this record from gpura.org right now.'
+          );
+        });
+        return { opened: false, needsSync: false };
+      }
+      return { opened: false, needsSync: true };
+    }
+    if (dl.source && dl.source !== 'gpura' && dl.sourceId) {
+      const ephem = createOrGetEphemeralItem({
+        source: dl.source,
+        sourceId: dl.sourceId,
+        manifestUrl: Sources.getDefaultManifestUrl(dl.source, dl.sourceId),
+        pdfUrl: dl.source === 'pdf' ? dl.sourceId : '',
+      });
+      if (ephem) {
+        openItemModal(ephem.id, dl, openOpts);
+        return { opened: true, needsSync: false };
+      }
+    }
+    return { opened: false, needsSync: false };
   }
 
   function updateUrlState(opts) {
@@ -2419,6 +2638,7 @@
 
     const params = new URLSearchParams(rawQs);
     const docLink = parseDocDeepLink(params, rawQs);
+    clearPendingGpuraDeepLink();
 
     isRestoringFromPopstate = true;
     try {
@@ -2430,20 +2650,20 @@
           activeViewerControls.applyDeepLinkState
         ) {
           activeViewerControls.applyDeepLinkState(docLink);
-        } else if (ITEMS_BY_ID.has(targetId)) {
-          openItemModal(targetId, { ...docLink, silent: true }, { fromPopstate: true });
-        } else if (docLink.source && docLink.source !== 'gpura' && docLink.sourceId) {
-          const ephem = createOrGetEphemeralItem({
-            source: docLink.source,
-            sourceId: docLink.sourceId,
-            manifestUrl: Sources.getDefaultManifestUrl(docLink.source, docLink.sourceId),
-            pdfUrl: docLink.source === 'pdf' ? docLink.sourceId : '',
-          });
-          if (ephem) {
-            openItemModal(ephem.id, { ...docLink, silent: true }, { fromPopstate: true });
+        } else {
+          const res = tryOpenResolvedDeepLink({ ...docLink, silent: true }, { fromPopstate: true });
+          if (!res.opened) {
+            if (state.modalItemId !== null) {
+              closeModal(false, {
+                fromPopstate: true,
+                skipUrlUpdate: true,
+                keepPendingDeepLink: true,
+              });
+            }
+            if (res.needsSync) {
+              refreshCatalogInBackground(false);
+            }
           }
-        } else if (state.modalItemId !== null) {
-          closeModal(false, { fromPopstate: true, skipUrlUpdate: true });
         }
       } else {
         lastCatalogQs = rawQs;
@@ -17412,25 +17632,55 @@
       if (openUrlDialogCtrl) openUrlDialogCtrl.open(parsed.originalUrl, true);
       return;
     }
+    const effectiveDeepLink =
+      parsed.page > 0 && !(deepLink && deepLink.page)
+        ? Object.assign({}, deepLink || {}, { page: parsed.page })
+        : deepLink;
     if (parsed.source === 'gpura') {
-      if (parsed.sourceId && ITEMS_BY_ID.has(String(parsed.sourceId))) {
-        openItemModal(String(parsed.sourceId), deepLink, opts);
+      if (parsed.sourceId && getItemById(String(parsed.sourceId))) {
+        openItemModal(String(parsed.sourceId), effectiveDeepLink, opts);
         return;
       }
-      if (parsed.slug && ITEMS_BY_SLUG.has(parsed.slug)) {
-        openItemModal(ITEMS_BY_SLUG.get(parsed.slug).id, deepLink, opts);
+      if (parsed.slug) {
+        const bySlug = getGpuraItemBySlug(parsed.slug);
+        if (bySlug) {
+          openItemModal(bySlug.id, effectiveDeepLink, opts);
+          return;
+        }
+        const seq = ++pendingDeepLinkSeq;
+        pendingGpuraDeepLink = {
+          deepLink: Object.assign({ slug: parsed.slug }, effectiveDeepLink || {}),
+          opts: opts || {},
+          deltaChecked: true,
+          seq,
+        };
+        showToast('Loading record from gpura.org…');
+        fetchAndRegisterGpuraSlug(parsed.slug).then((res) => {
+          if (!pendingGpuraDeepLink || pendingGpuraDeepLink.seq !== seq) return;
+          if (res && res.item) {
+            openItemModal(res.item.id, effectiveDeepLink, opts);
+            return;
+          }
+          clearPendingGpuraDeepLink();
+          showToast(
+            res && res.notFound
+              ? 'Record not found on gpura.org.'
+              : 'Could not load record from gpura.org right now.'
+          );
+        });
         return;
       }
       showToast('Record not found in the local catalog.');
       return;
     }
     const item = createOrGetEphemeralItem(parsed);
-    if (item) openItemModal(item.id, deepLink, opts);
+    if (item) openItemModal(item.id, effectiveDeepLink, opts);
   }
 
   function openItemModal(itemId, deepLink, opts = {}) {
     const it = getItemById(itemId);
     if (!it) return;
+    clearPendingGpuraDeepLink();
     hideCoverPeek();
     state.modalItemId = it.id;
     state.itemRetrievalErrors.delete(it.id);
@@ -17763,6 +18013,13 @@
       });
       commitBrowserUrl(initDocQs, { push: true, kind: 'doc' });
     } else {
+      if (isGpura && STATIC_GPURA_IDS.has(String(it.id))) {
+        const curQs = readCurrentUrlQs();
+        const cleanedQs = stripSlugParamFromQs(curQs);
+        if (cleanedQs && cleanedQs !== curQs) {
+          commitBrowserUrl(cleanedQs, { push: false, kind: 'doc', force: true });
+        }
+      }
       syncBackButtons();
     }
     const openModalCard = elModalBackdrop ? elModalBackdrop.querySelector('.item-modal') : null;
@@ -19255,6 +19512,9 @@
   }
 
   function closeModal(restoreFocus = true, opts = {}) {
+    if (!opts.keepPendingDeepLink) {
+      clearPendingGpuraDeepLink();
+    }
     closeSuggestCorrectionDialog(false);
     if (activeViewerControls) {
       activeViewerControls.cleanup();
@@ -19422,8 +19682,9 @@
         <button type="button" class="btn-secondary btn-compact url-paste-action" id="btn-url-paste-go">Find public-domain mirror on Archive.org ↗</button>
       `;
     } else {
+      const pageHint = parsed.page > 0 ? ` · p. ${parsed.page}` : '';
       bar.innerHTML = `
-        <span class="url-paste-note">Archive link detected (${escapeHtml(parsed.label || parsed.source)})</span>
+        <span class="url-paste-note">Archive link detected (${escapeHtml(parsed.label || parsed.source)}${pageHint})</span>
         <button type="button" class="btn-secondary btn-compact url-paste-action" id="btn-url-paste-go">Open &amp; annotate ↗</button>
       `;
     }
@@ -20550,6 +20811,11 @@
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     if (fontManager) fontManager.init();
+    if (Array.isArray(CATALOG && CATALOG.rows)) {
+      for (let i = 0; i < CATALOG.rows.length; i++) {
+        STATIC_GPURA_IDS.add(String(CATALOG.rows[i][0]));
+      }
+    }
     loadCatalogPayload(CATALOG);
     updateHeaderStatus('');
     initTryExamples();
@@ -20637,23 +20903,18 @@
       loadExternalCatalogShard(extShardPromise),
       loadTocIndexShard(tocShardPromise),
     ]);
+    let syncImmediate = false;
     if (pendingDeepLink) {
-      const resolvedDeepLink = resolveCatalogDeepLink(pendingDeepLink);
-      if (resolvedDeepLink && resolvedDeepLink.itemId && ITEMS_BY_ID.has(String(resolvedDeepLink.itemId))) {
-        openItemModal(String(resolvedDeepLink.itemId), resolvedDeepLink, { fromPopstate: true });
-      } else if (resolvedDeepLink && resolvedDeepLink.source && resolvedDeepLink.source !== 'gpura' && resolvedDeepLink.sourceId) {
-        const ephem = createOrGetEphemeralItem({
-          source: resolvedDeepLink.source,
-          sourceId: resolvedDeepLink.sourceId,
-          manifestUrl: Sources.getDefaultManifestUrl(resolvedDeepLink.source, resolvedDeepLink.sourceId),
-          pdfUrl: resolvedDeepLink.source === 'pdf' ? resolvedDeepLink.sourceId : '',
-        });
-        if (ephem) openItemModal(ephem.id, resolvedDeepLink, { fromPopstate: true });
-      }
+      const res = tryOpenResolvedDeepLink(pendingDeepLink, { fromPopstate: true });
+      syncImmediate = res.needsSync;
     }
-    setTimeout(() => {
+    if (syncImmediate) {
       refreshCatalogInBackground(false);
-    }, 350);
+    } else {
+      setTimeout(() => {
+        refreshCatalogInBackground(false);
+      }, 350);
+    }
   }
 
   init();
