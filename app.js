@@ -4761,8 +4761,8 @@
         if (!tags.length) continue;
         const clusterKey =
           Array.isArray(it.editionCopies) && it.editionCopies.length > 1
-            ? it.editionCopies[0].id
-            : it.id;
+            ? it.editionCopies
+            : it;
         withOcrClusters.add(clusterKey);
         for (let ti = 0; ti < tags.length; ti++) {
           const b = ocrSrcByKey.get(tags[ti]);
@@ -5878,9 +5878,20 @@
       })
       .join('');
 
-    const compactCls = spec.facetKey === 'ocr' && entries.length <= 6 ? ' bar-chart-compact' : '';
+    const prevWrap = container.querySelector('.bar-chart-wrap');
+    const prevScroll =
+      prevWrap && container.dataset.lastFacetKey === spec.facetKey ? prevWrap.scrollTop : 0;
+    const compactCls =
+      spec.facetKey === 'ocr' && entries.length <= 6
+        ? ' bar-chart-compact'
+        : spec.facetKey === 'ocrSource'
+          ? ' bar-chart-dense'
+          : '';
+    container.dataset.lastFacetKey = spec.facetKey || '';
     container.innerHTML = `<div class="bar-chart-wrap${compactCls}">${rowsHtml}</div>`;
-    bindScrollOverflowFade(container.querySelector('.bar-chart-wrap'));
+    const newWrap = container.querySelector('.bar-chart-wrap');
+    if (newWrap && prevScroll > 0) newWrap.scrollTop = prevScroll;
+    bindScrollOverflowFade(newWrap);
 
     container.querySelectorAll('.hbar-row').forEach((btn) => {
       const key = btn.dataset.key;
