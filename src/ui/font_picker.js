@@ -34,8 +34,8 @@
   const SMC_CDN = 'https://smc.org.in/downloads/fonts/';
   const BAILEY_CDN = 'https://cdn.jsdelivr.net/gh/cibu/bailey@cccfa46931d0/fonts/ttf/Bailey.ttf';
   const BAILEY_RAW = 'https://raw.githubusercontent.com/cibu/bailey/master/fonts/ttf/Bailey.ttf';
-  const SULEKHA_PAGES = 'https://cibu.github.io/sulekha/fonts/Sulekha.woff2';
-  const SULEKHA_JSDELIVR = 'https://cdn.jsdelivr.net/gh/cibu/sulekha@main/fonts/Sulekha.woff2';
+  const SULEKHA_BASE = 'https://cibu.github.io/sulekha/fonts/';
+  const SULEKHA_JSDELIVR_BASE = 'https://cdn.jsdelivr.net/gh/cibu/sulekha@main/fonts/';
   const VARAMOZHI_PAGES = 'https://cibu.github.io/varamozhi/fonts/';
   const VARAMOZHI_JSDELIVR = 'https://cdn.jsdelivr.net/gh/cibu/varamozhi@main/fonts/';
   const GF_BASE = 'https://fonts.googleapis.com/css2?family=';
@@ -222,8 +222,30 @@
         'Lipi 22',
         TR,
         '',
-        [['400', 'normal', SULEKHA_PAGES]],
-        [SULEKHA_JSDELIVR, VARAMOZHI_PAGES + 'Sulekha.woff2']
+        [['400', 'normal', SULEKHA_BASE + 'Sulekha.woff2']],
+        [SULEKHA_JSDELIVR_BASE + 'Sulekha.woff2', VARAMOZHI_PAGES + 'Sulekha.woff2']
+      ),
+      mkDirect(
+        'other-sulekha-2022',
+        'Sulekha 2022',
+        'Sulekha 2022',
+        G_OPEN,
+        '2022 Reform',
+        RF,
+        '',
+        [['400', 'normal', SULEKHA_BASE + 'Sulekha2022.woff2']],
+        [SULEKHA_JSDELIVR_BASE + 'Sulekha2022.woff2', VARAMOZHI_PAGES + 'Sulekha2022.woff2']
+      ),
+      mkDirect(
+        'other-sulekha-1971',
+        'Sulekha 1971',
+        'Sulekha 1971',
+        G_OPEN,
+        '1971 Reform',
+        RF,
+        '',
+        [['400', 'normal', SULEKHA_BASE + 'Sulekha1971.woff2']],
+        [SULEKHA_JSDELIVR_BASE + 'Sulekha1971.woff2', VARAMOZHI_PAGES + 'Sulekha1971.woff2']
       ),
       mkDirect('other-bailey', 'Bailey', 0, G_OPEN, 'Revival Serif', TR, '', [['400', 'normal', BAILEY_CDN]], [BAILEY_RAW]),
       mkWeb('wf-noto-sans-malayalam', 'Noto Sans Malayalam', G_OPEN, 'Sans', 'ml', 'Noto+Sans+Malayalam:wght@100..900', false),

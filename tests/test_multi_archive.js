@@ -1300,6 +1300,11 @@ check('FontPicker catalog, script tab routing, URL helpers, and persistence', as
   assert.ok(
     sulekha.fallbackUrls.includes('https://cdn.jsdelivr.net/gh/cibu/sulekha@main/fonts/Sulekha.woff2')
   );
+  const sulekha2022 = mlFonts.find((f) => f.id === 'other-sulekha-2022');
+  const sulekha1971 = mlFonts.find((f) => f.id === 'other-sulekha-1971');
+  assert.ok(sulekha2022 && sulekha1971, 'Sulekha 2022 and 1971 must be in Malayalam catalog');
+  assert.equal(sulekha2022.faces[0].url, 'https://cibu.github.io/sulekha/fonts/Sulekha2022.woff2');
+  assert.equal(sulekha1971.faces[0].url, 'https://cibu.github.io/sulekha/fonts/Sulekha1971.woff2');
   for (const f of mlFonts) {
     for (const face of f.faces || []) {
       assert.ok(!face.url.startsWith('./fonts/'), `No local relative font URL: ${face.url}`);
