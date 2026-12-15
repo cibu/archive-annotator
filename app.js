@@ -19255,7 +19255,7 @@
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Side-by-Side OCR, Fonts &amp; Whole-Book Find</h4>
-                <p class="guide-card-desc">When OCR text is available (Granthappura, Wikisource, Internet Archive, and BSB), <strong>OCR text</strong> opens beside the scan with synchronized scrolling, a resizable split, inline <strong>− / +</strong> text sizing (70% to 200%), <strong>Copy OCR</strong>, and <strong>Script</strong> transliteration (Malayalam and ISO 15919). Pick Indic or OCR Latin fonts (including Sulekha) site-wide from the <strong>Font</strong> button in the header or viewer bar. Click <strong>Find</strong> to search across the entire book with <strong>U+</strong> or <strong>മൊഴി</strong>; matching pages automatically open in the thumbnail strip.</p>
+                <p class="guide-card-desc">When OCR text is available (Granthappura, Wikisource, Internet Archive, and BSB), <strong>OCR text</strong> opens beside the scan with synchronized scrolling, a resizable split, inline <strong>− / +</strong> text sizing (70% to 200%), <strong>Copy OCR</strong>, and <strong>Script</strong> transliteration (Malayalam and ISO 15919). Pick Indic or Latin fonts (including Sulekha) site-wide from the <strong>Font</strong> button in the header or viewer bar. Click <strong>Find</strong> to search across the entire book with <strong>U+</strong> or <strong>മൊഴി</strong>; matching pages automatically open in the thumbnail strip.</p>
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Live Address Bar URLs &amp; Back History</h4>

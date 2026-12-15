@@ -1333,7 +1333,7 @@ check('FontPicker catalog, script tab routing, URL helpers, and persistence', as
     FontPicker.detectScriptTabs('', { allScripts: true, itemLang: 'ta' }),
     ['ta', 'ml', 'kn', 'deva', 'te', 'latin']
   );
-  assert.equal(FontPicker.SCRIPTS.latin.label, 'Latin (OCR)');
+  assert.equal(FontPicker.SCRIPTS.latin.label, 'Latin');
 
   assert.deepEqual(
     FontPicker.rewriteGitHubFontUrls('https://github.com/cibu/sulekha/blob/main/fonts/Sulekha.woff2?raw=true'),
@@ -1373,6 +1373,39 @@ check('FontPicker catalog, script tab routing, URL helpers, and persistence', as
     assert.deepEqual(JSON.parse(store.get('aa_fonts_v1')), { ml: 'other-sulekha' });
 
     const added = await mgr2.addAndSelectCustomInput('ml', 'https://example.com/TestFace.woff2');
+    // Verify site-wide Latin CSS variable application across default, custom, and inherit modes.
+    const cssProps = new Map();
+    const prevDoc = globalThis.document;
+    globalThis.document = {
+      documentElement: {
+        style: {
+          setProperty: (k, v) => cssProps.set(k, v),
+          removeProperty: (k) => cssProps.delete(k),
+        },
+        classList: { toggle: () => {} },
+      },
+    };
+    try {
+      const lora = FontPicker.CATALOGS.latin.find((f) => f.id === 'latin:lora');
+      const match = FontPicker.CATALOGS.latin.find((f) => f.id === 'latin:match');
+      const georgia = FontPicker.CATALOGS.latin.find((f) => f.id === 'latin:georgia');
+      mgr2._applyCss('latin', lora);
+      assert.equal(cssProps.get('--ocr-latin-font'), "'Lora'");
+      assert.equal(cssProps.get('--ui-body-latin-font'), "'Lora'");
+      assert.equal(cssProps.get('--ui-title-latin-font'), "'Lora'");
+      assert.equal(cssProps.has('--font-title'), false);
+
+      mgr2._applyCss('latin', match);
+      assert.equal(cssProps.has('--ocr-latin-font'), false);
+      assert.ok(cssProps.get('--font-body').includes('var(--ml-font-family)'));
+      assert.ok(cssProps.get('--font-title').includes('var(--ml-font-family)'));
+      assert.ok(cssProps.get('--ocr-font-family').includes('var(--ml-font-family)'));
+
+      mgr2._applyCss('latin', georgia);
+      assert.equal(cssProps.size, 0, 'returning to default Georgia clears all Latin CSS overrides');
+    } finally {
+      globalThis.document = prevDoc;
+    }
     assert.equal(added.name, 'TestFace');
     assert.equal(mgr2.getActiveFont('ml').id, added.id);
     assert.equal(mgr2.removeCustomFont('ml', added.id), true);

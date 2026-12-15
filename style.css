@@ -70,9 +70,11 @@
   --deva-font-family: 'Noto Serif Devanagari';
   --te-font-family: 'Noto Serif Telugu';
   --ocr-latin-font: Georgia;
+  --ui-title-latin-font: 'Fraunces', Georgia;
+  --ui-body-latin-font: Georgia;
   --ocr-font-family: var(--ocr-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), Georgia, 'Times New Roman', serif;
-  --font-title: 'Fraunces', Georgia, var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), serif;
-  --font-body: Georgia, var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), 'Times New Roman', serif;
+  --font-title: var(--ui-title-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), serif;
+  --font-body: var(--ui-body-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), 'Times New Roman', serif;
   --font-mono: 'Inconsolata', var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* 3-tier semantic radii: 3px controls, 6px cards/modals/popovers, 999px filter pills */

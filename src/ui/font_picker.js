@@ -105,7 +105,7 @@
     }),
     latin: Object.freeze({
       key: 'latin',
-      label: 'Latin (OCR)',
+      label: 'Latin',
       cssVar: '--ocr-latin-font',
       fallback: 'Georgia',
       defaultId: 'latin:georgia',
@@ -592,11 +592,25 @@
       if (scriptKey === 'latin') {
         if (eff.loadMethod === 'inherit') {
           rootStyle.removeProperty('--ocr-latin-font');
+          rootStyle.removeProperty('--ui-body-latin-font');
+          rootStyle.removeProperty('--ui-title-latin-font');
           rootStyle.setProperty('--ocr-font-family', INDIC_FALLBACK_TAIL);
+          rootStyle.setProperty('--font-body', INDIC_FALLBACK_TAIL);
+          rootStyle.setProperty('--font-title', INDIC_FALLBACK_TAIL);
         } else {
           rootStyle.removeProperty('--ocr-font-family');
-          if (eff.id === meta.defaultId) rootStyle.removeProperty('--ocr-latin-font');
-          else rootStyle.setProperty('--ocr-latin-font', buildScriptFontValue('latin', eff));
+          rootStyle.removeProperty('--font-body');
+          rootStyle.removeProperty('--font-title');
+          if (eff.id === meta.defaultId) {
+            rootStyle.removeProperty('--ocr-latin-font');
+            rootStyle.removeProperty('--ui-body-latin-font');
+            rootStyle.removeProperty('--ui-title-latin-font');
+          } else {
+            const latinVal = buildScriptFontValue('latin', eff);
+            rootStyle.setProperty('--ocr-latin-font', latinVal);
+            rootStyle.setProperty('--ui-body-latin-font', latinVal);
+            rootStyle.setProperty('--ui-title-latin-font', latinVal);
+          }
         }
         return;
       }
