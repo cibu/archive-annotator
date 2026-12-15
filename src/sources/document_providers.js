@@ -164,7 +164,7 @@
       pdfFile,
       ocrMeta:
         ocrFiles.pageIndexUrl || ocrFiles.djvuXmlName || ocrFiles.djvuTxtUrl
-          ? { kind: 'ia', id, ...ocrFiles }
+          ? { kind: 'ia', id, ocrEngine: joinMetaVal(md.ocr), ...ocrFiles }
           : null,
       thumbnail: `https://archive.org/services/img/${encodeURIComponent(id)}`,
       itemUrl: `https://archive.org/details/${encodeURIComponent(id)}`,

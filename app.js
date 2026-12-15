@@ -432,7 +432,14 @@
       if (it && !it.ocr) {
         it.ocr = rec;
         changed = true;
-      } else if (it && it.ocr && (Number(rec.p) || 0) > (Number(it.ocr.p) || 0)) {
+      } else if (
+        it &&
+        it.ocr &&
+        ((Number(rec.p) || 0) > (Number(it.ocr.p) || 0) ||
+          (Array.isArray(rec.e) &&
+            rec.e.length > 0 &&
+            (!Array.isArray(it.ocr.e) || it.ocr.e.join(',') !== rec.e.join(','))))
+      ) {
         it.ocr = rec;
         changed = true;
       }
@@ -2278,6 +2285,8 @@
     if (!Array.isArray(f.excludeSources)) f.excludeSources = [];
     if (!Array.isArray(f.ocr)) f.ocr = [];
     if (!Array.isArray(f.excludeOcr)) f.excludeOcr = [];
+    if (!Array.isArray(f.ocrSources)) f.ocrSources = [];
+    if (!Array.isArray(f.excludeOcrSources)) f.excludeOcrSources = [];
     if (!Array.isArray(f.quality)) f.quality = [];
     if (!Array.isArray(f.excludeQuality)) f.excludeQuality = [];
     if (typeof f.pagesMin !== 'number' || Number.isNaN(f.pagesMin)) f.pagesMin = null;
@@ -2315,6 +2324,8 @@
         excludeSources: f.excludeSources,
         ocr: f.ocr,
         excludeOcr: f.excludeOcr,
+        ocrSources: f.ocrSources,
+        excludeOcrSources: f.excludeOcrSources,
         quality: f.quality,
         excludeQuality: f.excludeQuality,
         pagesMin: f.pagesMin,
@@ -2354,6 +2365,8 @@
     'xsrc',
     'ocr',
     'xocr',
+    'ocrsrc',
+    'xocrsrc',
     'qual',
     'xqual',
     'minp',
@@ -2432,6 +2445,15 @@
     const xocrStr = f.excludeOcr.join(',');
     if (xocrStr !== base.excludeOcr.join(',')) {
       params.set('xocr', xocrStr || 'none');
+    }
+
+    const ocrSrcStr = f.ocrSources.join(',');
+    if (ocrSrcStr !== base.ocrSources.join(',')) {
+      params.set('ocrsrc', ocrSrcStr || 'all');
+    }
+    const xocrSrcStr = f.excludeOcrSources.join(',');
+    if (xocrSrcStr !== base.excludeOcrSources.join(',')) {
+      params.set('xocrsrc', xocrSrcStr || 'none');
     }
 
     const qualStr = f.quality.join(',');
@@ -2869,6 +2891,14 @@
       const v = params.get('xocr').trim();
       f.excludeOcr = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     }
+    if (params.has('ocrsrc')) {
+      const v = params.get('ocrsrc').trim();
+      f.ocrSources = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
+    if (params.has('xocrsrc')) {
+      const v = params.get('xocrsrc').trim();
+      f.excludeOcrSources = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
     if (params.has('qual')) {
       const v = params.get('qual').trim();
       f.quality = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -3076,6 +3106,11 @@
     if (ignoreFacet !== 'ocr') {
       if ((f.ocr.length > 0 || f.excludeOcr.length > 0) && P.matchesOcrFilter) {
         if (!P.matchesOcrFilter(item, f.ocr, f.excludeOcr)) return false;
+      }
+    }
+    if (ignoreFacet !== 'ocrSource') {
+      if ((f.ocrSources.length > 0 || f.excludeOcrSources.length > 0) && P.matchesOcrSourceFilter) {
+        if (!P.matchesOcrSourceFilter(item, f.ocrSources, f.excludeOcrSources)) return false;
       }
     }
     if (ignoreFacet !== 'quality') {
@@ -3668,7 +3703,9 @@
 
     const coalesceOpts = {
       ocrHitsMap: ctx.ocrHitsMap,
-      preferOcr: f.ocr.some((k) => k !== 'none'),
+      preferOcr: f.ocr.some((k) => k !== 'none') || f.ocrSources.length > 0,
+      ocrSources: f.ocrSources,
+      excludeOcrSources: f.excludeOcrSources,
     };
     const coalescedMatched = P.coalesceEditionCopies(matched, coalesceOpts);
     const coalescedNonYear = P.coalesceEditionCopies(nonYearMatched, coalesceOpts);
@@ -3852,6 +3889,7 @@
     n += f.languages.length + f.excludeLanguages.length + (f.multilingual ? 1 : 0);
     n += f.sources.length + f.excludeSources.length;
     n += f.ocr.length + f.excludeOcr.length;
+    n += f.ocrSources.length + f.excludeOcrSources.length;
     n += f.quality.length + f.excludeQuality.length;
     n += f.collections.length + f.excludeCollections.length;
     n += f.scripts.length + f.excludeScripts.length;
@@ -4049,6 +4087,32 @@
           f.excludeOcr = f.excludeOcr.filter((x) => x !== exO);
           if (f.ocr.length === 0 && f.excludeOcr.length === 0) {
             state.chartAnchoredFacets.delete('ocr');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
+    if (f.ocrSources.length > 0) {
+      const labels = P.OCR_SOURCE_LABELS || {};
+      const names = f.ocrSources.map((ok) => labels[ok] || ok).join(' + ');
+      addChip('OCR source', names, () => {
+        f.ocrSources = [];
+        if (f.excludeOcrSources.length === 0) state.chartAnchoredFacets.delete('ocrSource');
+        executeFilter(true);
+      });
+    }
+
+    for (const exOs of f.excludeOcrSources) {
+      const labels = P.OCR_SOURCE_LABELS || {};
+      addChip(
+        'Exclude OCR source',
+        labels[exOs] || exOs,
+        () => {
+          f.excludeOcrSources = f.excludeOcrSources.filter((x) => x !== exOs);
+          if (f.ocrSources.length === 0 && f.excludeOcrSources.length === 0) {
+            state.chartAnchoredFacets.delete('ocrSource');
           }
           executeFilter(true);
         },
@@ -4468,6 +4532,10 @@
       state.chartAnchoredFacets.has('ocr') ||
       f.ocr.length > 0 ||
       f.excludeOcr.length > 0;
+    const hasOcrSrcInteract =
+      state.chartAnchoredFacets.has('ocrSource') ||
+      f.ocrSources.length > 0 ||
+      f.excludeOcrSources.length > 0;
     const hasQualityInteract =
       state.chartAnchoredFacets.has('quality') ||
       f.quality.length > 0 ||
@@ -4668,6 +4736,77 @@
               state.chartAnchoredFacets.add('ocr');
             } else {
               state.chartAnchoredFacets.delete('ocr');
+            }
+            executeFilter(true);
+          },
+        });
+      }
+    }
+
+    // 2a-bis2. OCR Source & Technology -> 3-State Brushed Horizontal Bars
+    if (Array.isArray(P.OCR_SOURCE_DEFS) && P.classifyItemOcrSources) {
+      const rawOcrSrcPeer = hasOcrSrcInteract
+        ? computePeerItems('ocrSource')
+        : state.rawMatchedItems || matched;
+      const ocrSrcBuckets = P.OCR_SOURCE_DEFS.map((b) => ({
+        ...b,
+        items: [],
+        seenClusters: new Set(),
+      }));
+      const ocrSrcByKey = new Map(ocrSrcBuckets.map((b) => [b.key, b]));
+      const withOcrClusters = new Set();
+      for (let i = 0; i < rawOcrSrcPeer.length; i++) {
+        const it = rawOcrSrcPeer[i];
+        const tags = P.classifyItemOcrSources(it);
+        if (!tags.length) continue;
+        const clusterKey =
+          Array.isArray(it.editionCopies) && it.editionCopies.length > 1
+            ? it.editionCopies[0].id
+            : it.id;
+        withOcrClusters.add(clusterKey);
+        for (let ti = 0; ti < tags.length; ti++) {
+          const b = ocrSrcByKey.get(tags[ti]);
+          if (b && !b.seenClusters.has(clusterKey)) {
+            b.seenClusters.add(clusterKey);
+            b.items.push(it);
+          }
+        }
+      }
+      const visibleOcrSrcBuckets = ocrSrcBuckets.filter(
+        (b) =>
+          b.items.length > 0 ||
+          f.ocrSources.includes(b.key) ||
+          f.excludeOcrSources.includes(b.key)
+      );
+      if (hasOcrSrcInteract || visibleOcrSrcBuckets.length >= 2) {
+        const hasPositiveOcr = f.ocr.some((k) => k !== 'none');
+        specs.push({
+          facetKey: 'ocrSource',
+          title: 'OCR Source',
+          widget: 'bars',
+          priority: hasOcrSrcInteract ? 0 : hasPositiveOcr ? 0.5 : 2.32,
+          hint: withOcrClusters.size > 0 ? `${withOcrClusters.size.toLocaleString()} with OCR` : '',
+          total: withOcrClusters.size || matched.length,
+          entries: visibleOcrSrcBuckets.map((b) => ({
+            key: b.key,
+            label: b.label,
+            desc: b.desc,
+            groupLabel: b.groupLabel,
+            value: b.items.length,
+            items: b.items,
+            color: b.color,
+            state: f.ocrSources.includes(b.key)
+              ? 'selected'
+              : f.excludeOcrSources.includes(b.key)
+                ? 'excluded'
+                : 'neutral',
+          })),
+          onClick: (srcKey) => {
+            cycleThreeStateList(f.ocrSources, f.excludeOcrSources, srcKey);
+            if (f.ocrSources.length > 0 || f.excludeOcrSources.length > 0) {
+              state.chartAnchoredFacets.add('ocrSource');
+            } else {
+              state.chartAnchoredFacets.delete('ocrSource');
             }
             executeFilter(true);
           },
@@ -4921,7 +5060,17 @@
     return specs;
   }
 
-  const THREE_STATE_FACETS = new Set(['type', 'lang', 'source', 'ocr', 'quality', 'collection', 'author', 'script']);
+  const THREE_STATE_FACETS = new Set([
+    'type',
+    'lang',
+    'source',
+    'ocr',
+    'ocrSource',
+    'quality',
+    'collection',
+    'author',
+    'script',
+  ]);
 
   function formatFacetActionCue(itemState, isThreeState) {
     if (!isThreeState) {
@@ -5693,8 +5842,17 @@
     const hasSpans = spec.widget === 'author' && entries.some((e) => e.span);
     const entryByKey = new Map(entries.map((e) => [e.key, e]));
 
+    const distinctGroups = new Set(entries.map((e) => e.groupLabel).filter(Boolean));
+    const showGroupLabels = distinctGroups.size >= 2;
+    let lastGroup = '';
+
     const rowsHtml = entries
       .map((e) => {
+        let groupHeader = '';
+        if (showGroupLabels && e.groupLabel && e.groupLabel !== lastGroup) {
+          lastGroup = e.groupLabel;
+          groupHeader = `<div class="hbar-group-label" role="presentation">${escapeHtml(e.groupLabel)}</div>`;
+        }
         const pct = Math.max(3, Math.round((e.value / maxVal) * 100));
         const cls = [
           'hbar-row',
@@ -5709,7 +5867,7 @@
           : '';
         const cue = formatFacetActionCue(e.state, Boolean(spec.isThreeState));
         const descNote = e.desc ? ` · ${e.desc}` : '';
-        return `
+        return `${groupHeader}
           <button type="button" class="${cls}" data-key="${escapeHtml(e.key)}" title="${escapeHtml(e.label)}${escapeHtml(descNote)} (${e.value.toLocaleString()} items${e.span ? ', ' + e.span : ''}) · ${cue}">
             <span class="hbar-label">${formatScriptHtml(e.label)}</span>
             <span class="hbar-track"><span class="hbar-fill" style="width:${pct}%;background:${e.color}"></span></span>
@@ -6156,6 +6314,8 @@
         (f.excludeSources && f.excludeSources.length) ||
         (f.ocr && f.ocr.length) ||
         (f.excludeOcr && f.excludeOcr.length) ||
+        (f.ocrSources && f.ocrSources.length) ||
+        (f.excludeOcrSources && f.excludeOcrSources.length) ||
         (f.quality && f.quality.length) ||
         (f.excludeQuality && f.excludeQuality.length) ||
         (f.collections && f.collections.length) ||
@@ -7913,6 +8073,9 @@
     ai: 'Vision LLM line-crop fallback (model not listed in corpus feed)',
     tesseract: 'Tesseract OCR only',
     reviewed: 'Checked line by line by an AI model',
+    'ia-ocr': 'Internet Archive (auto-OCR)',
+    wikisource: 'Wikisource (proofread)',
+    hocr: 'Archive hOCR',
   };
   // Corpus region type -> text style in the pane (anything else reads as a paragraph)
   const OCR_REGION_CLASSES = {
@@ -8109,6 +8272,13 @@
         bySlug.forEach((val, sl) => {
           if (val === cid && sl !== cid) matchedSlugs.push(sl);
         });
+        const rawSources = ent && ent.sources && typeof ent.sources === 'object' ? ent.sources : null;
+        const engList = rawSources
+          ? Object.entries(rawSources)
+              .filter(([k, cnt]) => String(k || '').trim() && Number(cnt) > 0)
+              .sort((a, b) => Number(b[1]) - Number(a[1]))
+              .map(([k]) => String(k).trim().toLowerCase())
+          : [];
         for (let mi = 0; mi < matchedSlugs.length; mi++) {
           const sl = matchedSlugs[mi];
           const it = ITEMS_BY_SLUG.get(sl);
@@ -8117,7 +8287,9 @@
             (it && Array.isArray(it.langs) && it.langs.filter((x) => x && x !== 'und').length
               ? it.langs.filter((x) => x && x !== 'und')
               : ['ml']);
-          liveSummary[sl] = tot > pgs ? { p: pgs, t: tot, s: langs } : { p: pgs, s: langs };
+          const sumRec = tot > pgs ? { p: pgs, s: langs, t: tot } : { p: pgs, s: langs };
+          if (engList.length) sumRec.e = engList;
+          liveSummary[sl] = sumRec;
         }
       }
       if (applyGpuraOcrSummary(liveSummary)) {
@@ -17143,10 +17315,16 @@
     const total = entries.reduce((sum, [, n]) => sum + n, 0);
     const showPct = Boolean(opts && opts.showPct) && entries.length > 1;
     const interactive = Boolean(opts && opts.interactive);
+    const providerLabel = String((opts && opts.providerLabel) || '').trim();
     const html = entries
       .map(([key, n]) => {
-        const label = OCR_SOURCE_SHORT_LABELS[key] || OCR_SOURCE_LABELS[key] || key;
-        const fullLabel = OCR_SOURCE_LABELS[key] || '';
+        const isGenericProviderKey = key === 'ia-ocr' || key === 'wikisource' || key === 'hocr';
+        const label =
+          (isGenericProviderKey && providerLabel) ||
+          OCR_SOURCE_SHORT_LABELS[key] ||
+          OCR_SOURCE_LABELS[key] ||
+          key;
+        const fullLabel = isGenericProviderKey ? '' : OCR_SOURCE_LABELS[key] || '';
         let text = label;
         if (entries.length > 1) {
           if (!showPct) {
@@ -17187,7 +17365,10 @@
     if (!metaGrid) return;
     const corpusEntry =
       info.corpusId && ocrIndexReady && ocrIndexReady.byId ? ocrIndexReady.byId.get(info.corpusId) : null;
-    const pageInfo = formatOcrSourceCounts(info.pageSourceCounts, { interactive: Boolean(info.corpusId) });
+    const pageInfo = formatOcrSourceCounts(info.pageSourceCounts, {
+      interactive: Boolean(info.corpusId),
+      providerLabel: info.providerLabel || '',
+    });
     const bookInfo = corpusEntry ? formatOcrSourceCounts(corpusEntry.sources, { showPct: true }) : null;
     const fmtLines = (n) => `${n.toLocaleString()} ${n === 1 ? 'line' : 'lines'}`;
 
@@ -17765,13 +17946,18 @@
                   : '';
               const ppHint = copy.pageCount ? ` (${copy.pageCount.toLocaleString()} pp)` : '';
               const qHint = qFull ? ` · ${qFull}` : '';
+              const engNames =
+                copy.ocr && Array.isArray(copy.ocr.e) && P.OCR_ENGINE_LABELS
+                  ? copy.ocr.e.map((ek) => P.OCR_ENGINE_LABELS[ek] || ek).filter(Boolean)
+                  : [];
+              const engSuffix = engNames.length ? ` (${engNames.join(', ')})` : '';
               const ocrHint =
                 ocrTier === 'curated'
                   ? sc === 'ws'
                     ? ' · proofread OCR'
-                    : ' · curated OCR'
+                    : ` · curated OCR${engSuffix}`
                   : ocrTier === 'auto'
-                    ? ' · auto-OCR'
+                    ? ` · auto-OCR${engSuffix}`
                     : copy.ocr && P.isOcrSuppressedForItem && P.isOcrSuppressedForItem(copy)
                       ? ' · auto-OCR hidden'
                       : ' · no OCR';
@@ -17799,7 +17985,7 @@
       ) {
         return null;
       }
-      const sib = target.editionCopies.find(
+      const eligibleSibs = target.editionCopies.filter(
         (cp) =>
           cp &&
           cp.id !== target.id &&
@@ -17808,11 +17994,22 @@
           P.hasUsableOcr(cp) &&
           cp.pageCount === target.pageCount
       );
+      const activeOcrSrc = (state.filter && state.filter.ocrSources) || [];
+      const exclOcrSrc = (state.filter && state.filter.excludeOcrSources) || [];
+      const sib =
+        ((activeOcrSrc.length || exclOcrSrc.length) && P.matchesOcrSourceFilter
+          ? eligibleSibs.find((cp) => P.matchesOcrSourceFilter(cp, activeOcrSrc, exclOcrSrc))
+          : null) || eligibleSibs[0];
       if (!sib) return null;
       const sibSrc = sib.source || 'gpura';
       const trustTier = sibSrc === 'ws' ? 'proofread' : sibSrc === 'gpura' ? 'curated' : 'auto';
       const tierLabel = sibSrc === 'ws' ? 'proofread OCR' : sibSrc === 'gpura' ? 'curated OCR' : 'auto-OCR';
-      const sourceLabel = `${tierLabel} (from ${getSourceFacetLabel(sibSrc)} copy)`;
+      const sibEngs =
+        sib.ocr && Array.isArray(sib.ocr.e) && P.OCR_ENGINE_LABELS
+          ? sib.ocr.e.map((ek) => P.OCR_ENGINE_LABELS[ek] || ek).filter(Boolean)
+          : [];
+      const sibEngTag = sibEngs.length ? ` · ${sibEngs.join(', ')}` : '';
+      const sourceLabel = `${tierLabel}${sibEngTag} (from ${getSourceFacetLabel(sibSrc)} copy)`;
       let innerPromise = null;
       let fullTextPromise = null;
       const ensureInner = () => {
@@ -18455,7 +18652,13 @@
           }
 
           const suppressAutoOcr = Boolean(P.isOcrSuppressedForItem && P.isOcrSuppressedForItem(it));
-          const nativeOcrProvider = ext.ocrMeta ? OcrProviders.createExternalOcrProvider(ext.ocrMeta) : null;
+          const ocrMetaWithEngines =
+            ext.ocrMeta && it.ocr && Array.isArray(it.ocr.e) && it.ocr.e.length
+              ? { ...ext.ocrMeta, ocrEngines: it.ocr.e }
+              : ext.ocrMeta;
+          const nativeOcrProvider = ocrMetaWithEngines
+            ? OcrProviders.createExternalOcrProvider(ocrMetaWithEngines)
+            : null;
           const ocrProvider = nativeOcrProvider || createSiblingOcrProvider(it);
           renderDocumentViewer(viewerSlot, {
             itemId: it.id,
@@ -19150,6 +19353,7 @@
               <span class="guide-tag">Languages</span>
               <span class="guide-tag">Sources</span>
               <span class="guide-tag">OCR</span>
+              <span class="guide-tag">OCR Source</span>
               <span class="guide-tag">Scan Quality</span>
               <span class="guide-tag">Collections</span>
               <span class="guide-tag">Top Authors</span>

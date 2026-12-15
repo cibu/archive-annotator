@@ -1156,6 +1156,9 @@
     const presentIds = new Set(items.map((it) => it && it.id));
     const ocrHitsMap = opts && opts.ocrHitsMap && opts.ocrHitsMap.size > 0 ? opts.ocrHitsMap : null;
     const preferOcr = Boolean(opts && opts.preferOcr);
+    const ocrSrcSel = opts && Array.isArray(opts.ocrSources) ? opts.ocrSources : [];
+    const ocrSrcExc = opts && Array.isArray(opts.excludeOcrSources) ? opts.excludeOcrSources : [];
+    const hasOcrSrcPref = ocrSrcSel.length > 0 || ocrSrcExc.length > 0;
     const emittedClusters = new Set();
     const out = [];
     for (let i = 0; i < items.length; i++) {
@@ -1171,6 +1174,15 @@
       let best = null;
       if (ocrHitsMap) {
         best = cluster.find((c) => presentIds.has(c.id) && ocrHitsMap.has(String(c.id))) || null;
+      }
+      if (!best && hasOcrSrcPref) {
+        best =
+          cluster.find(
+            (c) =>
+              presentIds.has(c.id) &&
+              hasUsableOcr(c) &&
+              matchesSingleCopyOcrSource(classifyCopyOcrSources(c), ocrSrcSel, ocrSrcExc)
+          ) || null;
       }
       if (!best && preferOcr) {
         best = cluster.find((c) => presentIds.has(c.id) && hasUsableOcr(c)) || null;
@@ -1294,6 +1306,8 @@
       excludeSources: [],
       ocr: [],
       excludeOcr: [],
+      ocrSources: [],
+      excludeOcrSources: [],
       quality: [],
       excludeQuality: [],
       pagesMin: null,
@@ -1933,6 +1947,75 @@
       });
     }
 
+    // OCR source & engine filters (explicit `ocr:`/`ocrsrc:` tokens and unambiguous phrases)
+    const ocrSrcPrefixAliases = {
+      'gpura-corpus': 'gpura-corpus',
+      gpuracorpus: 'gpura-corpus',
+      corpus: 'gpura-corpus',
+      'ia-auto': 'ia-auto',
+      ia: 'ia-auto',
+      archive: 'ia-auto',
+      'archive.org': 'ia-auto',
+      'auto-ocr': 'ia-auto',
+      auto: 'ia-auto',
+      ws: 'ws',
+      wikisource: 'ws',
+      proofread: 'ws',
+      bsb: 'bsb',
+      hocr: 'bsb',
+      tesseract: 'tesseract',
+      tess: 'tesseract',
+      abbyy: 'abbyy',
+      finereader: 'abbyy',
+      gpura: 'gpura',
+      granthappura: 'gpura',
+      sarvam: 'sarvam',
+      ai: 'ai',
+      llm: 'ai',
+      reviewed: 'reviewed',
+      gcv: 'gcv',
+      google: 'gcv',
+    };
+    consumePattern(
+      state,
+      /(?:(?<=^|\s)(-)?(?:ocrsrc|ocr):([a-z0-9._-]+)(?=$|\s|[.,;!?]))/gi,
+      (_full, neg, rawVal) => {
+        const mapped = ocrSrcPrefixAliases[String(rawVal || '').toLowerCase()];
+        if (!mapped) return false;
+        const target = neg ? result.excludeOcrSources : result.ocrSources;
+        if (!target.includes(mapped)) target.push(mapped);
+      }
+    );
+
+    const ocrSourceMatchers = [
+      { code: 'sarvam', pat: /(?:sarvam(?:\s+ai)?\s+(?:vision(?:\s+ocr)?|ocr))/gi },
+      { code: 'tesseract', pat: /(?:tesseract(?:\s+ocr)?)/gi },
+      { code: 'abbyy', pat: /(?:abbyy(?:\s+finereader)?(?:\s+ocr)?|finereader(?:\s+ocr)?)/gi },
+      { code: 'gcv', pat: /(?:google\s+cloud\s+vision(?:\s+ocr)?)/gi },
+      { code: 'gpura-corpus', pat: /(?:gpura\s+corpus(?:\s+ocr)?)/gi },
+      { code: 'gpura', pat: /(?:granthappura\s+ocr|gpura(?:'s)?\s+(?:own\s+)?ocr)/gi },
+      { code: 'ia-auto', pat: /(?:(?:archive\.org|internet\s+archive|ia)\s+(?:auto[-\s]?ocr|ocr)|auto[-\s]?ocr)/gi },
+      { code: 'ws', pat: /(?:wikisource\s+(?:proofread\s+)?ocr|proofread\s+ocr)/gi },
+      { code: 'bsb', pat: /(?:bsb(?:\s+munich)?\s+(?:hocr|ocr)|mdz\s+hocr)/gi },
+      { code: 'ai', pat: /(?:vision\s+llm(?:\s+(?:fallback|ocr))?)/gi },
+      { code: 'reviewed', pat: /(?:ai[-\s]?reviewed(?:\s+ocr)?)/gi },
+    ];
+    for (const { code, pat } of ocrSourceMatchers) {
+      const negOcrSrcPat = new RegExp(
+        `(?:(?<=^|\\s)(?:non[-\\s]+|(?:no|not|except|excluding|without)\\s+)${pat.source}(?=$|\\s|[.,;!?]))`,
+        'gi'
+      );
+      consumePattern(state, negOcrSrcPat, () => {
+        if (!result.excludeOcrSources.includes(code)) result.excludeOcrSources.push(code);
+      });
+    }
+    for (const { code, pat } of ocrSourceMatchers) {
+      const posOcrSrcPat = new RegExp(`(?:(?<=^|\\s)${pat.source}(?=$|\\s|[.,;!?]))`, 'gi');
+      consumePattern(state, posOcrSrcPat, () => {
+        if (!result.ocrSources.includes(code)) result.ocrSources.push(code);
+      });
+    }
+
     // Language negations (run before curated collections so "non-Malayalam ..." is preserved)
     const langMatchers = [
       { code: 'ml', pat: /\b(?:malayalam|malayala|മലയാളം|മലയാള)\b/gi },
@@ -2455,6 +2538,224 @@
       }
     }
     return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // OCR Source & Technology Classification (2-axis: Origin x Technology)
+  // -------------------------------------------------------------------------
+
+  const OCR_SOURCE_ORIGIN_KEYS = new Set(['gpura-corpus', 'ia-auto', 'ws', 'bsb']);
+  const OCR_SOURCE_TECH_KEYS = new Set(['tesseract', 'abbyy', 'gpura', 'sarvam', 'ai', 'reviewed', 'gcv']);
+
+  const OCR_SOURCE_DEFS = [
+    {
+      key: 'gpura-corpus',
+      label: 'Gpura Corpus',
+      desc: 'Line-aligned OCR from Granthappura / Gpura Corpus',
+      color: 'var(--chart-1)',
+      group: 'origin',
+      groupLabel: 'By source',
+    },
+    {
+      key: 'ia-auto',
+      label: 'archive.org auto-OCR',
+      desc: 'Automatic OCR generated by Internet Archive',
+      color: 'var(--chart-2)',
+      group: 'origin',
+      groupLabel: 'By source',
+    },
+    {
+      key: 'ws',
+      label: 'Wikisource (proofread)',
+      desc: 'Human-proofread text from Wikisource',
+      color: 'var(--chart-4)',
+      group: 'origin',
+      groupLabel: 'By source',
+    },
+    {
+      key: 'bsb',
+      label: 'BSB Munich hOCR',
+      desc: 'Bavarian State Library per-page hOCR',
+      color: 'var(--chart-6)',
+      group: 'origin',
+      groupLabel: 'By source',
+    },
+    {
+      key: 'tesseract',
+      label: 'Tesseract',
+      desc: 'Tesseract OCR on archive.org and Gpura Corpus',
+      color: 'var(--chart-3)',
+      group: 'tech',
+      groupLabel: 'By technology',
+    },
+    {
+      key: 'abbyy',
+      label: 'ABBYY FineReader',
+      desc: 'ABBYY FineReader OCR on archive.org',
+      color: 'var(--chart-5)',
+      group: 'tech',
+      groupLabel: 'By technology',
+    },
+    {
+      key: 'gpura',
+      label: 'Granthappura OCR',
+      desc: "Granthappura's own machine OCR in Gpura Corpus",
+      color: 'var(--chart-1)',
+      group: 'tech',
+      groupLabel: 'By technology',
+    },
+    {
+      key: 'sarvam',
+      label: 'Sarvam Vision',
+      desc: 'Sarvam AI Vision OCR in Gpura Corpus',
+      color: 'var(--saff)',
+      group: 'tech',
+      groupLabel: 'By technology',
+    },
+    {
+      key: 'ai',
+      label: 'Vision LLM',
+      desc: 'Vision LLM line-crop fallback in Gpura Corpus',
+      color: 'var(--chart-6)',
+      group: 'tech',
+      groupLabel: 'By technology',
+    },
+    {
+      key: 'reviewed',
+      label: 'AI-reviewed',
+      desc: 'Line-by-line AI-checked text in Gpura Corpus',
+      color: 'var(--teal)',
+      group: 'tech',
+      groupLabel: 'By technology',
+    },
+    {
+      key: 'gcv',
+      label: 'Google Cloud Vision',
+      desc: 'Google Cloud Vision OCR on archive.org',
+      color: 'var(--chart-4)',
+      group: 'tech',
+      groupLabel: 'By technology',
+    },
+  ];
+
+  const OCR_SOURCE_LABELS = Object.fromEntries(OCR_SOURCE_DEFS.map((d) => [d.key, d.label]));
+  const OCR_ENGINE_LABELS = {
+    tesseract: 'Tesseract',
+    abbyy: 'ABBYY FineReader',
+    gpura: 'Granthappura OCR',
+    sarvam: 'Sarvam Vision',
+    ai: 'Vision LLM',
+    reviewed: 'AI-reviewed',
+    gcv: 'Google Cloud Vision',
+  };
+
+  /**
+   * Returns OCR source and technology tags for a single catalog copy (ignoring siblings).
+   * Example: an IA Tesseract book -> ['ia-auto', 'tesseract'];
+   *          a Gpura Corpus book with Sarvam + Tesseract lines -> ['gpura-corpus', 'sarvam', 'tesseract'].
+   */
+  function classifyCopyOcrSources(copy) {
+    if (!hasUsableOcr(copy)) return [];
+    const out = [];
+    const add = (k) => {
+      if (k && !out.includes(k)) out.push(k);
+    };
+    const src = String(copy.source || 'gpura').toLowerCase();
+    if (src === 'gpura') add('gpura-corpus');
+    else if (src === 'ia') add('ia-auto');
+    else if (src === 'ws') add('ws');
+    else if (src === 'bsb') add('bsb');
+
+    const engs = copy.ocr && Array.isArray(copy.ocr.e) ? copy.ocr.e : [];
+    for (let i = 0; i < engs.length; i++) {
+      const ek = String(engs[i] || '').trim().toLowerCase();
+      if (ek) add(ek);
+    }
+    return out;
+  }
+
+  /**
+   * Returns effective OCR source tags for an item: its own tags if it has usable
+   * OCR, otherwise the union of tags from its usable-OCR edition siblings.
+   */
+  function classifyItemOcrSources(item) {
+    if (!item) return [];
+    if (hasUsableOcr(item)) return classifyCopyOcrSources(item);
+    const copyList = Array.isArray(item.editionCopies)
+      ? item.editionCopies
+      : Array.isArray(item.copies)
+        ? item.copies
+        : null;
+    if (!copyList) return [];
+    const out = [];
+    for (let i = 0; i < copyList.length; i++) {
+      const cp = copyList[i];
+      if (!cp || cp === item || !hasUsableOcr(cp)) continue;
+      const tags = classifyCopyOcrSources(cp);
+      for (let ti = 0; ti < tags.length; ti++) {
+        if (!out.includes(tags[ti])) out.push(tags[ti]);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Evaluates 3-state OCR Source filter against one copy's tags:
+   * OR within Origin, OR within Technology, AND across Origin and Technology.
+   */
+  function matchesSingleCopyOcrSource(tags, sel, exc) {
+    if (!Array.isArray(tags) || !tags.length) return !sel.length;
+    if (exc.length > 0 && tags.some((t) => exc.includes(t))) {
+      return false;
+    }
+    if (sel.length > 0) {
+      const origSel = sel.filter((k) => OCR_SOURCE_ORIGIN_KEYS.has(k));
+      const techSel = sel.filter((k) => OCR_SOURCE_TECH_KEYS.has(k));
+      const otherSel = sel.filter(
+        (k) => !OCR_SOURCE_ORIGIN_KEYS.has(k) && !OCR_SOURCE_TECH_KEYS.has(k)
+      );
+      if (origSel.length > 0 && !tags.some((t) => origSel.includes(t))) {
+        return false;
+      }
+      if (techSel.length > 0 && !tags.some((t) => techSel.includes(t))) {
+        return false;
+      }
+      if (otherSel.length > 0 && !tags.some((t) => otherSel.includes(t))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Evaluates 3-state OCR Source filtering per copy so cross-axis selections
+   * (e.g. `archive.org auto-OCR` + `Tesseract`) must co-occur on the same copy
+   * rather than falsely combining unrelated sibling copies.
+   */
+  function matchesOcrSourceFilter(item, selected, excluded) {
+    const sel = Array.isArray(selected) ? selected : [];
+    const exc = Array.isArray(excluded) ? excluded : [];
+    if (!sel.length && !exc.length) return true;
+    if (!item) return false;
+
+    if (hasUsableOcr(item)) {
+      return matchesSingleCopyOcrSource(classifyCopyOcrSources(item), sel, exc);
+    }
+
+    const copyList = Array.isArray(item.editionCopies)
+      ? item.editionCopies
+      : Array.isArray(item.copies)
+        ? item.copies
+        : null;
+    const usableSibs = copyList
+      ? copyList.filter((cp) => cp && cp !== item && hasUsableOcr(cp))
+      : [];
+    if (!usableSibs.length) {
+      return sel.length === 0;
+    }
+    return usableSibs.some((cp) =>
+      matchesSingleCopyOcrSource(classifyCopyOcrSources(cp), sel, exc)
+    );
   }
 
   // -------------------------------------------------------------------------
@@ -6135,6 +6436,12 @@
     OCR_BUCKET_LABELS,
     classifyItemOcrBuckets,
     matchesOcrFilter,
+    OCR_SOURCE_DEFS,
+    OCR_SOURCE_LABELS,
+    OCR_ENGINE_LABELS,
+    classifyCopyOcrSources,
+    classifyItemOcrSources,
+    matchesOcrSourceFilter,
     hasCuratedOcr,
     isOcrSuppressedForItem,
     hasUsableOcr,

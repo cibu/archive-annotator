@@ -1591,6 +1591,117 @@ check('UI surface-budget guardrails hold for masthead, search bar, and viewer to
   assert.ok(!appSrc.includes('id="doc-back-annot-pdf"'), 'redundant Annotate PDF footer button removed');
 });
 
+check('OCR Source classification, 2-axis filtering, per-copy isolation, and copy promotion', () => {
+  const gpSarvam = { id: '38871', source: 'gpura', type: 'book', ocr: { p: 163, s: ['ml'], e: ['sarvam', 'tesseract', 'ai'] } };
+  const iaTess = { id: 'ia:tess1', source: 'ia', type: 'book', ocr: { p: 200, s: ['ml'], e: ['tesseract'] } };
+  const iaAbbyy = { id: 'ia:abb1', source: 'ia', type: 'book', ocr: { p: 180, s: ['en'], e: ['abbyy'] } };
+  const iaMs = { id: 'ia:ms1', source: 'ia', type: 'manuscript', ocr: { p: 50, s: ['ml'], e: ['tesseract'] } };
+  const wsCopy = { id: 'ws:w1', source: 'ws', type: 'book', ocr: { p: 120, s: ['ml'] } };
+  const bsbCopy = { id: 'bsb:b1', source: 'bsb', type: 'book', ocr: { p: 300, s: ['en'] } };
+  const imgOnly = { id: '99999', source: 'gpura', type: 'book', ocr: null };
+
+  assert.deepEqual(P.classifyCopyOcrSources(gpSarvam), ['gpura-corpus', 'sarvam', 'tesseract', 'ai']);
+  assert.deepEqual(P.classifyCopyOcrSources(iaTess), ['ia-auto', 'tesseract']);
+  assert.deepEqual(P.classifyCopyOcrSources(iaAbbyy), ['ia-auto', 'abbyy']);
+  assert.deepEqual(P.classifyCopyOcrSources(iaMs), []);
+  assert.deepEqual(P.classifyCopyOcrSources(wsCopy), ['ws']);
+  assert.deepEqual(P.classifyCopyOcrSources(bsbCopy), ['bsb']);
+  assert.deepEqual(P.classifyCopyOcrSources(imgOnly), []);
+
+  // Cross-axis AND: archive.org auto-OCR + Tesseract matches iaTess, not gpSarvam or iaAbbyy
+  assert.equal(P.matchesOcrSourceFilter(iaTess, ['ia-auto', 'tesseract'], []), true);
+  assert.equal(P.matchesOcrSourceFilter(gpSarvam, ['ia-auto', 'tesseract'], []), false);
+  assert.equal(P.matchesOcrSourceFilter(iaAbbyy, ['ia-auto', 'tesseract'], []), false);
+
+  // Intra-axis OR: Sarvam Vision OR ABBYY matches both gpSarvam and iaAbbyy
+  assert.equal(P.matchesOcrSourceFilter(gpSarvam, ['sarvam', 'abbyy'], []), true);
+  assert.equal(P.matchesOcrSourceFilter(iaAbbyy, ['sarvam', 'abbyy'], []), true);
+  assert.equal(P.matchesOcrSourceFilter(iaTess, ['sarvam', 'abbyy'], []), false);
+
+  // Per-copy isolation: a gpura scan with a gpura+tesseract sibling AND an ia+abbyy sibling
+  // must NOT falsely match cross-axis `ia-auto` + `tesseract`!
+  const gpNoOcr = { id: '12345', source: 'gpura', type: 'book', ocr: null };
+  const cluster = [gpNoOcr, gpSarvam, iaAbbyy];
+  gpNoOcr.editionCopies = cluster;
+  gpSarvam.editionCopies = cluster;
+  iaAbbyy.editionCopies = cluster;
+  assert.equal(P.matchesOcrSourceFilter(gpNoOcr, ['ia-auto', 'tesseract'], []), false);
+  assert.equal(P.matchesOcrSourceFilter(gpNoOcr, ['ia-auto', 'abbyy'], []), true);
+  assert.equal(P.matchesOcrSourceFilter(gpNoOcr, ['gpura-corpus', 'sarvam'], []), true);
+
+  // Exclusions keep an edition when a non-excluded OCR sibling survives, and exclude when only excluded OCR exists
+  const wsIaCluster = [wsCopy, iaTess];
+  wsCopy.editionCopies = wsIaCluster;
+  iaTess.editionCopies = wsIaCluster;
+  assert.equal(P.matchesOcrSourceFilter(wsCopy, [], ['ia-auto']), true);
+  assert.equal(P.matchesOcrSourceFilter(iaTess, [], ['ia-auto']), false);
+  assert.equal(P.matchesOcrSourceFilter(imgOnly, [], ['ia-auto']), true);
+  const gpOnlyIaSib = { id: '54321', source: 'gpura', type: 'book', ocr: null };
+  gpOnlyIaSib.editionCopies = [gpOnlyIaSib, iaTess];
+  assert.equal(P.matchesOcrSourceFilter(gpOnlyIaSib, [], ['ia-auto']), false);
+
+  // coalesceEditionCopies promotes the copy matching opts.ocrSources over default priority
+  const coalescedIa = P.coalesceEditionCopies([wsCopy, iaTess], {
+    preferOcr: true,
+    ocrSources: ['ia-auto'],
+  });
+  assert.equal(coalescedIa.length, 1);
+  assert.equal(coalescedIa[0].id, 'ia:tess1');
+
+  // Grammar parsing: explicit prefixes and unambiguous phrases, while bare "sarvam" stays keyword
+  const pSarvam = P.parseWithGrammar('ocr:sarvam');
+  assert.deepEqual(pSarvam.ocrSources, ['sarvam']);
+  assert.deepEqual(pSarvam.keywords, []);
+
+  const pNegIa = P.parseWithGrammar('malayalam books without archive.org auto-ocr');
+  assert.deepEqual(pNegIa.excludeOcrSources, ['ia-auto']);
+  assert.deepEqual(pNegIa.languages, ['ml']);
+
+  const pAbbyy = P.parseWithGrammar('abbyy finereader');
+  assert.deepEqual(pAbbyy.ocrSources, ['abbyy']);
+
+  const pBareSarvam = P.parseWithGrammar('sarvam');
+  assert.deepEqual(pBareSarvam.ocrSources, []);
+  assert.deepEqual(pBareSarvam.keywords, ['sarvam']);
+
+  // IA external OCR provider formats engine labels cleanly
+  const tessProv = Ocr.createExternalOcrProvider({
+    kind: 'ia',
+    id: 'test1',
+    ocrEngine: 'tesseract 5.3.0-6-g76ae',
+  });
+  assert.equal(tessProv.sourceLabel, 'Internet Archive auto-OCR (Tesseract)');
+  const abbyyProv = Ocr.createExternalOcrProvider({
+    kind: 'ia',
+    id: 'test2',
+    ocrEngines: ['abbyy'],
+  });
+  assert.equal(abbyyProv.sourceLabel, 'Internet Archive auto-OCR (ABBYY FineReader)');
+  const fallbackProv = Ocr.createExternalOcrProvider({
+    kind: 'ia',
+    id: 'test3',
+    ocrEngine: 'tesseract 5.3.0: language not currently OCRable',
+  });
+  assert.equal(fallbackProv.sourceLabel, 'Internet Archive (auto-OCR)');
+
+  // Real data/external_catalog.json has OCR engine tags populated
+  const extData = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', 'data', 'external_catalog.json'), 'utf8')
+  );
+  const sarvamSlugs = Object.keys(extData.gpuraOcr || {}).filter((k) =>
+    ((extData.gpuraOcr[k] && extData.gpuraOcr[k].e) || []).includes('sarvam')
+  );
+  assert.ok(sarvamSlugs.length >= 8, `expected >= 8 Sarvam books in gpuraOcr, got ${sarvamSlugs.length}`);
+  const iaTessCount = (extData.items || []).filter(
+    (x) => x.source === 'ia' && x.ocr && Array.isArray(x.ocr.e) && x.ocr.e.includes('tesseract')
+  ).length;
+  const iaAbbyyCount = (extData.items || []).filter(
+    (x) => x.source === 'ia' && x.ocr && Array.isArray(x.ocr.e) && x.ocr.e.includes('abbyy')
+  ).length;
+  assert.ok(iaTessCount >= 1500, `expected >= 1500 IA Tesseract items, got ${iaTessCount}`);
+  assert.ok(iaAbbyyCount >= 1500, `expected >= 1500 IA ABBYY items, got ${iaAbbyyCount}`);
+});
+
 Promise.all(pendingChecks).then(
   () => console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`),
   (err) => {

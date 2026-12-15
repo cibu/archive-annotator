@@ -565,9 +565,28 @@
         return p;
       };
 
+      const formatIaSourceLabel = () => {
+        const raw = String(ocrMeta.ocrEngine || '').toLowerCase();
+        const engs = Array.isArray(ocrMeta.ocrEngines) ? ocrMeta.ocrEngines : [];
+        if (raw && !raw.includes('not currently ocrable')) {
+          if (raw.includes('google') && raw.includes('vision')) {
+            return 'Internet Archive auto-OCR (Google Cloud Vision)';
+          }
+          if (raw.includes('tesseract')) return 'Internet Archive auto-OCR (Tesseract)';
+          if (raw.includes('abbyy') || raw.includes('finereader')) {
+            return 'Internet Archive auto-OCR (ABBYY FineReader)';
+          }
+        }
+        if (engs.includes('gcv')) return 'Internet Archive auto-OCR (Google Cloud Vision)';
+        if (engs.includes('tesseract')) return 'Internet Archive auto-OCR (Tesseract)';
+        if (engs.includes('abbyy')) return 'Internet Archive auto-OCR (ABBYY FineReader)';
+        return 'Internet Archive (auto-OCR)';
+      };
+      const iaSourceLabel = formatIaSourceLabel();
+
       return {
         id: cacheKey,
-        sourceLabel: 'Internet Archive (auto-OCR)',
+        sourceLabel: iaSourceLabel,
         trustTier: 'auto',
         defaultExpanded: false,
         supportsExactSeq: Boolean(hasHocrIndex),
@@ -597,7 +616,7 @@
               pagesByCanvas,
               textCanvases,
               textCanvasSet: new Set(textCanvases),
-              sourceLabel: 'Internet Archive (auto-OCR)',
+              sourceLabel: iaSourceLabel,
               trustTier: 'auto',
             };
           })();

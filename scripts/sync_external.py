@@ -1985,8 +1985,22 @@ def backfill_ia_metadata(items: list[dict], filter_substr: str = "", seed_keys: 
   return pp_filled, ocr_cleared, ocr_synced
 
 
+def classify_ia_ocr_engine(raw_ocr: str) -> str:
+  """Maps an Internet Archive `ocr` metadata string to a canonical engine key."""
+  rl = str(raw_ocr or "").strip().lower()
+  if not rl or "not currently ocrable" in rl:
+    return ""
+  if "google" in rl and "vision" in rl:
+    return "gcv"
+  if "tesseract" in rl:
+    return "tesseract"
+  if "abbyy" in rl or "finereader" in rl:
+    return "abbyy"
+  return ""
+
+
 def extract_ia_ocr_meta(doc: dict, langs: list[str], page_count: int | None) -> dict | None:
-  """Extracts compact OCR metadata `{p, s, f?}` from an IA Solr doc."""
+  """Extracts compact OCR metadata `{p, s, e?, f?}` from an IA Solr doc."""
   fmts = doc.get("format") or []
   if isinstance(fmts, str):
     fmts = [fmts]
@@ -1995,7 +2009,9 @@ def extract_ia_ocr_meta(doc: dict, langs: list[str], page_count: int | None) -> 
   params = str(doc.get("ocr_parameters") or "")
   if is_ia_ocr_script_mismatched(params, doc.get("ocr_detected_script")):
     return None
-  engine = str(doc.get("ocr") or "").lower()
+  raw_engine = str(doc.get("ocr") or "")
+  engine = raw_engine.lower()
+  eng_key = classify_ia_ocr_engine(raw_engine)
   det_script = str(doc.get("ocr_detected_script") or "")
   det_lang = str(doc.get("ocr_detected_lang") or "").lower()
   ocr_langs: list[str] = []
@@ -2021,11 +2037,14 @@ def extract_ia_ocr_meta(doc: dict, langs: list[str], page_count: int | None) -> 
       if not ocr_langs:
         ocr_langs = [IA_NATIVE_SCRIPTS[det_script]] if det_script in IA_NATIVE_SCRIPTS else ["en"]
   p = page_count or 0
-  return {"p": p, "s": ocr_langs, "f": 1} if p == 0 else {"p": p, "s": ocr_langs}
+  meta: dict = {"p": p, "s": ocr_langs, "f": 1} if p == 0 else {"p": p, "s": ocr_langs}
+  if eng_key:
+    meta["e"] = [eng_key]
+  return meta
 
 
 def fetch_gpura_ocr_summary() -> dict[str, dict]:
-  """Fetches compact Granthappura Corpus OCR page/language metadata keyed by gpura slug."""
+  """Fetches compact Granthappura Corpus OCR page/language/engine metadata keyed by gpura slug."""
   try:
     corpus = fetch_json("https://beniza.github.io/gpura-corpus/specimen/index.json", timeout=20)
   except Exception as exc:
@@ -2061,6 +2080,14 @@ def fetch_gpura_ocr_summary() -> dict[str, dict]:
     entry: dict = {"p": pages, "s": s_codes}
     if tot and tot != pages:
       entry["t"] = tot
+    srcs_map = c.get("sources") if isinstance(c.get("sources"), dict) else {}
+    engines = [
+        str(k).strip().lower()
+        for k, cnt in sorted(srcs_map.items(), key=lambda kv: -(int(kv[1]) if kv[1] else 0))
+        if str(k).strip() and (int(cnt) if cnt else 0) > 0
+    ]
+    if engines:
+      entry["e"] = engines
     out[slug] = entry
   return out
 
