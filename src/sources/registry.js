@@ -343,14 +343,37 @@
 
   /**
    * Formats a clean bibliographic citation tailored to the item's source archive.
+   * When `opts.page` is a positive integer, includes `, p. N`. Includes up to
+   * three authors (or `et al.` beyond three) plus optional UB Tübingen
+   * shelfmark, DOI, and URN when present.
    */
-  function formatCitation(item) {
+  function formatCitation(item, opts) {
     if (!item) return '';
     const link = getArchiveLink(item);
-    const author = Array.isArray(item.authors) && item.authors[0] ? `${item.authors[0]}. ` : '';
+    const authors = Array.isArray(item.authors)
+      ? item.authors.map((a) => String(a || '').trim()).filter(Boolean)
+      : [];
+    let author = '';
+    if (authors.length === 1) {
+      author = `${authors[0]}. `;
+    } else if (authors.length === 2) {
+      author = `${authors[0]} & ${authors[1]}. `;
+    } else if (authors.length === 3) {
+      author = `${authors[0]}, ${authors[1]} & ${authors[2]}. `;
+    } else if (authors.length > 3) {
+      author = `${authors[0]}, ${authors[1]}, ${authors[2]} et al. `;
+    }
     const yearPart = item.year ? ` (${item.year})` : '';
     const title = item.displayTitle || item.title || item.sourceId || '';
-    return `${author}${title}${yearPart}. ${link.name}, ${link.url}`;
+    const rawPage = opts && opts.page !== undefined ? Number(opts.page) : 0;
+    const pageNum = Number.isFinite(rawPage) && rawPage >= 1 ? Math.floor(rawPage) : 0;
+    const pagePart = pageNum > 0 ? `, p. ${pageNum}` : '';
+    const ids = [];
+    if (item.tueId) ids.push(`UB Tübingen ${item.tueId}`);
+    if (item.doi) ids.push(`DOI: ${item.doi}`);
+    if (item.urn) ids.push(`URN: ${item.urn}`);
+    const idPart = ids.length ? ` (${ids.join('; ')})` : '';
+    return `${author}${title}${yearPart}${pagePart}. ${link.name}${idPart}, ${link.url}`;
   }
 
   /**

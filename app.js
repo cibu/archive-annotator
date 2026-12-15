@@ -17,6 +17,7 @@
   const fontManager = FontPicker
     ? new FontPicker.FontManager({
         onApply: () => {
+          syncSiteFontTriggers();
           if (activeViewerControls && activeViewerControls.onFontChange) {
             activeViewerControls.onFontChange();
           }
@@ -41,6 +42,11 @@
   const STORAGE_KEY_THEME = 'gpura_theme';
   const STORAGE_KEY_OCR_PANE = 'gpura_ocr_pane_v1';
   const STORAGE_KEY_OCR_SPLIT = 'gpura_ocr_split_v1';
+  const STORAGE_KEY_OCR_FONT_SCALE = 'aa_ocr_font_scale_v1';
+  const STORAGE_KEY_STRIP_OPEN = 'aa_strip_open_v1';
+  const OCR_FONT_SCALE_MIN = 70;
+  const OCR_FONT_SCALE_MAX = 200;
+  const OCR_FONT_SCALE_STEP = 10;
   const STORAGE_KEY_BOOK_VIEWS = 'gpura_book_views_v1';
   const STORAGE_KEY_MOZHI_ANNOT = 'gpura_mozhi_annot_v1';
   const STORAGE_KEY_MOZHI_SEARCH = 'gpura_mozhi_search_v1';
@@ -553,9 +559,9 @@
     filter: P.emptyFilter(),
     view: 'table', // 'table' | 'grid'
     grouped: true,
-    chartsOpenDesktop: true,
+    chartsOpenDesktop: false,
     chartsOpenMobile: false,
-    chartsOpen: window.innerWidth > 720,
+    chartsOpen: false,
     mobileChartTab: 0,
     visibleLimit: PAGE_SIZE,
     renderedCount: 0,
@@ -647,6 +653,9 @@
   const elResultsInsideStatus = document.getElementById('results-inside-status');
   const elResultsInsideResults = document.getElementById('results-inside-results');
   const elBtnGroupToggle = document.getElementById('btn-group-toggle');
+  const elResultsSecondaryWrap = document.getElementById('results-secondary-wrap');
+  const elBtnResultsMore = document.getElementById('btn-results-more');
+  const elChartsActiveBadge = document.getElementById('charts-active-badge');
   const elViewTable = document.getElementById('view-table');
   const elViewGrid = document.getElementById('view-grid');
   const elTableWrap = document.getElementById('table-wrap');
@@ -656,10 +665,8 @@
   const elLoadMoreRow = document.getElementById('load-more-row');
   const elBtnLoadMore = document.getElementById('btn-load-more');
   let resetSearchMozhi = null;
-  const elBtnHistoryBack = document.getElementById('btn-history-back');
   const elModalBackdrop = document.getElementById('item-modal-backdrop');
   const elModalBack = document.getElementById('modal-back');
-  const elModalEyebrow = document.getElementById('modal-eyebrow');
   const elModalBarTitle = document.getElementById('modal-bar-title');
   const elModalNav = document.getElementById('modal-nav');
   const elModalPrev = document.getElementById('modal-prev');
@@ -668,6 +675,13 @@
   const elModalContent = document.getElementById('modal-content');
   const elCoverPeek = document.getElementById('cover-peek');
   const elToast = document.getElementById('toast');
+  const elSiteFontPop = document.getElementById('site-font-pop');
+  const elBtnSiteFont = document.getElementById('btn-site-font');
+  const elSiteFontLabel = document.getElementById('site-font-label');
+  const elBtnModalFont = document.getElementById('btn-modal-font');
+  const elModalFontLabel = document.getElementById('modal-font-label');
+  let siteFontPickerCtrl = null;
+  let ocrFontScalePct = 100;
 
   // -------------------------------------------------------------------------
   // Utilities
@@ -802,7 +816,28 @@
   }
 
   function handleFocusTrapKeydown(e) {
-    if (e.key !== 'Tab' || focusScopeStack.length === 0) return;
+    if (e.key !== 'Tab') return;
+    if (elSiteFontPop && elSiteFontPop.classList.contains('is-open')) {
+      const popList = getVisibleFocusable(elSiteFontPop);
+      if (popList.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const firstPop = popList[0];
+      const lastPop = popList[popList.length - 1];
+      const activePop = document.activeElement;
+      if (e.shiftKey) {
+        if (activePop === firstPop || !elSiteFontPop.contains(activePop)) {
+          e.preventDefault();
+          lastPop.focus();
+        }
+      } else if (activePop === lastPop || !elSiteFontPop.contains(activePop)) {
+        e.preventDefault();
+        firstPop.focus();
+      }
+      return;
+    }
+    if (focusScopeStack.length === 0) return;
     const top = focusScopeStack[focusScopeStack.length - 1];
     if (!top || !top.rootEl) return;
     const list = getVisibleFocusable(top.rootEl);
@@ -857,16 +892,6 @@
     }
   }
 
-  function downloadBlob(blob, filename) {
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 0);
-  }
-
   function safeReadStorage(key) {
     try {
       return localStorage.getItem(key);
@@ -881,6 +906,69 @@
     } catch (_) {}
   }
 
+  function readStoredOcrFontScale() {
+    const rawStr = safeReadStorage(STORAGE_KEY_OCR_FONT_SCALE);
+    if (rawStr === null || rawStr === '') return 100;
+    const raw = Number(rawStr);
+    if (!Number.isFinite(raw)) return 100;
+    const snapped = Math.round(raw / OCR_FONT_SCALE_STEP) * OCR_FONT_SCALE_STEP;
+    return Math.max(OCR_FONT_SCALE_MIN, Math.min(OCR_FONT_SCALE_MAX, snapped));
+  }
+
+  function applyOcrFontScale(pct, opts = {}) {
+    const num = Number(pct);
+    const snapped = Number.isFinite(num)
+      ? Math.round(num / OCR_FONT_SCALE_STEP) * OCR_FONT_SCALE_STEP
+      : 100;
+    ocrFontScalePct = Math.max(OCR_FONT_SCALE_MIN, Math.min(OCR_FONT_SCALE_MAX, snapped));
+    document.documentElement.style.setProperty('--ocr-font-scale', String(ocrFontScalePct / 100));
+    if (opts.persist !== false) {
+      safeWriteStorage(STORAGE_KEY_OCR_FONT_SCALE, String(ocrFontScalePct));
+    }
+    if (activeViewerControls && activeViewerControls.onOcrScaleChange) {
+      activeViewerControls.onOcrScaleChange(ocrFontScalePct);
+    }
+  }
+
+  function getSiteFontContext() {
+    if (activeViewerControls && activeViewerControls.getFontContext) {
+      const viewerCtx = activeViewerControls.getFontContext();
+      if (viewerCtx) return viewerCtx;
+    }
+    const cur = state.modalItemId ? getItemById(state.modalItemId) : null;
+    return { text: '', allScripts: true, itemLang: (cur && cur.lang) || '' };
+  }
+
+  function syncSiteFontTriggers() {
+    if (!FontPicker || !fontManager) return;
+    const ctx = getSiteFontContext();
+    const tabs = FontPicker.detectScriptTabs(ctx.text, ctx);
+    const customFont =
+      tabs
+        .map((k) => (!fontManager.isDefault(k) ? fontManager.getActiveFont(k) : null))
+        .find(Boolean) || null;
+    const labelText = customFont ? customFont.name : 'Font';
+    const isOpen = Boolean(siteFontPickerCtrl && siteFontPickerCtrl.isOpen());
+    if (elSiteFontLabel) elSiteFontLabel.textContent = labelText;
+    if (elModalFontLabel) elModalFontLabel.textContent = labelText;
+    if (elBtnSiteFont) {
+      elBtnSiteFont.classList.toggle(
+        'is-active',
+        Boolean(customFont) || (isOpen && elBtnSiteFont.getAttribute('aria-expanded') === 'true')
+      );
+    }
+    if (elBtnModalFont) {
+      elBtnModalFont.classList.toggle(
+        'is-active',
+        Boolean(customFont) || (isOpen && elBtnModalFont.getAttribute('aria-expanded') === 'true')
+      );
+    }
+  }
+
+  function openSiteFontPicker(anchorBtn) {
+    if (siteFontPickerCtrl) siteFontPickerCtrl.open(anchorBtn);
+  }
+
   function loadBookViewState(itemId) {
     if (!itemId) return null;
     try {
@@ -891,6 +979,15 @@
       if (!entry || typeof entry !== 'object') return null;
       const page = Number(entry.page);
       const zoom = Number(entry.zoom);
+      let rot;
+      if (entry.rot && typeof entry.rot === 'object' && !Array.isArray(entry.rot)) {
+        const cleaned = {};
+        for (const pg of Object.keys(entry.rot)) {
+          const deg = ScanGeo ? ScanGeo.normalizeRotation(entry.rot[pg]) : 0;
+          if (deg && /^\d+$/.test(pg) && Number(pg) >= 1) cleaned[pg] = deg;
+        }
+        if (Object.keys(cleaned).length > 0) rot = cleaned;
+      }
       return {
         mode: entry.mode === 'pdf' ? 'pdf' : 'iiif',
         page: Number.isFinite(page) && page >= 1 ? Math.round(page) : 1,
@@ -910,6 +1007,7 @@
         ocrAlignPadBottom: Math.max(0, Math.round(Number(entry.ocrAlignPadBottom) || 0)),
         expanded: typeof entry.expanded === 'boolean' ? entry.expanded : null,
         modalScrollTop: Math.max(0, Math.round(Number(entry.modalScrollTop) || 0)),
+        ...(rot ? { rot } : {}),
       };
     } catch (_) {
       return null;
@@ -996,6 +1094,9 @@
           history: Array.isArray(store && store.history) ? store.history.slice(0, 2) : [],
         })
       );
+      try {
+        localStorage.removeItem(STORAGE_KEY_SCAN_ADJUST_LEGACY);
+      } catch (_) {}
     } catch (_) {}
   }
 
@@ -1114,7 +1215,7 @@
     const status = err.status || err.statusCode;
     const rawMsg = String(err.message || err).replace(/\s+/g, ' ').trim();
     if (status) {
-      return `HTTP ${status}${rawMsg ? ' — ' + rawMsg.slice(0, 140) : ''}`;
+      return `HTTP ${status}${rawMsg ? ': ' + rawMsg.slice(0, 140) : ''}`;
     }
     if (/failed to fetch|load failed|networkerror|network error/i.test(rawMsg)) {
       return `Network/CORS error (${rawMsg})`;
@@ -1146,7 +1247,7 @@
     if (!err) return '';
     const src = err.source || 'Retrieval';
     const msg = err.message || 'Unknown error';
-    return err.url ? `[${src}] ${msg} — ${err.url}` : `[${src}] ${msg}`;
+    return err.url ? `[${src}] ${msg} · ${err.url}` : `[${src}] ${msg}`;
   }
 
   function getItemRetrievalErrors(itemId) {
@@ -1180,14 +1281,6 @@
     const isGpura = !it || it.source === 'gpura';
     const count = getSuggestionRetrievalErrors(key).length;
     const badgeHtml = count > 0 ? `<span class="suggest-error-badge">${count}</span>` : '';
-    const modalBtn = document.getElementById('btn-suggest-correction');
-    if (modalBtn && isGpura) {
-      modalBtn.innerHTML = `✎ Suggest${badgeHtml}`;
-      modalBtn.title =
-        count > 0
-          ? `Report ${count} captured retrieval ${count === 1 ? 'error' : 'errors'} or metadata issue via gpura.org`
-          : 'Report a metadata or scan issue via gpura.org';
-    }
     const viewerBtn = document.getElementById('doc-suggest-btn');
     if (viewerBtn) {
       if (!isGpura) {
@@ -1279,12 +1372,17 @@
     }
   }
 
+  let globalErrExpanded = false;
+  const modalErrExpandedIds = new Set();
+
   function renderGlobalRetrievalErrors() {
     if (!elGlobalErrorBanner) return;
     const errs = state.globalRetrievalErrors;
     if (!errs || errs.length === 0) {
+      globalErrExpanded = false;
       elGlobalErrorBanner.innerHTML = '';
       elGlobalErrorBanner.classList.add('is-hidden');
+      elGlobalErrorBanner.classList.remove('is-minimized');
       return;
     }
     const describedErrs = errs.map((e) =>
@@ -1295,38 +1393,82 @@
     const copyPayload = errs
       .map((e, i) => (describedErrs[i] ? describedErrs[i].copyText : formatRetrievalErrorLine(e)))
       .join('\n\n');
-    elGlobalErrorBanner.innerHTML = `
-      <div class="retrieval-error-head">
-        <span class="retrieval-error-title">⚠ ${errs.length === 1 && describedErrs[0] ? escapeHtml(describedErrs[0].title) : `Archive retrieval notices (${errs.length})`}</span>
-        <div class="retrieval-error-actions">
-          <button type="button" class="retrieval-error-btn" id="global-err-copy">Copy details</button>
-          <button type="button" class="retrieval-error-btn" id="global-err-retry">Retry sync</button>
-          <button type="button" class="retrieval-error-btn" id="global-err-dismiss" aria-label="Dismiss">×</button>
+    const titleText =
+      errs.length === 1 && describedErrs[0]
+        ? describedErrs[0].title
+        : `Archive retrieval notices (${errs.length})`;
+    const pillText =
+      errs.length === 1 && describedErrs[0] && describedErrs[0].pillLabel
+        ? describedErrs[0].pillLabel
+        : titleText;
+    elGlobalErrorBanner.classList.toggle('is-minimized', !globalErrExpanded);
+    if (!globalErrExpanded) {
+      elGlobalErrorBanner.innerHTML = `
+        <div class="doc-err-pill">
+          <button type="button" class="doc-err-pill-trigger" id="global-err-expand-pill" aria-expanded="false" title="Show details">
+            <span class="doc-err-pill-text">⚠ ${escapeHtml(pillText)}</span>
+          </button>
+          <div class="retrieval-error-actions">
+            <button type="button" class="retrieval-error-btn" id="global-err-expand" aria-expanded="false">Details</button>
+            <button type="button" class="retrieval-error-btn" id="global-err-retry">Retry</button>
+            <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="global-err-dismiss" aria-label="Dismiss notice">×</button>
+          </div>
         </div>
-      </div>
-      <ul class="retrieval-error-list">
-        ${errs
-          .map((e, i) => {
-            const d = describedErrs[i];
-            if (!d) {
-              return `<li class="retrieval-error-item"><div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}</li>`;
-            }
-            return `
-          <li class="retrieval-error-item">
-            <div class="retrieval-error-plain"><strong>Issue:</strong> ${escapeHtml(d.whatHappened)}</div>
-            <div class="retrieval-error-impact"><strong>Affected:</strong> ${escapeHtml(d.impact)}</div>
-            <div class="retrieval-error-tech">
-              <span class="retrieval-error-code">${escapeHtml(d.code)}</span>
-              ${d.host ? `<span class="retrieval-error-host">${escapeHtml(d.host)}</span>` : ''}
-            </div>
-            ${d.url ? `<a class="retrieval-error-url" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(d.url)}</a>` : ''}
-          </li>`;
-          })
-          .join('')}
-      </ul>
-    `;
+      `;
+    } else {
+      elGlobalErrorBanner.innerHTML = `
+        <div class="retrieval-error-head">
+          <span class="retrieval-error-title">⚠ ${escapeHtml(titleText)}</span>
+          <div class="retrieval-error-actions">
+            <button type="button" class="retrieval-error-btn" id="global-err-copy">Copy details</button>
+            <button type="button" class="retrieval-error-btn" id="global-err-retry">Retry sync</button>
+            <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="global-err-minimize" title="Minimize to corner pill" aria-label="Minimize notice">−</button>
+            <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="global-err-dismiss" aria-label="Dismiss notice">×</button>
+          </div>
+        </div>
+        <ul class="retrieval-error-list">
+          ${errs
+            .map((e, i) => {
+              const d = describedErrs[i];
+              if (!d) {
+                return `<li class="retrieval-error-item"><div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}</li>`;
+              }
+              return `
+            <li class="retrieval-error-item">
+              <div class="retrieval-error-plain"><strong>Issue:</strong> ${escapeHtml(d.whatHappened)}</div>
+              <div class="retrieval-error-impact"><strong>Affected:</strong> ${escapeHtml(d.impact)}</div>
+              <div class="retrieval-error-tech">
+                <span class="retrieval-error-code">${escapeHtml(d.code)}</span>
+                ${d.host ? `<span class="retrieval-error-host">${escapeHtml(d.host)}</span>` : ''}
+              </div>
+              ${d.url ? `<a class="retrieval-error-url" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(d.url)}</a>` : ''}
+            </li>`;
+            })
+            .join('')}
+        </ul>
+      `;
+    }
     elGlobalErrorBanner.classList.remove('is-hidden');
 
+    const expandGlobal = () => {
+      globalErrExpanded = true;
+      renderGlobalRetrievalErrors();
+      const minBtn = elGlobalErrorBanner.querySelector('#global-err-minimize');
+      if (minBtn) minBtn.focus();
+    };
+    const expandBtn = elGlobalErrorBanner.querySelector('#global-err-expand');
+    const expandPill = elGlobalErrorBanner.querySelector('#global-err-expand-pill');
+    if (expandBtn) expandBtn.addEventListener('click', expandGlobal);
+    if (expandPill) expandPill.addEventListener('click', expandGlobal);
+    const minBtn = elGlobalErrorBanner.querySelector('#global-err-minimize');
+    if (minBtn) {
+      minBtn.addEventListener('click', () => {
+        globalErrExpanded = false;
+        renderGlobalRetrievalErrors();
+        const re = elGlobalErrorBanner.querySelector('#global-err-expand');
+        if (re) re.focus();
+      });
+    }
     const copyBtn = elGlobalErrorBanner.querySelector('#global-err-copy');
     if (copyBtn) {
       copyBtn.addEventListener('click', async () => {
@@ -1337,6 +1479,7 @@
     const retryBtn = elGlobalErrorBanner.querySelector('#global-err-retry');
     if (retryBtn) {
       retryBtn.addEventListener('click', () => {
+        globalErrExpanded = false;
         state.globalRetrievalErrors = [];
         renderGlobalRetrievalErrors();
         refreshCatalogInBackground(true);
@@ -1345,6 +1488,7 @@
     const dismissBtn = elGlobalErrorBanner.querySelector('#global-err-dismiss');
     if (dismissBtn) {
       dismissBtn.addEventListener('click', () => {
+        globalErrExpanded = false;
         state.globalRetrievalErrors = [];
         renderGlobalRetrievalErrors();
         if (state.modalItemId !== null) updateSuggestButtonsErrorBadge(state.modalItemId);
@@ -1359,9 +1503,10 @@
     const slot = document.getElementById('modal-error-slot');
     if (!slot) return;
     // Viewer/page errors render exclusively inside the Document Viewer page area
-    // so they are never duplicated at the top of the modal.
+    // so they are never duplicated inside the modal.
     const errs = getItemRetrievalErrors(key).filter((e) => e.scope !== 'viewer');
     if (errs.length === 0) {
+      modalErrExpandedIds.delete(key);
       slot.innerHTML = '';
       return;
     }
@@ -1390,54 +1535,101 @@
             (c) => c.id !== it.id && !(P.isDegradedSource && P.isDegradedSource(c.source))
           ) || null
         : null;
-    slot.innerHTML = `
-      <div class="retrieval-error-banner retrieval-error-modal" role="alert">
-        <div class="retrieval-error-head">
-          <span class="retrieval-error-title">⚠ ${errs.length === 1 && describedModalErrs[0] ? escapeHtml(describedModalErrs[0].title) : `Archive retrieval notices (${errs.length})`}</span>
-          <div class="retrieval-error-actions">
-            <button type="button" class="retrieval-error-btn" id="modal-err-copy">Copy details</button>
-            <button type="button" class="retrieval-error-btn" id="modal-err-retry">Retry</button>
-            ${
-              altCopy
-                ? `<button type="button" class="retrieval-error-btn is-primary" id="modal-err-alt-copy" title="Open the copy of this edition held on ${escapeHtml(getSourceFacetLabel(altCopy.source))}">View ${escapeHtml(getSourceFacetLabel(altCopy.source))} copy</button>`
-                : ''
-            }
-            ${
-              isGpura
-                ? '<button type="button" class="retrieval-error-btn is-primary" id="modal-err-report">✎ Suggest correction</button>'
-                : extLink && extLink.url
-                  ? `<a class="retrieval-error-btn${altCopy ? '' : ' is-primary'}" href="${escapeHtml(extLink.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLink.label)} ↗</a>`
-                  : ''
-            }
-            <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="modal-err-dismiss" title="Dismiss notice" aria-label="Dismiss notice">×</button>
+    const isExpanded = modalErrExpandedIds.has(key);
+    const titleText =
+      errs.length === 1 && describedModalErrs[0]
+        ? describedModalErrs[0].title
+        : `Archive retrieval notices (${errs.length})`;
+    const pillText =
+      errs.length === 1 && describedModalErrs[0] && describedModalErrs[0].pillLabel
+        ? describedModalErrs[0].pillLabel
+        : titleText;
+    if (!isExpanded) {
+      slot.innerHTML = `
+        <div class="retrieval-error-banner retrieval-error-modal is-minimized" role="status" aria-live="polite">
+          <div class="doc-err-pill">
+            <button type="button" class="doc-err-pill-trigger" id="modal-err-expand-pill" aria-expanded="false" title="Show details">
+              <span class="doc-err-pill-text">⚠ ${escapeHtml(pillText)}</span>
+            </button>
+            <div class="retrieval-error-actions">
+              <button type="button" class="retrieval-error-btn" id="modal-err-expand" aria-expanded="false">Details</button>
+              <button type="button" class="retrieval-error-btn" id="modal-err-retry">Retry</button>
+              <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="modal-err-dismiss" title="Dismiss notice" aria-label="Dismiss notice">×</button>
+            </div>
           </div>
         </div>
-        <ul class="retrieval-error-list">
-          ${errs
-            .map((e, i) => {
-              const d = describedModalErrs[i];
-              if (!d) {
-                return `<li class="retrieval-error-item"><div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}</li>`;
+      `;
+    } else {
+      slot.innerHTML = `
+        <div class="retrieval-error-banner retrieval-error-modal" role="alert">
+          <div class="retrieval-error-head">
+            <span class="retrieval-error-title">⚠ ${escapeHtml(titleText)}</span>
+            <div class="retrieval-error-actions">
+              <button type="button" class="retrieval-error-btn" id="modal-err-copy">Copy details</button>
+              <button type="button" class="retrieval-error-btn" id="modal-err-retry">Retry</button>
+              ${
+                altCopy
+                  ? `<button type="button" class="retrieval-error-btn is-primary" id="modal-err-alt-copy" title="Open the copy of this edition held on ${escapeHtml(getSourceFacetLabel(altCopy.source))}">View ${escapeHtml(getSourceFacetLabel(altCopy.source))} copy</button>`
+                  : ''
               }
-              return `
-            <li class="retrieval-error-item">
-              <div class="retrieval-error-plain"><strong>Issue:</strong> ${escapeHtml(d.whatHappened)}</div>
-              <div class="retrieval-error-impact"><strong>Affected:</strong> ${escapeHtml(d.impact)}</div>
-              <div class="retrieval-error-tech">
-                <span class="retrieval-error-code">${escapeHtml(d.code)}</span>
-                ${d.host ? `<span class="retrieval-error-host">${escapeHtml(d.host)}</span>` : ''}
-              </div>
-              ${d.url ? `<a class="retrieval-error-url" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(d.url)}</a>` : ''}
-            </li>`;
-            })
-            .join('')}
-        </ul>
-      </div>
-    `;
+              ${
+                isGpura
+                  ? '<button type="button" class="retrieval-error-btn is-primary" id="modal-err-report">✎ Suggest correction</button>'
+                  : extLink && extLink.url
+                    ? `<a class="retrieval-error-btn${altCopy ? '' : ' is-primary'}" href="${escapeHtml(extLink.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLink.label)} ↗</a>`
+                    : ''
+              }
+              <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="modal-err-minimize" title="Minimize to corner pill" aria-label="Minimize notice">−</button>
+              <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="modal-err-dismiss" title="Dismiss notice" aria-label="Dismiss notice">×</button>
+            </div>
+          </div>
+          <ul class="retrieval-error-list">
+            ${errs
+              .map((e, i) => {
+                const d = describedModalErrs[i];
+                if (!d) {
+                  return `<li class="retrieval-error-item"><div class="retrieval-error-msg"><span class="retrieval-error-source">${escapeHtml(e.source)}:</span> ${escapeHtml(e.message)}</div>${e.url ? `<div class="retrieval-error-url">${escapeHtml(e.url)}</div>` : ''}</li>`;
+                }
+                return `
+              <li class="retrieval-error-item">
+                <div class="retrieval-error-plain"><strong>Issue:</strong> ${escapeHtml(d.whatHappened)}</div>
+                <div class="retrieval-error-impact"><strong>Affected:</strong> ${escapeHtml(d.impact)}</div>
+                <div class="retrieval-error-tech">
+                  <span class="retrieval-error-code">${escapeHtml(d.code)}</span>
+                  ${d.host ? `<span class="retrieval-error-host">${escapeHtml(d.host)}</span>` : ''}
+                </div>
+                ${d.url ? `<a class="retrieval-error-url" href="${escapeHtml(d.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(d.url)}</a>` : ''}
+              </li>`;
+              })
+              .join('')}
+          </ul>
+        </div>
+      `;
+    }
 
+    const expandModal = () => {
+      modalErrExpandedIds.add(key);
+      renderModalRetrievalErrors(key);
+      const minBtn = slot.querySelector('#modal-err-minimize');
+      if (minBtn) minBtn.focus();
+    };
+    const expandBtn = slot.querySelector('#modal-err-expand');
+    const expandPill = slot.querySelector('#modal-err-expand-pill');
+    if (expandBtn) expandBtn.addEventListener('click', expandModal);
+    if (expandPill) expandPill.addEventListener('click', expandModal);
+    const minBtn = slot.querySelector('#modal-err-minimize');
+    if (minBtn) {
+      minBtn.addEventListener('click', () => {
+        modalErrExpandedIds.delete(key);
+        renderModalRetrievalErrors(key);
+        const re = slot.querySelector('#modal-err-expand');
+        if (re) re.focus();
+      });
+    }
     const dismissModalBtn = slot.querySelector('#modal-err-dismiss');
     if (dismissModalBtn) {
       dismissModalBtn.addEventListener('click', () => {
+        modalErrExpandedIds.delete(key);
         slot.innerHTML = '';
       });
     }
@@ -1455,6 +1647,7 @@
         const cacheKey = it.slug ? `v3:${it.slug}` : `id:${it.id}`;
         state.itemDetailCache.delete(cacheKey);
         state.itemRetrievalErrors.delete(it.id);
+    modalErrExpandedIds.delete(it.id);
         openItemModal(it.id);
       });
     }
@@ -1695,40 +1888,6 @@
     return null;
   }
 
-  function rawApiItemToRow(it) {
-    const id = parseInt(it.id, 10);
-    const title = String(it.title || '').trim();
-    let year = typeof it.year === 'number' ? it.year : null;
-    let yearInferred = 0;
-    if (year === null) {
-      const m = title.match(PREFIX_YEAR_RE);
-      if (m) {
-        year = parseInt(m[1], 10);
-        yearInferred = 1;
-      }
-    }
-    const type = String(it.type || '').trim().toLowerCase() || 'untyped';
-    let lang = String(it.language || '').trim().toLowerCase();
-    let langInferred = 0;
-    if (!lang) {
-      const inf = inferLanguageFromTitle(title);
-      if (inf) {
-        lang = inf;
-        langInferred = 1;
-      } else {
-        lang = 'und';
-      }
-    }
-    const authors = Array.isArray(it.authors)
-      ? it.authors.map((a) => String(a || '').trim()).filter(Boolean)
-      : [];
-    let thumb = String(it.thumbnailUrl || '').trim();
-    if (thumb.startsWith(THUMB_LARGE_PREFIX)) {
-      thumb = thumb.slice(THUMB_LARGE_PREFIX.length);
-    }
-    return [id, title, year, yearInferred, type, lang, langInferred, authors, thumb];
-  }
-
   function betaLangCode(langObj) {
     if (!langObj || typeof langObj !== 'object') return '';
     const c = String(langObj.code || '').trim().toLowerCase();
@@ -1911,12 +2070,12 @@
 
   function updateHeaderStatus(syncNote) {
     const uniqueCount = P.coalesceEditionCopies(ITEMS).length;
-    const countStr = `${uniqueCount.toLocaleString()} items`;
+    const scopeStr = '10 open archives';
     if (syncNote) {
-      elMetaLine.textContent = `${countStr} · ${syncNote}`;
+      elMetaLine.textContent = `${scopeStr} · ${syncNote}`;
       elMetaLine.classList.add('is-syncing');
     } else {
-      elMetaLine.textContent = countStr;
+      elMetaLine.textContent = scopeStr;
       elMetaLine.classList.remove('is-syncing');
     }
     if (elFooterSync) {
@@ -2141,8 +2300,7 @@
       query: state.query,
       view: state.view,
       grouped: state.grouped,
-      chartsOpen: state.chartsOpenDesktop,
-      chartsOpenDesktop: state.chartsOpenDesktop,
+      chartsOpenDesktopV2: state.chartsOpenDesktop,
       chartsOpenMobile: state.chartsOpenMobile,
       filter: {
         types: f.types,
@@ -2352,14 +2510,6 @@
     return params;
   }
 
-  function buildShareableUrl() {
-    const qs = buildStateParams().toString();
-    if (location.protocol === 'file:') {
-      return `${location.href.split('#')[0]}${qs ? '#' + qs : ''}`;
-    }
-    return `${location.origin}${location.pathname}${qs ? '?' + qs : ''}`;
-  }
-
   const DOC_LINK_KEYS = ['p', 'item', 'v', 'pg', 'z', 'vp', 'fs', 'ann', 'g'];
 
   function stripSlugParamFromQs(rawQs) {
@@ -2394,14 +2544,6 @@
     return qs;
   }
 
-  function buildDocumentPermalink(opts) {
-    const qs = buildDocumentPermalinkQs(opts);
-    if (location.protocol === 'file:') {
-      return `${location.href.split('#')[0]}${qs ? '#' + qs : ''}`;
-    }
-    return `${location.origin}${location.pathname}${qs ? '?' + qs : ''}`;
-  }
-
   // Unified browser history stack & live URL synchronization
   let currentHistoryIdx = 0;
   let lastCommittedQs = '';
@@ -2425,13 +2567,6 @@
   }
 
   function syncBackButtons() {
-    const canGoBack = currentHistoryIdx > 0;
-    if (elBtnHistoryBack) {
-      elBtnHistoryBack.disabled = !canGoBack;
-      elBtnHistoryBack.title = canGoBack
-        ? 'Go back to previous state'
-        : 'No previous state yet';
-    }
     if (elModalBack) {
       elModalBack.disabled = false;
       elModalBack.title = 'Back to listing';
@@ -2475,10 +2610,6 @@
       // Safari throws SecurityError if history API exceeds 100 calls / 30s
     }
     syncBackButtons();
-  }
-
-  function replaceBrowserWithQs(qs) {
-    commitBrowserUrl(qs, { push: false });
   }
 
   function extractBareCompactToken(rawQs) {
@@ -3153,9 +3284,14 @@
     return 0;
   }
 
+  // Treat null or bogus single-digit placeholder years (e.g. year = 1) as undated when sorting.
+  function isValidSortYear(y) {
+    return typeof y === 'number' && Number.isFinite(y) && y > 10;
+  }
+
   function compareYears(aYear, bYear, dir) {
-    const aNull = aYear === null;
-    const bNull = bYear === null;
+    const aNull = !isValidSortYear(aYear);
+    const bNull = !isValidSortYear(bYear);
     if (aNull !== bNull) return aNull ? 1 : -1;
     if (aYear !== bYear) return (aYear - bYear) * dir;
     return 0;
@@ -3686,13 +3822,13 @@
       }
       return copy;
     };
-    const requiredBuckets = ['pages_length', 'collections_recent'];
+    const firstGroup = shuffle(['pages_length', 'collections_recent']);
     const otherBuckets = shuffle(['span_multilang', 'superlative_author', 'phonetic']);
     const pickFrom = (b) => {
       const pool = TRY_EXAMPLES_POOL.filter((x) => x.bucket === b);
       return pool[Math.floor(Math.random() * pool.length)];
     };
-    const chosen = [...requiredBuckets, otherBuckets[0], otherBuckets[1]]
+    const chosen = [firstGroup[0], otherBuckets[0]]
       .map(pickFrom)
       .filter(Boolean);
     return shuffle(chosen);
@@ -3710,45 +3846,64 @@
     elExamplesRow.innerHTML = `<span class="examples-label">Try:</span>${pillsHtml}`;
   }
 
-  function syncManualControls() {
-    const f = state.filter;
+  function countActiveFacetFilters(f) {
+    let n = 0;
+    n += f.types.length + f.excludeTypes.length;
+    n += f.languages.length + f.excludeLanguages.length + (f.multilingual ? 1 : 0);
+    n += f.sources.length + f.excludeSources.length;
+    n += f.ocr.length + f.excludeOcr.length;
+    n += f.quality.length + f.excludeQuality.length;
+    n += f.collections.length + f.excludeCollections.length;
+    n += f.scripts.length + f.excludeScripts.length;
+    n += (f.authorQuery ? 1 : 0) + f.excludeAuthors.length;
+    if (f.yearMin !== null || f.yearMax !== null) n += 1;
+    if (f.pagesMin !== null || f.pagesMax !== null) n += 1;
+    if (f.seriesKey) n += 1;
+    return n;
+  }
 
-    // Rebuild unified Sort dropdown (always accessible in both List and Covers views)
-    const sortableCols = state.activeColumns.filter((c) => c.sortable);
-    const extraSortCols = [
-      { key: 'pages', label: 'Pages', defaultOrder: 'desc' },
-      { key: 'added', label: 'Added', defaultOrder: 'desc' },
-    ];
-    const allSortCols = [...sortableCols];
-    for (const ex of extraSortCols) {
-      if (!allSortCols.some((c) => c.key === ex.key)) allSortCols.push(ex);
-    }
+  function syncManualControls() {
+    const f = normalizeFilterState(state.filter);
+
+    // Compact Sort dropdown (5 defaults, plus Relevance when searching; desktop headers still sort all visible columns)
     const hasSearchRelevance = (Array.isArray(f.keywords) && f.keywords.length > 0) || f.sortBy === 'relevance';
-    const relOptHtml = hasSearchRelevance ? '<option value="relevance:desc">Relevance</option>' : '';
-    const optsHtml =
-      relOptHtml +
-      allSortCols
-        .map((col) => {
-          const [ascLbl, descLbl] = SORT_LABELS[col.key] || [
-            `${col.label}: A to Z`,
-            `${col.label}: Z to A`,
-          ];
-          if (col.defaultOrder === 'desc') {
-            return `<option value="${col.key}:desc">${escapeHtml(descLbl)}</option><option value="${col.key}:asc">${escapeHtml(ascLbl)}</option>`;
-          }
-          return `<option value="${col.key}:asc">${escapeHtml(ascLbl)}</option><option value="${col.key}:desc">${escapeHtml(descLbl)}</option>`;
-        })
-        .join('');
-    elSelSort.innerHTML = optsHtml;
-    elSelSort.value = f.sortBy === 'relevance' ? 'relevance:desc' : `${f.sortBy}:${f.sortOrder}`;
+    const baseOpts = [
+      ...(hasSearchRelevance ? [['relevance:desc', 'Relevance']] : []),
+      ['year:asc', 'Oldest first'],
+      ['year:desc', 'Newest first'],
+      ['title:asc', 'Title: A to Z'],
+      ['pages:desc', 'Most pages'],
+      ['added:desc', 'Recently added'],
+    ];
+    const currentVal = f.sortBy === 'relevance' ? 'relevance:desc' : `${f.sortBy}:${f.sortOrder}`;
+    if (!baseOpts.some(([val]) => val === currentVal)) {
+      const pair = SORT_LABELS[f.sortBy] || [`${f.sortBy}: A to Z`, `${f.sortBy}: Z to A`];
+      baseOpts.push([currentVal, f.sortOrder === 'desc' ? pair[1] : pair[0]]);
+    }
+    elSelSort.innerHTML = baseOpts
+      .map(([val, lbl]) => `<option value="${escapeHtml(val)}">${escapeHtml(lbl)}</option>`)
+      .join('');
+    elSelSort.value = currentVal;
 
     elBtnGroupToggle.classList.toggle('is-active', state.grouped);
     elBtnGroupToggle.setAttribute('aria-pressed', String(state.grouped));
-    if (elViewTable) elViewTable.classList.toggle('is-active', state.view !== 'grid');
-    if (elViewGrid) elViewGrid.classList.toggle('is-active', state.view === 'grid');
+    if (elViewTable) {
+      elViewTable.classList.toggle('is-active', state.view !== 'grid');
+      elViewTable.setAttribute('aria-pressed', String(state.view !== 'grid'));
+    }
+    if (elViewGrid) {
+      elViewGrid.classList.toggle('is-active', state.view === 'grid');
+      elViewGrid.setAttribute('aria-pressed', String(state.view === 'grid'));
+    }
     elChartsGrid.classList.toggle('is-hidden', !state.chartsOpen);
-    elChartsToggleLabel.textContent = state.chartsOpen ? 'Hide charts ▴' : 'Show charts ▾';
+    elChartsToggleLabel.textContent = state.chartsOpen ? 'Filters & charts ▴' : 'Filters & charts ▾';
     elBtnToggleCharts.setAttribute('aria-expanded', String(state.chartsOpen));
+    if (elChartsActiveBadge) {
+      const activeCount = countActiveFacetFilters(f);
+      const showBadge = !state.chartsOpen && activeCount > 0;
+      elChartsActiveBadge.textContent = showBadge ? String(activeCount) : '';
+      elChartsActiveBadge.classList.toggle('is-empty', !showBadge);
+    }
   }
 
   function addChip(label, value, onRemove, extraClass) {
@@ -4248,22 +4403,6 @@
     return SCRIPT_LABELS[detectTitleScriptKey(group.title)] || 'Other';
   }
 
-  function eraForYear(y) {
-    if (y < 1850) return 'pre1850';
-    if (y < 1900) return '1850_1899';
-    if (y <= 1947) return '1900_1947';
-    if (y < 2000) return '1948_1999';
-    return '2000_plus';
-  }
-
-  const ERA_META = {
-    pre1850: { label: 'Before 1850', min: 1500, max: 1849 },
-    '1850_1899': { label: '1850 to 1899', min: 1850, max: 1899 },
-    '1900_1947': { label: '1900 to 1947', min: 1900, max: 1947 },
-    '1948_1999': { label: '1948 to 1999', min: 1948, max: 1999 },
-    '2000_plus': { label: '2000 onwards', min: 2000, max: 2030 },
-  };
-
   /**
    * 3-state multi-select filter toggle:
    *   1st click: neutral -> selected (added to `incArr`)
@@ -4290,9 +4429,9 @@
     if (minY === null || maxY === null) return '';
     if (minY === maxY) return String(minY);
     if (Math.floor(minY / 100) === Math.floor(maxY / 100)) {
-      return `${minY}–${String(maxY).slice(-2)}`;
+      return `${minY} to ${String(maxY).slice(-2)}`;
     }
-    return `${minY}–${maxY}`;
+    return `${minY} to ${maxY}`;
   }
 
   function formatPct(val, total) {
@@ -4333,10 +4472,6 @@
       state.chartAnchoredFacets.has('quality') ||
       f.quality.length > 0 ||
       f.excludeQuality.length > 0;
-    const hasPagesInteract =
-      state.chartAnchoredFacets.has('pages') ||
-      f.pagesMin !== null ||
-      f.pagesMax !== null;
     const hasAuthorInteract =
       state.chartAnchoredFacets.has('author') || f.excludeAuthors.length > 0;
     const hasScriptInteract =
@@ -4647,65 +4782,6 @@
       });
     }
 
-    // 2c. Page Count -> Interactive 5-Bucket Length Histogram with Timeline Hover Brushing
-    const PAGE_BUCKETS = [
-      { key: 'lt30', label: 'Under 30 pp', min: 1, max: 29, color: 'var(--teal)' },
-      { key: '30_99', label: '30 to 99 pp', min: 30, max: 99, color: 'var(--teal)' },
-      { key: '100_249', label: '100 to 249 pp', min: 100, max: 249, color: 'var(--teal)' },
-      { key: '250_499', label: '250 to 499 pp', min: 250, max: 499, color: 'var(--teal)' },
-      { key: '500p', label: '500+ pp', min: 500, max: null, color: 'var(--teal)' },
-    ];
-    const pageSource = hasPagesInteract ? computePeerItems('pages') : matched;
-    const pageBucketItems = PAGE_BUCKETS.map((b) => ({ ...b, items: [] }));
-    let pagedTotal = 0;
-    for (let i = 0; i < pageSource.length; i++) {
-      const it = pageSource[i];
-      if (it.pageCount === null) continue;
-      pagedTotal++;
-      for (let bi = 0; bi < pageBucketItems.length; bi++) {
-        const b = pageBucketItems[bi];
-        if (it.pageCount >= b.min && (b.max === null || it.pageCount <= b.max)) {
-          b.items.push(it);
-          break;
-        }
-      }
-    }
-    const nonEmptyPageBuckets = pageBucketItems.filter((b) => b.items.length > 0);
-    if (hasPagesInteract || (nonEmptyPageBuckets.length >= 2 && pagedTotal >= 4)) {
-      specs.push({
-        facetKey: 'pages',
-        title: 'Page Count',
-        widget: 'bars',
-        priority: hasPagesInteract ? 0 : 4.5,
-        hint: pagedTotal < pageSource.length ? `${pagedTotal.toLocaleString()} counted` : '',
-        total: pagedTotal,
-        entries: pageBucketItems
-          .filter((b) => b.items.length > 0 || (f.pagesMin === b.min && f.pagesMax === b.max))
-          .map((b) => ({
-            key: b.key,
-            label: b.label,
-            value: b.items.length,
-            items: b.items,
-            color: b.color,
-            state: f.pagesMin === b.min && f.pagesMax === b.max ? 'selected' : 'neutral',
-          })),
-        onClick: (bucketKey) => {
-          const b = PAGE_BUCKETS.find((x) => x.key === bucketKey);
-          if (!b) return;
-          if (f.pagesMin === b.min && f.pagesMax === b.max) {
-            f.pagesMin = null;
-            f.pagesMax = null;
-            state.chartAnchoredFacets.delete('pages');
-          } else {
-            f.pagesMin = b.min;
-            f.pagesMax = b.max;
-            state.chartAnchoredFacets.add('pages');
-          }
-          executeFilter(true);
-        },
-      });
-    }
-
     // 3. Top Authors -> Interactive Career-Span + Volume Bars (3-State)
     const authorSource = hasAuthorInteract ? computePeerItems('author') : matched;
     const authorGroups = new Map();
@@ -4789,49 +4865,6 @@
       });
     }
 
-    // 4. Top Series & Periodicals -> Scrollable Brushed Horizontal Bars (non-destructive filter)
-    const hasSeriesInteract = state.chartAnchoredFacets.has('series') || Boolean(f.seriesKey);
-    const seriesSourceGroups = hasSeriesInteract
-      ? P.groupSimilarItems(computePeerItems('series'))
-      : groupedRows;
-    const multiSeries = seriesSourceGroups
-      .filter((g) => g.items.length >= 2)
-      .sort((a, b) => b.items.length - a.items.length);
-    if (multiSeries.length >= 2 || (hasSeriesInteract && multiSeries.length >= 1)) {
-      const shown = multiSeries.slice(0, 60);
-      const coverage = multiSeries.reduce((s, g) => s + g.items.length, 0) / Math.max(1, matched.length);
-      specs.push({
-        facetKey: 'series',
-        title: 'Top Series',
-        widget: 'author',
-        priority: hasSeriesInteract ? 0 : coverage >= 0.35 ? 4 : 7,
-        hint: multiSeries.length > 5 ? String(shown.length) : '',
-        total: matched.length,
-        entries: shown.map((g) => ({
-          key: g.key,
-          label: g.title,
-          value: g.items.length,
-          span: formatCompactSpan(g.minYear, g.maxYear),
-          items: g.items,
-          color: 'var(--teal)',
-          state: f.seriesKey === g.key ? 'selected' : 'neutral',
-        })),
-        onClick: (seriesKey) => {
-          const hit = shown.find((g) => g.key === seriesKey);
-          if (f.seriesKey === seriesKey) {
-            f.seriesKey = '';
-            f.seriesLabel = '';
-            state.chartAnchoredFacets.delete('series');
-          } else {
-            f.seriesKey = seriesKey;
-            f.seriesLabel = (hit && hit.title) || seriesKey;
-            state.chartAnchoredFacets.add('series');
-          }
-          executeFilter(true);
-        },
-      });
-    }
-
     // 5. Scripts (title + historical document scripts such as Vatteluttu, Grantha, Kolezhuthu)
     const scriptSource = hasScriptInteract ? computePeerItems('script') : matched;
     const scriptBuckets = new Map();
@@ -4884,62 +4917,11 @@
       });
     }
 
-    // 6. Top Decades -> Scrollable Brushed Horizontal Bars
-    const decadeBuckets = new Map();
-    let datedCount = 0;
-    for (let i = 0; i < matched.length; i++) {
-      const y = matched[i].year;
-      if (y !== null) {
-        datedCount++;
-        const dec = Math.floor(y / 10) * 10;
-        let arr = decadeBuckets.get(dec);
-        if (!arr) {
-          arr = [];
-          decadeBuckets.set(dec, arr);
-        }
-        arr.push(matched[i]);
-      }
-    }
-    const decadeSorted = [...decadeBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
-    const decadePairs = decadeSorted.map(([k, arr]) => [k, arr.length]);
-    if (hasUsefulVariation(decadePairs, datedCount, false)) {
-      specs.push({
-        facetKey: 'decade',
-        title: 'Top Decades',
-        widget: 'bars',
-        priority: 6,
-        hint: decadeSorted.length > 5 ? String(decadeSorted.length) : '',
-        total: datedCount,
-        entries: decadeSorted.map(([dec, arr]) => ({
-          key: String(dec),
-          label: `${dec}s`,
-          value: arr.length,
-          items: arr,
-          color: 'var(--teal)',
-          state: f.yearMin === dec && f.yearMax === dec + 9 ? 'selected' : 'neutral',
-        })),
-        onClick: (decStr) => {
-          const dec = parseInt(decStr, 10);
-          if (f.yearMin === dec && f.yearMax === dec + 9) {
-            f.yearMin = null;
-            f.yearMax = null;
-            state.timelineZoom = null;
-          } else {
-            f.yearMin = dec;
-            f.yearMax = dec + 9;
-            state.timelineZoom = null;
-          }
-          f.yearSpanAltMax = null;
-          executeFilter(true);
-        },
-      });
-    }
-
     specs.sort((a, b) => a.priority - b.priority);
     return specs;
   }
 
-  const THREE_STATE_FACETS = new Set(['type', 'lang', 'source', 'ocr', 'collection', 'author', 'script']);
+  const THREE_STATE_FACETS = new Set(['type', 'lang', 'source', 'ocr', 'quality', 'collection', 'author', 'script']);
 
   function formatFacetActionCue(itemState, isThreeState) {
     if (!isThreeState) {
@@ -5487,8 +5469,8 @@
       );
     }
 
-    const defaultCenterVal = total.toLocaleString();
-    const defaultCenterSub = `${entries.length} ${spec.unitLabel || 'groups'}`;
+    const defaultCenterVal = entries.length.toLocaleString();
+    const defaultCenterSub = spec.unitLabel || 'groups';
 
     const legendHtml = entries
       .map((e) => {
@@ -6317,7 +6299,7 @@
         maxSnippetsPerBook: 4,
         lookupGpuraOcr: lookupOcrCorpusItem,
         loadGpuraBookFullText: (corpusItem) => loadOcrBookFullText(corpusItem),
-        searchGpuraOcrBook: (fullText, q) => P.searchOcrBook(fullText, q),
+        searchGpuraOcrBook: (fullText, q) => P.searchOcrBookPages(fullText, q),
         onBookMatch: (bookRes) => {
           if (ctrl && ctrl.signal.aborted) return;
           if (renderedIds.has(String(bookRes.item.id))) return;
@@ -6349,35 +6331,6 @@
       }
       if (stopBtn) stopBtn.classList.add('is-hidden');
     }
-  }
-
-  function renderSeriesInsideSearchRowHtml(group, colsLen) {
-    if (!ContentSearch || !group || group.items.length < 2) return '';
-    const searchableCount = group.items.filter(
-      (it) => it && (it.source === 'ia' || it.source === 'ws' || (it.source === 'gpura' && it.slug))
-    ).length;
-    if (searchableCount < 2) return '';
-    return `
-      <tr class="series-content-search-row" data-series-search-key="${escapeHtml(group.key)}">
-        <td colspan="${colsLen}">
-          <form class="inside-search-bar" data-inside-form="series" data-series-key="${escapeHtml(group.key)}">
-            <input
-              type="search"
-              class="inside-search-input"
-              autocomplete="off"
-              autocorrect="off"
-              spellcheck="false"
-              placeholder="Search full text inside these ${group.items.length} volumes (place, person, or phrase)…"
-              aria-label="Search full text inside ${escapeHtml(group.title)}"
-            />
-            <button type="submit" class="btn-primary-link inside-search-btn">Search text</button>
-            <button type="button" class="btn-secondary inside-search-stop is-hidden" data-inside-stop="series:${escapeHtml(group.key)}">Stop</button>
-            <span class="inside-search-status" aria-live="polite"></span>
-          </form>
-          <div class="inside-search-results is-hidden"></div>
-        </td>
-      </tr>
-    `;
   }
 
   function renderStandaloneRowHtml(it, cols, colFlags, hlTerms) {
@@ -6590,7 +6543,6 @@
 
     if (isExpanded) {
       html += renderSeriesRunStripHtml(group, cols.length);
-      html += renderSeriesInsideSearchRowHtml(group, cols.length);
       const activeYr = state.seriesYearFilter.get(group.key) ?? null;
       const filteredItems =
         activeYr !== null ? group.items.filter((x) => x.year === activeYr) : group.items;
@@ -6802,9 +6754,12 @@
         elBtnLoadMore.disabled = false;
         elBtnLoadMore.textContent = `Show next ${Math.min(PAGE_SIZE, rem)} of ${rem.toLocaleString()} remaining`;
         if (elBtnShowAllTop) {
-          elBtnShowAllTop.classList.remove('is-hidden');
+          const allowShowAll = total <= 500;
+          elBtnShowAllTop.classList.toggle('is-hidden', !allowShowAll);
           elBtnShowAllTop.disabled = false;
-          elBtnShowAllTop.textContent = `Show all ${total.toLocaleString()}`;
+          if (allowShowAll) {
+            elBtnShowAllTop.textContent = `Show all ${total.toLocaleString()}`;
+          }
         }
       }
     } else {
@@ -6859,7 +6814,7 @@
     const CHUNK_SIZE = 500;
     if (total - state.renderedCount <= CHUNK_SIZE) {
       appendNextBatch(total - state.renderedCount);
-      showToast(`All ${total.toLocaleString()} rows loaded — ready for browser find`);
+      showToast(`All ${total.toLocaleString()} rows loaded, ready for browser find`);
       return;
     }
 
@@ -6877,7 +6832,7 @@
       } else {
         state.showAllStreaming = false;
         updateLoadMoreControls();
-        showToast(`All ${total.toLocaleString()} rows loaded — ready for browser find`);
+        showToast(`All ${total.toLocaleString()} rows loaded, ready for browser find`);
       }
     };
     setTimeout(step, 0);
@@ -7065,17 +7020,17 @@
       elBtnUntyped.classList.add('is-hidden');
     }
 
-    // Show "Search inside text" button (Pagefind-backed globally, or live hybrid for 1..80 volumes)
+    // Show "Search inside" only for narrowed sets (1 to 80 volumes) where live per-book OCR runs.
+    // Larger result sets already receive automatic Pagefind matches directly from the main search bar.
     const isNarrowScope = Boolean(ContentSearch) && totalItems >= 1 && totalItems <= 80;
-    const canSearchInsideResults = isNarrowScope || (Boolean(PagefindSearch) && totalItems >= 1);
+    const canSearchInsideResults = isNarrowScope;
     if (elBtnSearchInside) {
       elBtnSearchInside.classList.toggle('is-hidden', !canSearchInsideResults);
       if (canSearchInsideResults) {
-        const lbl = isNarrowScope
-          ? totalItems === 1
+        const lbl =
+          totalItems === 1
             ? 'Search inside this volume'
-            : `Search inside ${totalItems} volumes`
-          : 'Search full text';
+            : `Search inside ${totalItems} volumes`;
         const lblEl = elBtnSearchInside.querySelector('#btn-search-inside-label') || elBtnSearchInside.querySelector('span');
         if (lblEl) lblEl.textContent = lbl;
       } else {
@@ -7461,13 +7416,6 @@
     }
 
     return null;
-  }
-
-  function extractIiifImageBase(bodyId) {
-    if (!bodyId || typeof bodyId !== 'string') return '';
-    // IIIF Image API v3 URL: https://iiif.gpura.org/iiif/3/<id>/<region>/<size>/<rot>/<qual>.<fmt>
-    const m = bodyId.match(/^(https?:\/\/[^/]+\/iiif\/[^/]+\/[^/]+)\//);
-    return m ? m[1] : '';
   }
 
   const iiifPatternCache = new Map();
@@ -7871,7 +7819,7 @@
               .map((r) => {
                 const lbl =
                   r.label && r.label !== 'Link' && r.label !== r.uri
-                    ? `${r.label} — ${r.uri}`
+                    ? `${r.label}: ${r.uri}`
                     : r.uri;
                 return `<div><a href="${escapeHtml(r.uri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(lbl)} ↗</a></div>`;
               })
@@ -8284,6 +8232,7 @@
       itemSlug,
       ocrProvider = null,
       suppressAutoOcr = false,
+      sourceAction = null,
       deepLink,
       savedView,
       fromPopstate = false,
@@ -8383,7 +8332,7 @@
         : null;
     let ocrSearchOpen = false;
     let annotDrawerOpen = false;
-    let stripUserHidden = false;
+    let stripUserHidden = safeReadStorage(STORAGE_KEY_STRIP_OPEN) !== '1';
 
     // Shared normalized annotations across all pages of this item (scan and OCR text)
     const annotations = Array.isArray(deepLink && deepLink.annotations)
@@ -8459,31 +8408,27 @@
     let scanAdjust = effectiveAdjustForPage(activeIdx);
     let syncAdjustPanel = () => {};
     const fmtAdjustVal = (ctrl, v) => (v > 0 && ctrl.min < 0 ? `+${v}` : v < 0 ? `\u2212${Math.abs(v)}` : String(v));
-    const adjustGroupBuckets = [];
-    for (let i = 0; i < ScanFilters.ADJUST_CONTROLS.length; i++) {
-      const c = ScanFilters.ADJUST_CONTROLS[i];
-      const prev = adjustGroupBuckets[adjustGroupBuckets.length - 1];
-      if (!prev || prev.name !== c.group) adjustGroupBuckets.push({ name: c.group, items: [c] });
-      else prev.items.push(c);
-    }
-    const adjustRowsHtml = adjustGroupBuckets
-      .map(
-        (g) => `
-        <div class="doc-adjust-group" role="group" aria-label="${escapeHtml(g.name)}">
-          <div class="doc-adjust-group-label" aria-hidden="true">${escapeHtml(g.name)}</div>
-          ${g.items
-            .map(
-              (c) => `
-          <label class="doc-adjust-row" title="${escapeHtml(c.hint)}">
-            <span class="doc-adjust-label">${c.label}</span>
-            <input type="range" class="doc-adjust-range" data-adjust-key="${c.key}" min="${c.min}" max="${c.max}" step="1" value="${scanAdjust[c.key]}" aria-label="${c.label}" />
-            <output class="doc-adjust-val" data-adjust-val="${c.key}">${fmtAdjustVal(c, scanAdjust[c.key])}</output>
-          </label>`
-            )
-            .join('')}
-        </div>`
-      )
-      .join('');
+    const renderAdjustRowHtml = (c) => `
+      <label class="doc-adjust-row" title="${escapeHtml(c.hint)}">
+        <span class="doc-adjust-label">${c.label}</span>
+        <input type="range" class="doc-adjust-range" data-adjust-key="${c.key}" min="${c.min}" max="${c.max}" step="1" value="${scanAdjust[c.key]}" aria-label="${c.label}" />
+        <output class="doc-adjust-val" data-adjust-val="${c.key}">${fmtAdjustVal(c, scanAdjust[c.key])}</output>
+      </label>`;
+    const CORE_ADJUST_KEYS = ['exposure', 'contrast', 'clarity', 'sharpen', 'cleanPaper'];
+    const FINE_ADJUST_KEYS = ['highlights', 'shadows', 'dehaze', 'vibrance'];
+    const coreAdjustControls = CORE_ADJUST_KEYS.map((k) => ScanFilters.CONTROL_BY_KEY[k]).filter(Boolean);
+    const fineAdjustControls = FINE_ADJUST_KEYS.map((k) => ScanFilters.CONTROL_BY_KEY[k]).filter(Boolean);
+    const fineAdjustChanged = fineAdjustControls.some((c) => scanAdjust[c.key] !== c.def);
+    const adjustRowsHtml = `
+      <div class="doc-adjust-group" role="group" aria-label="Core scan adjustments">
+        ${coreAdjustControls.map(renderAdjustRowHtml).join('')}
+      </div>
+      <details class="doc-adjust-fine"${fineAdjustChanged ? ' open' : ''}>
+        <summary class="doc-adjust-fine-summary">Fine tone (${fineAdjustControls.length} sliders)</summary>
+        <div class="doc-adjust-group" role="group" aria-label="Fine tone adjustments">
+          ${fineAdjustControls.map(renderAdjustRowHtml).join('')}
+        </div>
+      </details>`;
 
     const ICO_FIT_H =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h12M4.8 5.2 2 8l2.8 2.8M11.2 5.2 14 8l-2.8 2.8"/></svg>';
@@ -8521,48 +8466,18 @@
                 </span>
                 <button type="button" class="modal-nav-btn" id="iiif-next" title="Next page (→)" aria-label="Next page">›</button>
               </div>
-              ${
-                hasIiif && hasPdf
-                  ? `<span class="doc-bar-sep" aria-hidden="true"></span>
-                     <div class="doc-mode-switch" role="group" aria-label="Viewer mode">
-                       <button type="button" class="doc-mode-btn${mode === 'iiif' ? ' is-active' : ''}" data-doc-mode="iiif">Pages</button>
-                       <button type="button" class="doc-mode-btn${mode === 'pdf' ? ' is-active' : ''}" data-doc-mode="pdf">PDF</button>
-                     </div>`
-                  : ''
-              }
               <span class="doc-bar-sep doc-zoom-sep" aria-hidden="true"></span>
               <div class="doc-zoom-controls">
                 <button type="button" class="modal-nav-btn" id="doc-zoom-out" title="Zoom out (-)" aria-label="Zoom out">−</button>
                 <span class="doc-zoom-readout" id="doc-zoom-readout">${zoomPct}%</span>
                 <button type="button" class="modal-nav-btn" id="doc-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
-                <button type="button" class="doc-fit-btn" id="doc-zoom-fit" data-fit-mode="${fitMode || 'width'}" title="Fitted to width · click for vertical fit (0)" aria-label="Fit width active — click for vertical fit">${ICO_FIT_H}<span>Fit</span></button>
-                <button type="button" class="modal-nav-btn doc-rotate-btn" id="doc-rotate-left" title="Turn this page a quarter turn left (Shift+R)" aria-label="Turn page a quarter turn left">${ICO_ROT_LEFT}</button>
-                <button type="button" class="modal-nav-btn doc-rotate-btn" id="doc-rotate-right" title="Turn this page a quarter turn right (R)" aria-label="Turn page a quarter turn right">${ICO_ROT_RIGHT}</button>
+                <button type="button" class="doc-fit-btn" id="doc-zoom-fit" data-fit-mode="${fitMode || 'width'}" title="Fitted to width · click for vertical fit (0)" aria-label="Fit width active, click for vertical fit">${ICO_FIT_H}<span>Fit</span></button>
               </div>
             </div>
 
             <div class="doc-bar-tools-group">
               <div class="doc-bar-ocr-group">
-                <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-prev" disabled aria-label="Previous page with OCR text">‹</button>
                 <button type="button" class="doc-tool-btn doc-ocr-toggle is-unavailable" id="doc-ocr-toggle" aria-pressed="false" aria-hidden="true" tabindex="-1" title="Show the machine-read (OCR) text of this page beside the scan">OCR text</button>
-                <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-next" disabled aria-label="Next page with OCR text">›</button>
-                <button type="button" class="doc-tool-btn doc-ocr-copy-btn is-hidden" id="doc-ocr-copy" disabled title="Copy the OCR text of this page">Copy OCR</button>
-                <div class="doc-script-wrap is-hidden" id="doc-script-wrap">
-                  <button type="button" class="doc-tool-btn doc-script-btn" id="doc-script-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="doc-script-pop" title="Show Malayalam or ISO 15919 romanized transliteration for Indic OCR text">
-                    <span id="doc-script-btn-label">Script ▾</span>
-                  </button>
-                  <div class="doc-script-pop is-hidden" id="doc-script-pop" role="menu">
-                    <button type="button" class="doc-more-item is-active" role="menuitemradio" aria-checked="true" data-ocr-script="orig">Original</button>
-                    <button type="button" class="doc-more-item" role="menuitemradio" aria-checked="false" data-ocr-script="ml">Malayalam (മലയാളം)</button>
-                    <button type="button" class="doc-more-item" role="menuitemradio" aria-checked="false" data-ocr-script="iso">Roman (ISO 15919)</button>
-                    <div class="doc-script-sep" role="separator"></div>
-                    <label class="doc-script-opt">
-                      <input type="checkbox" id="doc-script-replace" />
-                      <span>Replace original lines</span>
-                    </label>
-                  </div>
-                </div>
-                <button type="button" class="doc-tool-btn doc-font-btn is-hidden" id="doc-font-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-font-pop" title="Change font for OCR text and scripts (includes Sulekha)"><span id="doc-font-btn-label" class="doc-font-btn-label">Font</span><span aria-hidden="true"> ▾</span></button>
                 <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Search OCR text across the whole document">
                   <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
                   <span>Find</span>
@@ -8577,7 +8492,7 @@
                 ${ICO_ANNOT}<span>Annotate</span>
                 <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
               </button>
-              <button type="button" class="doc-fs-btn" id="doc-fullscreen-btn" title="Open viewer in fullscreen (Esc to exit)">
+              <button type="button" class="doc-fs-btn" id="doc-fullscreen-btn" aria-pressed="false" title="Open viewer in fullscreen (Esc to exit)">
                 ${ICO_FS_ENTER}<span>Fullscreen</span>
               </button>
               <div class="doc-more-wrap">
@@ -8586,10 +8501,24 @@
                   <span class="suggest-error-badge is-hidden" id="doc-more-err-badge"></span>
                 </button>
                 <div class="doc-more-menu is-hidden" id="doc-more-menu" role="menu">
-                  <button type="button" class="doc-more-item${hasIiif && mode === 'iiif' ? '' : ' is-hidden'}" id="doc-strip-toggle-btn" role="menuitem">Hide page thumbnails</button>
+                  <button type="button" class="doc-more-item doc-rotate-btn" id="doc-rotate-left" role="menuitem" title="Turn this page a quarter turn left (Shift+R)"><span class="doc-more-item-inner">${ICO_ROT_LEFT}<span>Rotate left</span></span><kbd class="doc-more-kbd">Shift+R</kbd></button>
+                  <button type="button" class="doc-more-item doc-rotate-btn" id="doc-rotate-right" role="menuitem" title="Turn this page a quarter turn right (R)"><span class="doc-more-item-inner">${ICO_ROT_RIGHT}<span>Rotate right</span></span><kbd class="doc-more-kbd">R</kbd></button>
+                  ${
+                    hasIiif && hasPdf
+                      ? `<button type="button" class="doc-more-item" id="doc-mode-toggle-btn" role="menuitem">${mode === 'iiif' ? 'Switch to PDF view' : 'Switch to Pages view'}</button>`
+                      : ''
+                  }
+                  <button type="button" class="doc-more-item${hasIiif && mode === 'iiif' ? '' : ' is-hidden'}" id="doc-strip-toggle-btn" role="menuitem">${stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails'}</button>
+                  <button type="button" class="doc-more-item is-fs-only is-hidden" id="doc-fs-contents-btn" role="menuitem">Contents</button>
+                  <button type="button" class="doc-more-item is-fs-only" id="doc-fs-font-btn" role="menuitem">Font…</button>
                   <button type="button" class="doc-more-item is-hidden" id="doc-native-pdf-btn" role="menuitem">Switch to browser PDF</button>
                   <button type="button" class="doc-more-item is-hidden" id="doc-raw-ms-ocr-btn" role="menuitem">View raw auto-OCR</button>
                   <button type="button" class="doc-more-item" id="doc-suggest-btn" role="menuitem"><span class="doc-more-item-inner">${ICO_ANNOT}<span>Suggest</span></span></button>
+                  ${
+                    sourceAction && sourceAction.kind === 'external' && sourceAction.url
+                      ? `<a class="doc-more-item doc-more-link" id="doc-ext-action-link" role="menuitem" href="${escapeHtml(sourceAction.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(sourceAction.title || '')}"><span class="doc-more-item-inner">${ICO_ANNOT}<span>${escapeHtml(sourceAction.label || 'Edit source')} ↗</span></span></a>`
+                      : ''
+                  }
                 </div>
               </div>
             </div>
@@ -8660,7 +8589,7 @@
                     <span>Apply to all scans in this book</span>
                   </label>
                   <div class="doc-adjust-foot">
-                    <button type="button" class="doc-tool-btn doc-adjust-copy-prev" id="doc-adjust-copy-prev" disabled title="Adjust any scan first to reuse its settings on another page">Copy previous</button>
+                    <button type="button" class="doc-tool-btn doc-adjust-copy-prev is-hidden" id="doc-adjust-copy-prev" disabled title="Adjust any scan first to reuse its settings on another page">Copy previous</button>
                     <button type="button" class="doc-tool-btn doc-adjust-compare" id="doc-adjust-compare" title="Press and hold to see the scan exactly as the archive serves it, with no adjustments">Hold original</button>
                     <button type="button" class="doc-tool-btn doc-adjust-reset" id="doc-adjust-reset" title="Put every slider back to its starting value">Reset</button>
                   </div>
@@ -8692,6 +8621,38 @@
               <div class="doc-split-handle is-hidden" id="doc-ocr-resizer" role="separator" aria-orientation="vertical" aria-label="Resize scan and OCR text panes" aria-valuemin="20" aria-valuemax="75" aria-valuenow="46" tabindex="0" title="Drag to resize (double-click to reset)"></div>
               <aside class="doc-ocr-pane is-hidden" id="doc-ocr-pane" aria-label="OCR text of this page">
                 <div class="doc-ocr-inner">
+                  <div class="doc-ocr-header" id="doc-ocr-header">
+                    <div class="doc-ocr-hdr-left">
+                      <span class="doc-ocr-hdr-label">OCR</span>
+                      <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-prev" disabled aria-label="Previous page with OCR text">‹</button>
+                      <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-next" disabled aria-label="Next page with OCR text">›</button>
+                      <span class="doc-ocr-size-group" role="group" aria-label="OCR text size">
+                        <button type="button" class="doc-tool-btn doc-ocr-size-btn" id="doc-ocr-size-down" aria-label="Decrease OCR text size" title="Smaller OCR text">−</button>
+                        <button type="button" class="doc-tool-btn doc-ocr-size-reset" id="doc-ocr-size-reset" aria-label="Reset OCR text size to 100%" title="Click to reset OCR text size to 100%">100%</button>
+                        <button type="button" class="doc-tool-btn doc-ocr-size-btn" id="doc-ocr-size-up" aria-label="Increase OCR text size" title="Larger OCR text">+</button>
+                      </span>
+                    </div>
+                    <div class="doc-ocr-hdr-right">
+                      <button type="button" class="doc-tool-btn doc-ocr-copy-btn is-hidden" id="doc-ocr-copy" disabled title="Copy the OCR text of this page">Copy OCR</button>
+                      <div class="doc-script-wrap is-hidden" id="doc-script-wrap">
+                        <button type="button" class="doc-tool-btn doc-script-btn" id="doc-script-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-script-pop" title="Show Malayalam or ISO 15919 romanized transliteration for Indic OCR text">
+                          <span id="doc-script-btn-label">Script ▾</span>
+                        </button>
+                        <div class="doc-script-pop is-hidden" id="doc-script-pop" role="dialog" aria-label="OCR script transliteration">
+                          <div role="radiogroup" aria-label="Transliteration script">
+                            <button type="button" class="doc-more-item is-active" role="radio" aria-checked="true" data-ocr-script="orig">Original</button>
+                            <button type="button" class="doc-more-item" role="radio" aria-checked="false" data-ocr-script="ml">Malayalam (മലയാളം)</button>
+                            <button type="button" class="doc-more-item" role="radio" aria-checked="false" data-ocr-script="iso">Roman (ISO 15919)</button>
+                          </div>
+                          <div class="doc-script-sep" role="separator"></div>
+                          <label class="doc-script-opt">
+                            <input type="checkbox" id="doc-script-replace" />
+                            <span>Replace original lines</span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                   <div class="doc-ocr-scroll" id="doc-ocr-scroll" tabindex="0" role="region" aria-label="Machine-read text of this page">
                     <div class="doc-ocr-body" id="doc-ocr-body">
                       <div class="doc-ocr-surface" id="doc-ocr-surface">
@@ -8705,9 +8666,8 @@
               </aside>
               <svg id="doc-bridge-annot-svg" class="doc-bridge-annot-svg" aria-label="Cross-pane annotations"></svg>
               <div class="doc-char-cards-layer" id="doc-char-cards-layer" aria-label="Unicode character cards"></div>
-              <div class="font-picker-popover" id="doc-font-pop" role="dialog" aria-label="Choose reading font" aria-hidden="true"></div>
             </div>
-            <div class="iiif-strip${mode === 'iiif' ? '' : ' is-hidden'}" id="iiif-strip" role="list"></div>
+            <div class="iiif-strip${mode === 'iiif' ? '' : ' is-hidden'}${stripUserHidden ? ' is-user-hidden' : ''}" id="iiif-strip" role="list"></div>
           </div>
 
           <div class="doc-pdf-pane is-hidden" id="doc-pdf-pane">
@@ -8728,6 +8688,9 @@
     const viewerSuggestBtn = container.querySelector('#doc-suggest-btn');
     const moreBtn = container.querySelector('#doc-more-btn');
     const moreMenu = container.querySelector('#doc-more-menu');
+    const modeToggleBtn = container.querySelector('#doc-mode-toggle-btn');
+    const fsContentsBtn = container.querySelector('#doc-fs-contents-btn');
+    const fsFontBtn = container.querySelector('#doc-fs-font-btn');
     const stripToggleBtn = container.querySelector('#doc-strip-toggle-btn');
     const rawMsOcrBtn = container.querySelector('#doc-raw-ms-ocr-btn');
     const rotateLeftBtn = container.querySelector('#doc-rotate-left');
@@ -8787,17 +8750,26 @@
     const ocrScriptBtnLabelEl = container.querySelector('#doc-script-btn-label');
     const ocrScriptPopEl = container.querySelector('#doc-script-pop');
     const ocrScriptReplaceEl = container.querySelector('#doc-script-replace');
-    const ocrFontBtn = container.querySelector('#doc-font-btn');
-    const ocrFontBtnLabelEl = container.querySelector('#doc-font-btn-label');
-    const ocrFontPopEl = container.querySelector('#doc-font-pop');
-    let fontPickerCtrl = null;
+    const ocrSizeDownBtn = container.querySelector('#doc-ocr-size-down');
+    const ocrSizeResetBtn = container.querySelector('#doc-ocr-size-reset');
+    const ocrSizeUpBtn = container.querySelector('#doc-ocr-size-up');
+    const syncOcrScaleButtons = (pct) => {
+      const val = Number.isFinite(Number(pct)) ? Number(pct) : ocrFontScalePct;
+      if (ocrSizeResetBtn) {
+        ocrSizeResetBtn.textContent = `${val}%`;
+        ocrSizeResetBtn.classList.toggle('is-active', val !== 100);
+      }
+      if (ocrSizeDownBtn) ocrSizeDownBtn.disabled = val <= OCR_FONT_SCALE_MIN;
+      if (ocrSizeUpBtn) ocrSizeUpBtn.disabled = val >= OCR_FONT_SCALE_MAX;
+    };
+    syncOcrScaleButtons(ocrFontScalePct);
     let ocrSeqAc = null;
     let ocrSearchStatusMsg = '';
     let ocrScriptMode = 'orig';
     let ocrScriptReplace = false;
     const setScriptMenuOpen = (open) => {
       if (!ocrScriptPopEl || !ocrScriptBtn) return;
-      if (open && fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
+      if (open && siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
       if (open && ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
       ocrScriptPopEl.classList.toggle('is-hidden', !open);
       ocrScriptBtn.setAttribute('aria-expanded', String(Boolean(open)));
@@ -8815,22 +8787,7 @@
       };
     };
     const syncOcrFontControl = () => {
-      if (!ocrFontBtn) return;
-      const show = Boolean(FontPicker && fontManager && ocrCorpusItem && mode === 'iiif' && ocrPaneOpen);
-      ocrFontBtn.classList.toggle('is-hidden', !show);
-      if (!show) {
-        if (fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
-        return;
-      }
-      const ctx = getOcrFontContext();
-      const tabs = FontPicker.detectScriptTabs(ctx.text, ctx);
-      const customFont =
-        tabs
-          .map((k) => (!fontManager.isDefault(k) ? fontManager.getActiveFont(k) : null))
-          .find(Boolean) || null;
-      const open = Boolean(fontPickerCtrl && fontPickerCtrl.isOpen());
-      if (ocrFontBtnLabelEl) ocrFontBtnLabelEl.textContent = customFont ? customFont.name : 'Font';
-      ocrFontBtn.classList.toggle('is-active', Boolean(customFont) || open);
+      syncSiteFontTriggers();
     };
     const getEffectiveOcrScriptMode = (data) => {
       if (!ScriptTranslit || ocrScriptMode === 'orig' || !data || !data.lines || !data.lines.length) {
@@ -8952,8 +8909,11 @@
 
     const setMoreMenuOpen = (open) => {
       if (!moreMenu || !moreBtn) return;
-      if (open && fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
+      if (open && siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
       if (open && ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
+      if (open && fsContentsBtn) {
+        fsContentsBtn.classList.toggle('is-hidden', !document.getElementById('btn-modal-contents'));
+      }
       moreMenu.classList.toggle('is-hidden', !open);
       moreBtn.setAttribute('aria-expanded', String(open));
     };
@@ -12030,9 +11990,26 @@
     if (stripToggleBtn) {
       stripToggleBtn.addEventListener('click', () => {
         stripUserHidden = !stripUserHidden;
+        safeWriteStorage(STORAGE_KEY_STRIP_OPEN, stripUserHidden ? '0' : '1');
         if (stripEl) stripEl.classList.toggle('is-user-hidden', stripUserHidden);
         stripToggleBtn.textContent = stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails';
+        if (!stripUserHidden) flushDeferredStrip();
         setMoreMenuOpen(false);
+      });
+    }
+    if (fsContentsBtn) {
+      fsContentsBtn.addEventListener('click', () => {
+        setMoreMenuOpen(false);
+        if (isViewerFullscreen()) exitFullscreen();
+        const contentsBtn = document.getElementById('btn-modal-contents');
+        if (contentsBtn) contentsBtn.click();
+      });
+    }
+    if (fsFontBtn) {
+      fsFontBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setMoreMenuOpen(false);
+        openSiteFontPicker(moreBtn || fsBtn);
       });
     }
     if (rawMsOcrBtn) {
@@ -12050,6 +12027,7 @@
       const fs = isViewerFullscreen();
       fsBtn.innerHTML = fs ? `${ICO_FS_EXIT}<span>Exit</span>` : `${ICO_FS_ENTER}<span>Fullscreen</span>`;
       fsBtn.classList.toggle('is-active', fs);
+      fsBtn.setAttribute('aria-pressed', String(fs));
     };
 
     const enterFullscreen = (useNativeApi = true) => {
@@ -12273,7 +12251,7 @@
                     ? `<a class="retrieval-error-btn is-primary" href="${escapeHtml(extLinkForErr.url)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHtml(extLinkForErr.label)} ↗</a>`
                     : ''
               }
-              <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="doc-err-minimize" title="Minimize to corner pill" aria-label="Minimize notice">–</button>
+              <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="doc-err-minimize" title="Minimize to corner pill" aria-label="Minimize notice">−</button>
               <button type="button" class="retrieval-error-btn retrieval-error-icon-btn" id="doc-err-close" title="Dismiss notice" aria-label="Dismiss notice">×</button>
             </div>
           </div>
@@ -12367,6 +12345,8 @@
       setAdjustPanelOpen(false);
       canvasPane.classList.add('is-hidden');
       pdfFallbackPane.classList.remove('is-hidden');
+      if (rotateLeftBtn) rotateLeftBtn.classList.add('is-hidden');
+      if (rotateRightBtn) rotateRightBtn.classList.add('is-hidden');
       if (nativePdfSwitchBtn) {
         nativePdfSwitchBtn.classList.remove('is-hidden');
         nativePdfSwitchBtn.textContent = 'Switch to annotatable PDF';
@@ -12436,7 +12416,6 @@
         }
         return;
       }
-      const canSwitchBack = Boolean(state.hasPdfProxy || pdfDoc);
       const errSnippet = errorDetail
         ? `<span class="pdf-err-note">${escapeHtml(errorDetail)} · </span>`
         : '';
@@ -12444,11 +12423,10 @@
       pdfFallbackPane.innerHTML = `
         <iframe class="doc-pdf-frame" src="${escapeHtml(directUrl)}#page=${currentPageNum()}&toolbar=1&navpanes=0&view=FitH" allowfullscreen title="${escapeHtml(itemTitle)} PDF viewer"></iframe>
         <div class="doc-pdf-foot">
-          <span>${errSnippet}${escapeHtml(reasonNote || 'Showing browser PDF viewer · if blank or AccessDenied, use Open PDF')}</span>
+          <span>${errSnippet}${escapeHtml(reasonNote || 'Showing browser PDF viewer · if blank or AccessDenied, use the PDF link above')}</span>
           <span class="iiif-zoom-actions">
             ${errorDetail && isGpuraItem ? '<button type="button" class="doc-link-inline-btn" id="doc-pdf-foot-suggest">✎ Report error</button>' : ''}
-            ${canSwitchBack ? '<button type="button" class="doc-link-inline-btn" id="doc-back-annot-pdf">Annotate PDF</button>' : ''}
-            <a href="${escapeHtml(workingPdfLink)}" target="_blank" rel="noopener noreferrer">Open PDF ↗</a>
+            <a class="doc-pdf-open-fs-only" href="${escapeHtml(workingPdfLink)}" target="_blank" rel="noopener noreferrer">Open PDF ↗</a>
           </span>
         </div>
       `;
@@ -12464,15 +12442,6 @@
               fromViewer: true,
             });
           }
-        });
-      }
-      const backBtn = pdfFallbackPane.querySelector('#doc-back-annot-pdf');
-      if (backBtn) {
-        backBtn.addEventListener('click', () => {
-          pdfUseNative = false;
-          pdfFallbackPane.classList.add('is-hidden');
-          canvasPane.classList.remove('is-hidden');
-          renderPdfCanvasPage(activeIdx);
         });
       }
     };
@@ -13305,7 +13274,7 @@
         iiifLoadingActive = false;
         const finalSrc = imgEl.currentSrc || imgEl.src;
         if (zoomImg.src !== finalSrc) zoomImg.src = finalSrc;
-        zoomImg.alt = `${itemTitle} — page ${idx + 1}`;
+        zoomImg.alt = `${itemTitle}, page ${idx + 1}`;
         displayedIdx = idx;
         adoptRotationForPage(idx);
         adoptAdjustForPage(idx);
@@ -13422,7 +13391,7 @@
             page: idx + 1,
             scope: 'viewer',
           });
-          showViewerError(pageSource, failedUrl, `${initialMsg} — checking status…`, retryThisPage, errOpts);
+          showViewerError(pageSource, failedUrl, `${initialMsg}: checking status…`, retryThisPage, errOpts);
           probeUrlErrorDetail(failedUrl).then((detail) => {
             if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
             recordRetrievalError({
@@ -13447,10 +13416,10 @@
       zoomFitBtn.innerHTML = isVertical ? `${ICO_FIT_V}<span>Fit</span>` : `${ICO_FIT_H}<span>Fit</span>`;
       if (isVertical) {
         zoomFitBtn.title = 'Fitted to height · click for horizontal fit (0)';
-        zoomFitBtn.setAttribute('aria-label', 'Vertical fit active — click for horizontal fit');
+        zoomFitBtn.setAttribute('aria-label', 'Vertical fit active, click for horizontal fit');
       } else if (fitMode === 'width') {
         zoomFitBtn.title = 'Fitted to width · click for vertical fit (0)';
-        zoomFitBtn.setAttribute('aria-label', 'Horizontal fit active — click for vertical fit');
+        zoomFitBtn.setAttribute('aria-label', 'Horizontal fit active, click for vertical fit');
       } else {
         zoomFitBtn.title = 'Reset to horizontal fit (0)';
         zoomFitBtn.setAttribute('aria-label', 'Reset zoom to fit width');
@@ -13766,6 +13735,7 @@
       stripMoreBtn = null;
       ocrSearchFilterActive = true;
       stripEl.classList.add('is-filtered');
+      if (matches.length > 0) stripEl.classList.remove('is-user-hidden');
       stripEl.innerHTML = '';
       if (!matches.length) {
         stripEl.innerHTML = `<div class="iiif-strip-empty"><span>No pages match “${escapeHtml(queryStr)}” in this document's OCR text.</span><button type="button" class="iiif-strip-clear-btn" data-ocr-strip-clear="1">Clear search</button></div>`;
@@ -13793,6 +13763,7 @@
       if (!hasIiif || !stripEl || !ocrSearchFilterActive) return;
       ocrSearchFilterActive = false;
       stripEl.classList.remove('is-filtered');
+      stripEl.classList.toggle('is-user-hidden', stripUserHidden);
       stripEl.innerHTML = '';
       renderedThumbs = 0;
       stripMoreBtn = null;
@@ -13911,15 +13882,17 @@
       scheduleScanFilterUpdate();
       pdfUseNative = false;
       if (viewerSection) viewerSection.classList.remove('is-native-pdf');
-      container.querySelectorAll('[data-doc-mode]').forEach((b) => {
-        b.classList.toggle('is-active', b.dataset.docMode === mode);
-      });
       pdfFallbackPane.classList.add('is-hidden');
       canvasPane.classList.remove('is-hidden');
       zoomImg.classList.toggle('is-hidden', mode !== 'iiif');
       pdfCanvas.classList.toggle('is-hidden', mode !== 'pdf');
       stripEl.classList.toggle('is-hidden', mode !== 'iiif' || !hasIiif);
       if (stripToggleBtn) stripToggleBtn.classList.toggle('is-hidden', mode !== 'iiif' || !hasIiif);
+      if (modeToggleBtn) {
+        modeToggleBtn.textContent = mode === 'iiif' ? 'Switch to PDF view' : 'Switch to Pages view';
+      }
+      if (rotateLeftBtn) rotateLeftBtn.classList.remove('is-hidden');
+      if (rotateRightBtn) rotateRightBtn.classList.remove('is-hidden');
       if (nativePdfSwitchBtn) {
         nativePdfSwitchBtn.classList.toggle('is-hidden', mode !== 'pdf');
         nativePdfSwitchBtn.textContent = 'Switch to browser PDF';
@@ -13941,11 +13914,12 @@
       }
     };
 
-    container.querySelectorAll('[data-doc-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        activateMode(btn.dataset.docMode);
+    if (modeToggleBtn) {
+      modeToggleBtn.addEventListener('click', () => {
+        setMoreMenuOpen(false);
+        activateMode(mode === 'iiif' ? 'pdf' : 'iiif');
       });
-    });
+    }
 
     if (nativePdfSwitchBtn) {
       nativePdfSwitchBtn.addEventListener('click', () => {
@@ -13985,7 +13959,7 @@
     if (rotateLeftBtn) rotateLeftBtn.addEventListener('click', () => rotatePageBy(-90));
     if (rotateRightBtn) rotateRightBtn.addEventListener('click', () => rotatePageBy(90));
 
-    // ---- "Adjust scan" panel: eight sliders, per-page / book-wide scope, and Copy previous ----
+    // ---- "Adjust scan" panel: nine sliders (5 core + 4 fine tone), per-page / book-wide scope, and Copy previous ----
     const adjustBookCheckbox = adjustPopEl ? adjustPopEl.querySelector('#doc-adjust-book') : null;
     const adjustScopeRow = adjustPopEl ? adjustPopEl.querySelector('#doc-adjust-scope') : null;
     const adjustCopyPrevBtn = adjustPopEl ? adjustPopEl.querySelector('#doc-adjust-copy-prev') : null;
@@ -14018,6 +13992,7 @@
       if (adjustCopyPrevBtn) {
         const prev = ScanFilters.pickCopyableAdjust(adjustHistory, scanAdjust);
         adjustCopyPrevBtn.disabled = !prev;
+        adjustCopyPrevBtn.classList.toggle('is-hidden', !prev);
         if (prev) {
           const origin = formatHistoryOrigin(prev);
           const diff = ScanFilters.summarizeAdjustDiff(prev.adj);
@@ -14066,7 +14041,7 @@
       if (!adjustPopEl || !adjustToggleBtn) return;
       const isOpen = Boolean(open) && !pdfUseNative;
       if (isOpen) {
-        if (fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
+        if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
         // Refresh history from storage in case another tab or book updated it.
         const latestStore = readScanAdjustStore();
         if (latestStore.history.length) adjustHistory = latestStore.history;
@@ -16244,28 +16219,14 @@
       showViewerToast(`Text of page ${ocrPageCanvas} copied`);
     });
 
-    if (FontPicker && fontManager && ocrFontPopEl && ocrFontBtn) {
-      fontPickerCtrl = FontPicker.createFontPickerPopover({
-        manager: fontManager,
-        popEl: ocrFontPopEl,
-        triggerBtn: ocrFontBtn,
-        getContext: getOcrFontContext,
-        getAnchorRects: () => ({
-          trigRect: ocrFontBtn.getBoundingClientRect(),
-          resizerRect: ocrResizerEl ? ocrResizerEl.getBoundingClientRect() : null,
-          sideBySide: ocrIsSideBySide(),
-        }),
-        onToast: showViewerToast,
-        onBeforeOpen: () => {
-          setMoreMenuOpen(false);
-          setScriptMenuOpen(false);
-          setAdjustPanelOpen(false);
-          if (ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
-        },
-        onStateChange: () => {
-          syncOcrFontControl();
-        },
-      });
+    if (ocrSizeDownBtn) {
+      ocrSizeDownBtn.addEventListener('click', () => applyOcrFontScale(ocrFontScalePct - OCR_FONT_SCALE_STEP));
+    }
+    if (ocrSizeUpBtn) {
+      ocrSizeUpBtn.addEventListener('click', () => applyOcrFontScale(ocrFontScalePct + OCR_FONT_SCALE_STEP));
+    }
+    if (ocrSizeResetBtn) {
+      ocrSizeResetBtn.addEventListener('click', () => applyOcrFontScale(100));
     }
 
     if (ocrScriptBtn && ocrScriptPopEl) {
@@ -16580,7 +16541,7 @@
           onBeforeOpen: () => {
             setMoreMenuOpen(false);
             setScriptMenuOpen(false);
-            if (fontPickerCtrl && fontPickerCtrl.isOpen()) fontPickerCtrl.close(false);
+            if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
           },
           onDraftUpdate: (val) => {
             if (ocrSearchClearEl) ocrSearchClearEl.classList.toggle('is-hidden', !val);
@@ -16754,6 +16715,7 @@
     activeViewerControls = {
       isFullscreen: isViewerFullscreen,
       exitFullscreen,
+      getCurrentPage: currentPageNum,
       getViewState: () => ({
         page: activeIdx + 1,
         zoom: zoomPct,
@@ -16765,6 +16727,29 @@
       },
       toggleOcrSourceHighlight: (src) => {
         if (!destroyed) setOcrSourceHighlight(src && src === ocrSourceHighlight ? '' : src);
+      },
+      getFontContext: () =>
+        !destroyed && ocrCorpusItem && mode === 'iiif' && ocrPaneOpen ? getOcrFontContext() : null,
+      getFontAnchorRects: () => ({
+        resizerRect: !destroyed && ocrResizerEl ? ocrResizerEl.getBoundingClientRect() : null,
+        sideBySide: !destroyed && ocrIsSideBySide(),
+      }),
+      closePopovers: () => {
+        if (destroyed) return;
+        setMoreMenuOpen(false);
+        setScriptMenuOpen(false);
+        setAdjustPanelOpen(false);
+        if (ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
+      },
+      showToast: showViewerToast,
+      onOcrScaleChange: (pct) => {
+        if (destroyed) return;
+        syncOcrScaleButtons(pct);
+        if (ocrPaneOpen) {
+          requestAnimationFrame(() => {
+            if (!destroyed) renderAnnotations();
+          });
+        }
       },
       onFontChange: () => {
         if (destroyed) return;
@@ -16896,8 +16881,8 @@
           setScriptMenuOpen(false);
           return true;
         }
-        if (fontPickerCtrl && fontPickerCtrl.isOpen()) {
-          fontPickerCtrl.close(true);
+        if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) {
+          siteFontPickerCtrl.close(true);
           return true;
         }
         if (isAdjustPanelOpen()) {
@@ -16929,6 +16914,10 @@
           renderAnnotations();
           return true;
         }
+        if (annotBarEl && !annotBarEl.classList.contains('is-hidden')) {
+          setAnnotDrawerOpen(false);
+          return true;
+        }
         return false;
       },
       cleanup: () => {
@@ -16942,7 +16931,7 @@
         if (charCardsLayerEl) charCardsLayerEl.innerHTML = '';
         if (ocrSeqAc) ocrSeqAc.destroy();
         if (ocrSearchMozhi) ocrSearchMozhi.detach();
-        if (fontPickerCtrl) fontPickerCtrl.destroy();
+        if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
         clearTimeout(ocrSearchTimer);
         window.removeEventListener('pagehide', persistBookView);
         document.removeEventListener('pointerdown', onAdjustOutsidePointerDown, true);
@@ -17102,8 +17091,9 @@
     }
   }
 
-  function renderMetaCell(label, valueHtml, spanWide) {
-    return `<div class="meta-cell${spanWide ? ' is-wide' : ''}"><div class="meta-k">${escapeHtml(label)}</div><div class="meta-v">${valueHtml}</div></div>`;
+  function renderMetaCell(label, valueHtml, spanWide, extraClass) {
+    const cls = `meta-cell${spanWide ? ' is-wide' : ''}${extraClass ? ' ' + extraClass : ''}`;
+    return `<div class="${cls}"><div class="meta-k">${escapeHtml(label)}</div><div class="meta-v">${valueHtml}</div></div>`;
   }
 
   /**
@@ -17345,7 +17335,7 @@
     `;
   }
 
-  function renderBetaMetaCellsHtml(d) {
+  function renderBetaMetaCellsHtml(d, opts = {}) {
     const cells = [];
     const orgs = Array.isArray(d.organizations) ? d.organizations : [];
     const byRole = (role) => [
@@ -17392,7 +17382,7 @@
       cells.push(renderMetaCell(roleLbl, pills));
     }
 
-    if (holders.length) {
+    if (holders.length && !opts.hasHoldingLibrary) {
       cells.push(renderMetaCell('Holding Library', formatScriptHtml(holders.join(' · '))));
     }
     if (digitizers.length) {
@@ -17414,17 +17404,6 @@
     if (d.license) {
       cells.push(renderMetaCell('License', escapeHtml(d.license)));
     }
-    const views = Number(d.views || 0);
-    const downloads = Number(d.downloads || 0);
-    if (views > 0 || downloads > 0) {
-      const stats = [
-        views > 0 ? `${views.toLocaleString()} views` : '',
-        downloads > 0 ? `${downloads.toLocaleString()} downloads` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ');
-      cells.push(renderMetaCell('Archive Activity', escapeHtml(stats)));
-    }
 
     const subjects = Array.isArray(d.subjects)
       ? [...new Set(d.subjects.map((s) => (s && s.name ? String(s.name).trim() : '')).filter(Boolean))]
@@ -17440,87 +17419,6 @@
     }
 
     return cells.join('');
-  }
-
-  function renderExtendedMetadataHtml(meta) {
-    const rows = [];
-    if (meta.altTitles.length) {
-      rows.push(`<dt>Alternate Title</dt><dd>${escapeHtml(meta.altTitles.join(' · '))}</dd>`);
-    }
-    if (meta.producers.length) {
-      rows.push(`<dt>Press / Publisher</dt><dd>${escapeHtml(meta.producers.join(' · '))}</dd>`);
-    }
-    if (meta.pages.length) {
-      const p = meta.pages.join(', ');
-      const suffix = /^\d+$/.test(p) ? ' pages' : '';
-      rows.push(`<dt>Extent</dt><dd>${escapeHtml(p + suffix)}</dd>`);
-    }
-    if (meta.sourceLib.length) {
-      rows.push(`<dt>Source Library</dt><dd>${escapeHtml(meta.sourceLib.join(' · '))}</dd>`);
-    }
-    if (meta.digitCenter.length) {
-      rows.push(`<dt>Digitization Centre</dt><dd>${escapeHtml(meta.digitCenter.join(' · '))}</dd>`);
-    }
-    if (meta.digitizedOn.length) {
-      rows.push(`<dt>Date Digitized</dt><dd>${escapeHtml(meta.digitizedOn.join(', '))}</dd>`);
-    }
-    if (meta.rights.length) {
-      rows.push(`<dt>Rights</dt><dd>${escapeHtml(meta.rights.join(' · '))}</dd>`);
-    }
-    if (meta.identifier.length) {
-      rows.push(`<dt>Catalog Slug</dt><dd><code>${escapeHtml(meta.identifier.join(', '))}</code></dd>`);
-    }
-    if (meta.mediaCount > 0) {
-      rows.push(`<dt>Attached Media</dt><dd>${meta.mediaCount} file${meta.mediaCount === 1 ? '' : 's'}</dd>`);
-    }
-    if (meta.modified) {
-      rows.push(`<dt>Last Updated</dt><dd>${escapeHtml(meta.modified)}</dd>`);
-    }
-    for (const ex of meta.extraFields) {
-      rows.push(`<dt>${escapeHtml(ex.label)}</dt><dd>${escapeHtml(ex.value)}</dd>`);
-    }
-
-    let extraHtml = '';
-    if (rows.length) {
-      extraHtml += `<dl class="modal-meta-list" style="margin-top:8px">${rows.join('')}</dl>`;
-    }
-    if (meta.description.length) {
-      extraHtml += `
-        <div class="modal-section">
-          <h3 class="modal-section-title">Description</h3>
-          <p style="margin:0;font-size:13.5px;line-height:1.55">${escapeHtml(meta.description.join('\n'))}</p>
-        </div>
-      `;
-    }
-    if (meta.subjects.length) {
-      extraHtml += `
-        <div class="modal-section">
-          <h3 class="modal-section-title">Subjects &amp; Tags</h3>
-          <div>
-            ${meta.subjects
-              .map(
-                (s) =>
-                  `<button type="button" class="meta-pill-btn" data-search-term="${escapeHtml(s)}"><span>${formatScriptHtml(s)}</span></button>`
-              )
-              .join('')}
-          </div>
-        </div>
-      `;
-    }
-    if (meta.refs.length) {
-      extraHtml += `
-        <div class="modal-section">
-          <h3 class="modal-section-title">References &amp; Writeups</h3>
-          ${meta.refs
-            .map(
-              (r) =>
-                `<div><a href="${escapeHtml(r.uri)}" target="_blank" rel="noopener noreferrer">${escapeHtml(r.label)} ↗</a></div>`
-            )
-            .join('')}
-        </div>
-      `;
-    }
-    return extraHtml;
   }
 
   function bindModalInteractivePills(container) {
@@ -17684,6 +17582,7 @@
     hideCoverPeek();
     state.modalItemId = it.id;
     state.itemRetrievalErrors.delete(it.id);
+    modalErrExpandedIds.delete(it.id);
     const isGpura = it.source === 'gpura';
     const archiveLink = Sources.getArchiveLink(it);
     const sourceAction = Sources.getSourceAction(it);
@@ -17691,8 +17590,7 @@
     if (isGpura && it.slug) loadOcrCorpusIndex().catch(() => {});
 
     const typeLabel = P.MEDIA_TYPE_LABELS[it.type] || it.type;
-    const langLabel = P.LANGUAGE_LABELS[it.lang] || it.lang;
-    elModalEyebrow.textContent = `${typeLabel} · ${langLabel}`;
+    if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
     if (elModalBarTitle) {
       elModalBarTitle.innerHTML = formatScriptHtml(it.displayTitle);
       elModalBarTitle.title = it.displayTitle;
@@ -18047,15 +17945,9 @@
     const mirrorBtns = [];
     const seenMirrorKeys = new Set([it.id]);
     if (editionCopies) {
-      editionCopies.forEach((copy) => {
-        if (seenMirrorKeys.has(copy.id)) return;
-        seenMirrorKeys.add(copy.id);
-        const cLink = Sources.getArchiveLink(copy);
-        const ppNote = copy.pageCount ? ` (${copy.pageCount} pp)` : '';
-        mirrorBtns.push(
-          `<button type="button" class="meta-pill-btn" data-switch-copy-id="${escapeHtml(copy.id)}" title="Switch viewer to copy on ${escapeHtml(cLink.name)}"><span>${escapeHtml(getSourceFacetLabel(copy.source))}${escapeHtml(ppNote)}</span></button>`
-        );
-      });
+      // Hero copy switcher already exposes linked edition copies; record their IDs so
+      // raw `it.mirrors` below only lists additional unlinked mirrors.
+      editionCopies.forEach((copy) => seenMirrorKeys.add(copy.id));
     }
     if (Array.isArray(it.mirrors) && it.mirrors.length > 0) {
       it.mirrors.forEach((m) => {
@@ -18095,22 +17987,31 @@
       : '';
 
     const holdingCellHtml = renderHoldingLibraryCellHtml(it);
+    const extActionCellHtml =
+      sourceAction.kind === 'external' && sourceAction.url
+        ? renderMetaCell(
+            'Contribute',
+            `<a class="modal-ext-inline" href="${escapeHtml(sourceAction.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(sourceAction.title || '')}">${escapeHtml(sourceAction.label)} ↗</a>`
+          )
+        : '';
+    // Ordered cleanly: bibliographic, provenance & IDs, digital copy, then muted catalog date.
+    // Facts already printed verbatim in the hero strip (year unless inferred, archive link,
+    // up to 2 authors, and linked editionCopies) are omitted to avoid repeating the hero.
     const localMetaCells = [
-      renderMetaCell('Publication Year', escapeHtml(yearDisplay)),
-      renderMetaCell('Authors', authorsHtml),
-      renderMetaCell(
-        'Original Archive',
-        `<a class="modal-ext-inline" href="${escapeHtml(archiveLink.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(archiveLink.name)} ↗</a>`
-      ),
-      holdingCellHtml ? renderMetaCell('Holding Library', holdingCellHtml) : '',
-      scanQualityCellHtml ? renderMetaCell('Scan Quality', scanQualityCellHtml) : '',
-      mirrorsHtml ? renderMetaCell('Alternate Copies', mirrorsHtml) : '',
-      histScriptPillsHtml ? renderMetaCell('Scripts', histScriptPillsHtml) : '',
-      colPillsHtml ? renderMetaCell('Collections', colPillsHtml) : '',
-      it.added ? renderMetaCell('Cataloged', escapeHtml(it.added)) : '',
       siblings.length > 1
         ? renderMetaCell('Series', formatScriptHtml(it.seriesInfo.displayTitle))
         : '',
+      it.authors.length > 2 ? renderMetaCell('All Authors', authorsHtml) : '',
+      it.year !== null && it.yearInferred
+        ? renderMetaCell('Publication Year', escapeHtml(yearDisplay))
+        : '',
+      histScriptPillsHtml ? renderMetaCell('Scripts', histScriptPillsHtml) : '',
+      colPillsHtml ? renderMetaCell('Collections', colPillsHtml) : '',
+      holdingCellHtml ? renderMetaCell('Holding Library', holdingCellHtml) : '',
+      scanQualityCellHtml ? renderMetaCell('Scan Quality', scanQualityCellHtml) : '',
+      mirrorsHtml ? renderMetaCell('Alternate Copies', mirrorsHtml) : '',
+      extActionCellHtml,
+      it.added ? renderMetaCell('Cataloged', escapeHtml(it.added), false, 'is-muted') : '',
     ]
       .filter(Boolean)
       .join('');
@@ -18152,19 +18053,11 @@
         : '';
 
     const expectViewer = Boolean(!isGpura || it.pageCount > 0 || it.slug);
-    const secondaryActionHtml =
-      sourceAction.kind === 'suggest'
-        ? `<button type="button" class="btn-secondary modal-correction-btn" id="btn-suggest-correction" title="${escapeHtml(sourceAction.title)}">✎ Suggest</button>`
-        : sourceAction.kind === 'external'
-          ? `<a class="btn-secondary modal-correction-btn" href="${escapeHtml(sourceAction.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(sourceAction.title)}">✎ ${escapeHtml(sourceAction.label)} ↗</a>`
-          : '';
 
     elModalContent.innerHTML = `
       <div class="modal-hero-strip">
         <div class="modal-hero-identity">
-          <div class="modal-cover-wrap">
-            ${coverHtml}
-          </div>
+          ${expectViewer ? '' : `<div class="modal-cover-wrap">${coverHtml}</div>`}
           <div class="modal-header-main">
             <h2 class="modal-title" id="modal-heading">${formatScriptHtml(it.displayTitle)}</h2>
             ${altTitleSubtitle}
@@ -18197,7 +18090,6 @@
             <button type="button" class="btn-secondary" id="btn-copy-cite" title="Copy citation to clipboard">
               Cite
             </button>
-            ${secondaryActionHtml}
           </div>
         </div>
       </div>
@@ -18266,8 +18158,10 @@
     const detailsToggleLbl = document.getElementById('modal-details-toggle-label');
     const detailsPanelEl = document.getElementById('modal-details-panel');
     let detailsHasExtraNotes = false;
+    let closeContentsPanel = null;
     const setDetailsPanelOpen = (open) => {
       if (!detailsPanelEl || !detailsToggleBtn) return;
+      if (open && closeContentsPanel) closeContentsPanel();
       detailsPanelEl.classList.toggle('is-hidden', !open);
       if (!open && activeViewerControls && activeViewerControls.setOcrSourceHighlight) {
         activeViewerControls.setOcrSourceHighlight('');
@@ -18306,6 +18200,7 @@
       const contentsListEl = document.getElementById('modal-contents-list');
       if (!contentsToggleBtn || !contentsPanelEl || !contentsListEl) return;
       const setContentsPanelOpen = (open) => {
+        if (open) setDetailsPanelOpen(false);
         contentsPanelEl.classList.toggle('is-hidden', !open);
         contentsToggleBtn.classList.toggle('is-open', open);
         contentsToggleBtn.setAttribute('aria-expanded', String(open));
@@ -18316,6 +18211,14 @@
         }
         if (open && contentsFilterEl) {
           contentsFilterEl.focus({ preventScroll: true });
+        }
+      };
+      closeContentsPanel = () => {
+        if (!contentsPanelEl.classList.contains('is-hidden')) {
+          contentsPanelEl.classList.add('is-hidden');
+          contentsToggleBtn.classList.remove('is-open');
+          contentsToggleBtn.setAttribute('aria-expanded', 'false');
+          if (contentsToggleLbl) contentsToggleLbl.textContent = `Contents (${entries.length}) ▾`;
         }
       };
       contentsToggleBtn.addEventListener('click', () => {
@@ -18371,9 +18274,13 @@
     const citeBtn = document.getElementById('btn-copy-cite');
     if (citeBtn) {
       citeBtn.addEventListener('click', async () => {
-        const cite = Sources.formatCitation(it);
+        const page =
+          activeViewerControls && activeViewerControls.getCurrentPage
+            ? activeViewerControls.getCurrentPage()
+            : 0;
+        const cite = Sources.formatCitation(it, { page });
         await copyTextToClipboard(cite);
-        showToast('Citation copied to clipboard');
+        showToast(page > 0 ? `Citation (p. ${page}) copied to clipboard` : 'Citation copied to clipboard');
       });
     }
 
@@ -18403,17 +18310,8 @@
       });
     }
 
-    const suggestBtn = document.getElementById('btn-suggest-correction');
-    if (suggestBtn) {
-      suggestBtn.addEventListener('click', () => {
-        const viewerCtx =
-          activeViewerControls && activeViewerControls.getSuggestContext
-            ? activeViewerControls.getSuggestContext()
-            : { fromViewer: false };
-        openSuggestCorrectionDialog(it, viewerCtx);
-      });
-    }
     updateSuggestButtonsErrorBadge(it.id);
+    syncSiteFontTriggers();
 
     const handleNoViewerAvailable = (viewerSlot) => {
       if (viewerSlot) viewerSlot.innerHTML = '';
@@ -18569,6 +18467,7 @@
             itemSlug: '',
             ocrProvider,
             suppressAutoOcr,
+            sourceAction,
             deepLink: effectiveDeepLink(),
             savedView,
             fromPopstate: Boolean(opts && opts.fromPopstate),
@@ -18639,7 +18538,7 @@
 
         if (wrapped._source === 'beta') {
           const d = wrapped.data;
-          const extraCells = renderBetaMetaCellsHtml(d);
+          const extraCells = renderBetaMetaCellsHtml(d, { hasHoldingLibrary: Boolean(holdingCellHtml) });
           if (extraCells) {
             metaGrid.insertAdjacentHTML('beforeend', extraCells);
             bindModalInteractivePills(metaGrid);
@@ -18988,7 +18887,7 @@
       } catch (_) {}
       window.open(openHref, '_blank', 'noopener,noreferrer');
       closeSuggestCorrectionDialog();
-      showToast('Correction copied — click "Suggest correction" on gpura.org and paste');
+      showToast('Correction copied: click "Suggest correction" on gpura.org and paste');
     };
 
     textarea.addEventListener('input', syncTextareaState);
@@ -19018,7 +18917,7 @@
     closeBtn.addEventListener('click', closeSuggestCorrectionDialog);
     cancelBtn.addEventListener('click', closeSuggestCorrectionDialog);
     directLink.addEventListener('click', () => {
-      showToast('Opened gpura.org — click "Suggest correction" on the item page');
+      showToast('Opened gpura.org: click "Suggest correction" on the item page');
       closeSuggestCorrectionDialog();
     });
     submitBtn.addEventListener('click', submitAndOpen);
@@ -19063,7 +18962,7 @@
     const tabs = [
       { id: 'search', num: '01', label: 'Search & Charts' },
       { id: 'reader', num: '02', label: 'Reader & Annotations' },
-      { id: 'shortcuts', num: '03', label: 'Shortcuts & Offline' },
+      { id: 'shortcuts', num: '03', label: 'Shortcuts' },
     ];
 
     return `
@@ -19071,7 +18970,7 @@
         ${tabs
           .map(
             (t, i) =>
-              `<button type="button" class="guide-tab-btn${i === 0 ? ' is-active' : ''}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}" aria-controls="guide-panel-${t.id}" data-guide-tab="${t.id}"><span class="guide-tab-num">${t.num}</span><span>${t.label}</span></button>`
+              `<button type="button" class="guide-tab-btn${i === 0 ? ' is-active' : ''}" role="tab" aria-selected="${i === 0 ? 'true' : 'false'}" tabindex="${i === 0 ? '0' : '-1'}" aria-controls="guide-panel-${t.id}" data-guide-tab="${t.id}"><span class="guide-tab-num">${t.num}</span><span>${t.label}</span></button>`
           )
           .join('')}
       </div>
@@ -19091,7 +18990,7 @@
               <span class="guide-sec-num">01</span>
               <div>
                 <h3 class="guide-sec-title">Natural-Language, Cross-Script &amp; Mozhi 2 Search</h3>
-                <p class="guide-sec-sub">Dates, spans, page bounds, languages, collections, and authors parse into removable filter chips on every keystroke. Toggle <strong>മൊഴി</strong> inside the search box (or inside OCR search and text annotations) to type Malayalam phonetically (e.g. <span class="guide-mono">malayaaLam → മലയാളം</span>, prefix <span class="guide-mono">\\word</span> for English).</p>
+                <p class="guide-sec-sub">Dates, spans, page bounds, languages, collections, and authors parse into removable filter chips on every keystroke. Toggle <strong>മൊഴി</strong> inside the search box (or inside OCR search and text annotations) to type Malayalam phonetically (e.g. <span class="guide-mono">malayaaLam → മലയാളം</span>, prefix <span class="guide-mono">\\word</span> for English). Use <strong>U+</strong> (or type <span class="guide-mono">:</span> for named sequences and <span class="guide-mono">seq:</span> for Unicode short names such as <span class="guide-mono">seq:KA VIRAMA KA</span>) to search exact code points.</p>
               </div>
             </div>
 
@@ -19167,7 +19066,7 @@
               <span class="guide-sec-num">02</span>
               <div>
                 <h3 class="guide-sec-title">Interactive Charts &amp; 3-State Filtering</h3>
-                <p class="guide-sec-sub">Every chart bar, tile, and donut slice filters the archive with saffron hover brushing onto the Publication Timeline. On phones, tap <strong>Show charts</strong> to switch between charts in one compact tab view.</p>
+                <p class="guide-sec-sub">Click <strong>Filters &amp; charts</strong> to open the interactive timeline and facet cards. Every chart bar, tile, and donut slice filters the archive with saffron hover brushing onto the Publication Timeline.</p>
               </div>
             </div>
 
@@ -19250,12 +19149,11 @@
               <span class="guide-tag">Media Types</span>
               <span class="guide-tag">Languages</span>
               <span class="guide-tag">Sources</span>
-              <span class="guide-tag">Scripts</span>
+              <span class="guide-tag">OCR</span>
+              <span class="guide-tag">Scan Quality</span>
               <span class="guide-tag">Collections</span>
-              <span class="guide-tag">Page Count</span>
               <span class="guide-tag">Top Authors</span>
-              <span class="guide-tag">Top Series</span>
-              <span class="guide-tag">Top Decades</span>
+              <span class="guide-tag">Scripts</span>
             </p>
           </section>
 
@@ -19310,7 +19208,7 @@
                 <text x="20" y="24" class="gsvg-mono" font-size="10">‹ 32 / 162 ›</text>
                 <text x="108" y="24" class="gsvg-mono" font-size="10">− 100% + Fit</text>
                 <rect x="278" y="10" width="56" height="20" rx="4" fill="var(--teal)"/>
-                <text x="306" y="24" text-anchor="middle" fill="#fff" font-family="var(--font-body)" font-size="9.5">OCR text</text>
+                <text x="306" y="24" text-anchor="middle" fill="var(--on-accent)" font-family="var(--font-body)" font-size="9.5">OCR text</text>
                 <rect x="339" y="10" width="44" height="20" rx="4" class="gsvg-surface" stroke="var(--line-strong)"/>
                 <text x="361" y="24" text-anchor="middle" class="gsvg-body" font-size="9.5">Find</text>
                 <rect x="388" y="10" width="66" height="20" rx="4" class="gsvg-surface" stroke="var(--saff)"/>
@@ -19348,16 +19246,16 @@
 
             <div class="guide-grid-2">
               <div class="guide-card">
-                <h4 class="guide-card-title">Deep Zoom &amp; Clean Reading View</h4>
-                <p class="guide-card-desc">Record metadata and abstracts tuck cleanly behind <strong>Details</strong> so pages appear immediately. Zoom from <strong>50% to 2000%</strong> via <kbd>+</kbd>/<kbd>−</kbd>, <kbd>Ctrl/⌘+Scroll</kbd>, or double-click (<span class="guide-mono">100% → 250% → 600% → 100%</span>). Toggle page thumbnails or browser PDF from the <strong>⋯</strong> menu.</p>
+                <h4 class="guide-card-title">Deep Zoom, Adjust &amp; Clean Reading View</h4>
+                <p class="guide-card-desc">Record metadata and abstracts tuck cleanly behind <strong>Details</strong> so pages appear immediately. Zoom from <strong>50% to 2000%</strong> via <kbd>+</kbd>/<kbd>−</kbd>, <kbd>Ctrl/⌘+Scroll</kbd>, or double-click (<span class="guide-mono">100% → 250% → 600% → 100%</span>). Use <strong>Adjust</strong> for non-generative tone and sharpening sliders (5 core sliders plus 4 fine tone sliders). Rotate pages, switch between Pages and PDF, or show page thumbnails from the <strong>⋯</strong> menu.</p>
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Contextual Annotate Drawer &amp; Curves</h4>
                 <p class="guide-card-desc">Click <strong>✎ Annotate</strong> (opens straight into <strong>Box</strong>, or press <kbd>B</kbd>/<kbd>L</kbd>/<kbd>T</kbd>) for <strong>Box</strong>, <strong>Line</strong>, and <strong>Text</strong> annotations spanning scan, divider, and OCR text. Select any line to toggle arrowheads on either end, drag its endpoint dots to reposition, or drag the amber diamond (<span class="guide-mono">◆</span>) in 2D to curve (double-click to straighten). Inside any text box, toggle <strong>U+ Chars</strong> for a vertically resizable Unicode breakdown card and <strong>മൊഴി</strong> for Malayalam typing.</p>
               </div>
               <div class="guide-card">
-                <h4 class="guide-card-title">Side-by-Side OCR &amp; Whole-Book Find</h4>
-                <p class="guide-card-desc">For Gpura Corpus books, <strong>OCR text</strong> opens beside the scan with synchronized scrolling and a resizable split. Click <strong>Find</strong> to search across the entire book with optional <strong>മൊഴി</strong> Malayalam typing; the thumbnail carousel filters to matching pages with hit badges. Select short OCR text for a Unicode breakdown, then drag its <strong>⋮⋮</strong> grip or click <strong>Pin</strong> to save it as a card.</p>
+                <h4 class="guide-card-title">Side-by-Side OCR, Fonts &amp; Whole-Book Find</h4>
+                <p class="guide-card-desc">When OCR text is available (Granthappura, Wikisource, Internet Archive, and BSB), <strong>OCR text</strong> opens beside the scan with synchronized scrolling, a resizable split, inline <strong>− / +</strong> text sizing (70% to 200%), <strong>Copy OCR</strong>, and <strong>Script</strong> transliteration (Malayalam and ISO 15919). Pick Indic or OCR Latin fonts (including Sulekha) site-wide from the <strong>Font</strong> button in the header or viewer bar. Click <strong>Find</strong> to search across the entire book with <strong>U+</strong> or <strong>മൊഴി</strong>; matching pages automatically open in the thumbnail strip.</p>
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Live Address Bar URLs &amp; Back History</h4>
@@ -19375,14 +19273,14 @@
           </section>
         </div>
 
-        <!-- Tab 3: Shortcuts & Offline -->
+        <!-- Tab 3: Shortcuts -->
         <div class="guide-tab-panel is-hidden" id="guide-panel-shortcuts" role="tabpanel" data-guide-panel="shortcuts">
           <section class="guide-section" id="guide-shortcuts">
             <div class="guide-sec-head">
               <span class="guide-sec-num">05</span>
               <div>
-                <h3 class="guide-sec-title">Keyboard Shortcuts, Live Sync &amp; Offline Copy</h3>
-                <p class="guide-sec-sub">Navigate records, pages, and annotations rapidly from the keyboard, or save the entire archive app as one portable file.</p>
+                <h3 class="guide-sec-title">Keyboard Shortcuts &amp; External URLs</h3>
+                <p class="guide-sec-sub">Navigate records, pages, rotation, and annotations directly from the keyboard, or paste any supported archive or IIIF link.</p>
               </div>
             </div>
 
@@ -19392,10 +19290,11 @@
               <div class="guide-kbd-item"><kbd>B</kbd> <kbd>L</kbd> <kbd>T</kbd> <kbd>C</kbd><span>Toggle Box, Line, Text, or U+ Chars mode</span></div>
               <div class="guide-kbd-item"><kbd>←</kbd> <kbd>→</kbd><span>Turn book pages (<kbd>Shift+←</kbd>/<kbd>→</kbd> for prev/next record)</span></div>
               <div class="guide-kbd-item"><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd><span>Zoom in, zoom out, or toggle horizontal/vertical Fit</span></div>
+              <div class="guide-kbd-item"><kbd>R</kbd> <kbd>Shift+R</kbd><span>Rotate current page 90° clockwise or counter-clockwise</span></div>
               <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Scroll</kbd><span>Pointer-anchored smooth zoom</span></div>
               <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Z</kbd><span>Undo last annotation on current page</span></div>
               <div class="guide-kbd-item"><kbd>Delete</kbd><span>Remove selected annotation</span></div>
-              <div class="guide-kbd-item"><kbd>Esc</kbd><span>Unwind menu → editor → char popup → OCR search → tool → selection → fullscreen → modal</span></div>
+              <div class="guide-kbd-item"><kbd>Esc</kbd><span>Unwind menu → font or adjust → editor → char popup → OCR search → tool → selection → annotate bar → fullscreen → modal</span></div>
             </div>
 
             <div class="guide-offline-note">
@@ -19430,6 +19329,7 @@
           const active = b.dataset.guideTab === tabId;
           b.classList.toggle('is-active', active);
           b.setAttribute('aria-selected', String(active));
+          b.setAttribute('tabindex', active ? '0' : '-1');
         });
         panels.forEach((p) => {
           p.classList.toggle('is-hidden', p.dataset.guidePanel !== tabId);
@@ -19516,11 +19416,13 @@
       clearPendingGpuraDeepLink();
     }
     closeSuggestCorrectionDialog(false);
+    if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
     if (activeViewerControls) {
       activeViewerControls.cleanup();
       activeViewerControls = null;
     }
     state.modalItemId = null;
+    syncSiteFontTriggers();
     const modalCard = elModalBackdrop ? elModalBackdrop.querySelector('.item-modal') : null;
     if (modalCard) modalCard.classList.remove('is-expanded');
     elModalBackdrop.classList.add('is-hidden');
@@ -19746,7 +19648,10 @@
   // -------------------------------------------------------------------------
 
   async function detectCapabilities() {
-    if (location.protocol.startsWith('http')) {
+    const isLocalDev =
+      /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname) ||
+      /\.googlers\.com$/.test(location.hostname);
+    if (location.protocol.startsWith('http') && isLocalDev) {
       try {
         const r = await fetch('/api/health', { method: 'GET' });
         if (r.ok) {
@@ -19962,8 +19867,8 @@
     const syncSearchPlaceholder = (mozhiOn) => {
       if (isMobileViewport()) {
         elQueryInput.placeholder = mozhiOn
-          ? 'Mozhi 2 ON (malayaaLam → മലയാളം)…'
-          : 'Search titles, authors, years…';
+          ? 'Mozhi 2 on (malayaaLam → മലയാളം)…'
+          : 'Search or paste archive URL…';
       } else {
         elQueryInput.placeholder = mozhiOn
           ? 'Mozhi 2 Malayalam typing ON (e.g. malayaaLam → മലയാളം, \\word for English)…'
@@ -20358,7 +20263,32 @@
       }
     };
 
-    // Toolbar "Search inside N volumes" / "Search full text" toggle + panel form
+    // Mobile compact "More" popover for Group series and narrowed Search inside
+    if (elBtnResultsMore && elResultsSecondaryWrap) {
+      const closeResultsMore = () => {
+        elResultsSecondaryWrap.classList.remove('is-mob-open');
+        elBtnResultsMore.setAttribute('aria-expanded', 'false');
+      };
+      elBtnResultsMore.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const next = !elResultsSecondaryWrap.classList.contains('is-mob-open');
+        elResultsSecondaryWrap.classList.toggle('is-mob-open', next);
+        elBtnResultsMore.setAttribute('aria-expanded', String(next));
+      });
+      document.addEventListener('click', (e) => {
+        if (
+          elResultsSecondaryWrap.classList.contains('is-mob-open') &&
+          !elResultsSecondaryWrap.contains(e.target) &&
+          e.target !== elBtnResultsMore
+        ) {
+          closeResultsMore();
+        }
+      });
+      elBtnGroupToggle.addEventListener('click', closeResultsMore);
+      if (elBtnSearchInside) elBtnSearchInside.addEventListener('click', closeResultsMore);
+    }
+
+    // Toolbar "Search inside N volumes" toggle + panel form
     if (elBtnSearchInside && elResultsInsidePanel) {
       elBtnSearchInside.addEventListener('click', () => {
         state.insideSearchPanelOpen = !state.insideSearchPanelOpen;
@@ -20366,8 +20296,11 @@
         elBtnSearchInside.setAttribute('aria-expanded', String(state.insideSearchPanelOpen));
         elResultsInsidePanel.classList.toggle('is-hidden', !state.insideSearchPanelOpen);
         if (state.insideSearchPanelOpen && elResultsInsideInput) {
-          if (!elResultsInsideInput.value.trim() && state.query.trim()) {
-            elResultsInsideInput.value = state.query.trim();
+          const kwPrefill = Array.isArray(state.filter.keywords)
+            ? state.filter.keywords.join(' ').trim()
+            : '';
+          if (!elResultsInsideInput.value.trim() && kwPrefill) {
+            elResultsInsideInput.value = kwPrefill;
           }
           elResultsInsideInput.focus({ preventScroll: true });
         } else {
@@ -20405,29 +20338,7 @@
       });
     }
 
-    // Row, TOC pill, series full-text search, inline author, run-strip & accordion click delegation
-    elTbody.addEventListener('submit', (e) => {
-      const form = e.target.closest('form[data-inside-form="series"]');
-      if (!form) return;
-      e.preventDefault();
-      const sk = form.dataset.seriesKey;
-      const group = state.groupedRows.find((g) => g.key === sk);
-      if (!group) return;
-      const row = form.closest('tr.series-content-search-row');
-      const inputEl = form.querySelector('.inside-search-input');
-      const statusEl = form.querySelector('.inside-search-status');
-      const stopBtn = form.querySelector('[data-inside-stop]');
-      const resultsEl = row ? row.querySelector('.inside-search-results') : null;
-      runLiveInsideSearch({
-        items: group.items,
-        query: inputEl ? inputEl.value : '',
-        resultsEl,
-        statusEl,
-        stopBtn,
-        slotKey: `series:${sk}`,
-      });
-    });
-
+    // Row, TOC pill, inline author, run-strip & accordion click delegation
     elTbody.addEventListener('click', (e) => {
       const tocHitBtn = e.target.closest('[data-open-toc-item]');
       if (tocHitBtn) {
@@ -20615,6 +20526,17 @@
         return;
       }
       if (state.modalItemId !== null) {
+        if (e.key === 'Escape' && modalErrExpandedIds.has(state.modalItemId)) {
+          e.preventDefault();
+          modalErrExpandedIds.delete(state.modalItemId);
+          renderModalRetrievalErrors(state.modalItemId);
+          return;
+        }
+        if (e.key === 'Escape' && siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) {
+          e.preventDefault();
+          siteFontPickerCtrl.close(true);
+          return;
+        }
         if (
           e.key === 'Escape' &&
           activeViewerControls &&
@@ -20724,6 +20646,23 @@
         return;
       }
       if (e.key === 'Escape') {
+        if (globalErrExpanded) {
+          e.preventDefault();
+          globalErrExpanded = false;
+          renderGlobalRetrievalErrors();
+          return;
+        }
+        if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) {
+          e.preventDefault();
+          siteFontPickerCtrl.close(true);
+          return;
+        }
+        if (elResultsSecondaryWrap && elResultsSecondaryWrap.classList.contains('is-mob-open')) {
+          e.preventDefault();
+          elResultsSecondaryWrap.classList.remove('is-mob-open');
+          if (elBtnResultsMore) elBtnResultsMore.setAttribute('aria-expanded', 'false');
+          return;
+        }
         hideCoverPeek();
         return;
       }
@@ -20740,15 +20679,10 @@
       }
     });
 
-    // Browser Back/Forward + in-app Back button
-    if (elBtnHistoryBack) {
-      elBtnHistoryBack.addEventListener('click', () => {
-        if (currentHistoryIdx > 0) history.back();
-      });
-    }
+    // Browser Back/Forward
     window.addEventListener('popstate', handlePopState);
 
-    // Topbar actions (Open URL, Guide, Theme)
+    // Lazy Open URL modal (used for Google Books mirror lookup and Guide sample links)
     const elOpenUrlBackdrop = document.getElementById('open-url-backdrop');
     if (UrlDialog && elOpenUrlBackdrop) {
       openUrlDialogCtrl = UrlDialog.createOpenUrlDialog({
@@ -20758,9 +20692,43 @@
         popFocusScope,
       });
     }
-    const elBtnOpenUrl = document.getElementById('btn-open-url');
-    if (elBtnOpenUrl && openUrlDialogCtrl) {
-      elBtnOpenUrl.addEventListener('click', () => openUrlDialogCtrl.open());
+
+    if (FontPicker && fontManager && elSiteFontPop && elBtnSiteFont) {
+      siteFontPickerCtrl = FontPicker.createFontPickerPopover({
+        manager: fontManager,
+        popEl: elSiteFontPop,
+        triggerBtn: elBtnSiteFont,
+        extraTriggers: elBtnModalFont ? [elBtnModalFont] : [],
+        getContext: getSiteFontContext,
+        getAnchorRects: (anchorBtn) => {
+          const activeBtn = anchorBtn || (state.modalItemId !== null ? elBtnModalFont : elBtnSiteFont);
+          const viewerAnchors =
+            activeViewerControls && activeViewerControls.getFontAnchorRects
+              ? activeViewerControls.getFontAnchorRects()
+              : { resizerRect: null, sideBySide: false };
+          return {
+            trigRect: activeBtn ? activeBtn.getBoundingClientRect() : null,
+            resizerRect: viewerAnchors.resizerRect,
+            sideBySide: viewerAnchors.sideBySide,
+          };
+        },
+        onToast: (msg) => {
+          if (activeViewerControls && activeViewerControls.showToast) activeViewerControls.showToast(msg);
+          else showToast(msg);
+        },
+        onBeforeOpen: () => {
+          if (activeViewerControls && activeViewerControls.closePopovers) {
+            activeViewerControls.closePopovers();
+          }
+          if (elResultsSecondaryWrap && elResultsSecondaryWrap.classList.contains('is-mob-open')) {
+            elResultsSecondaryWrap.classList.remove('is-mob-open');
+            if (elBtnResultsMore) elBtnResultsMore.setAttribute('aria-expanded', 'false');
+          }
+        },
+        onStateChange: () => {
+          syncSiteFontTriggers();
+        },
+      });
     }
 
     const elBtnGuide = document.getElementById('btn-guide');
@@ -20811,6 +20779,7 @@
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     if (fontManager) fontManager.init();
+    applyOcrFontScale(readStoredOcrFontScale(), { persist: false });
     if (Array.isArray(CATALOG && CATALOG.rows)) {
       for (let i = 0; i < CATALOG.rows.length; i++) {
         STATIC_GPURA_IDS.add(String(CATALOG.rows[i][0]));
@@ -20820,6 +20789,7 @@
     updateHeaderStatus('');
     initTryExamples();
     bindEvents();
+    syncSiteFontTriggers();
 
     // Restore state: URL params (query or any filter/sort field) take priority over localStorage.
     const searchParams = new URLSearchParams(location.search);
@@ -20845,11 +20815,8 @@
             state.query = typeof saved.query === 'string' ? saved.query : '';
             state.view = saved.view === 'grid' ? 'grid' : 'table';
             state.grouped = saved.grouped !== false;
-            if (typeof saved.chartsOpenDesktop === 'boolean') {
-              state.chartsOpenDesktop = saved.chartsOpenDesktop;
-            } else if (typeof saved.chartsOpen === 'boolean') {
-              // Legacy boolean applies only to desktop; mobile always defaults closed.
-              state.chartsOpenDesktop = saved.chartsOpen;
+            if (typeof saved.chartsOpenDesktopV2 === 'boolean') {
+              state.chartsOpenDesktop = saved.chartsOpenDesktopV2;
             }
             if (typeof saved.chartsOpenMobile === 'boolean') {
               state.chartsOpenMobile = saved.chartsOpenMobile;

@@ -105,7 +105,7 @@
     }),
     latin: Object.freeze({
       key: 'latin',
-      label: 'Latin',
+      label: 'Latin (OCR)',
       cssVar: '--ocr-latin-font',
       fallback: 'Georgia',
       defaultId: 'latin:georgia',
@@ -463,6 +463,14 @@
    */
   function detectScriptTabs(text, opts) {
     const info = opts || {};
+    if (info.allScripts) {
+      const all = [...INDIC_KEYS, 'latin'];
+      const hint = LANG_TO_SCRIPT[String(info.itemLang || '').toLowerCase()];
+      if (hint && all.includes(hint)) {
+        return [hint, ...all.filter((k) => k !== hint)];
+      }
+      return all;
+    }
     const sample = String(text || '');
     const scored = [];
     for (const key of INDIC_KEYS) {
@@ -882,12 +890,23 @@
     manager,
     popEl,
     triggerBtn,
+    extraTriggers,
     getContext,
     getAnchorRects,
     onToast,
     onBeforeOpen,
     onStateChange,
   }) {
+    const triggers = [];
+    if (triggerBtn) triggers.push(triggerBtn);
+    if (Array.isArray(extraTriggers)) {
+      for (const t of extraTriggers) {
+        if (t && !triggers.includes(t)) triggers.push(t);
+      }
+    }
+    const homeParent = popEl ? popEl.parentNode : null;
+    const homeNextSibling = popEl ? popEl.nextSibling : null;
+    let activeTrigger = triggerBtn || null;
     let tabs = ['ml', 'latin'];
     let activeTab = 'ml';
     let searchQuery = '';
@@ -895,6 +914,15 @@
     let hoverTimer = null;
     let previewToken = 0;
     const expandedFamilies = new Set();
+
+    const restoreHostParent = () => {
+      if (!popEl || !homeParent || popEl.parentNode === homeParent) return;
+      if (homeNextSibling && homeNextSibling.parentNode === homeParent) {
+        homeParent.insertBefore(popEl, homeNextSibling);
+      } else {
+        homeParent.appendChild(popEl);
+      }
+    };
 
     const isOpen = () => Boolean(popEl && popEl.classList.contains('is-open'));
 
@@ -916,7 +944,7 @@
         popEl.style.maxHeight = '';
         return;
       }
-      const { trigRect, resizerRect, sideBySide } = getAnchorRects();
+      const { trigRect, resizerRect, sideBySide } = getAnchorRects(activeTrigger);
       const top = Math.max(12, Math.round((trigRect ? trigRect.bottom : 48) + 4));
       const maxHeight = Math.max(260, Math.min(540, window.innerHeight - top - 16));
       let popWidth = 340;
@@ -937,11 +965,16 @@
     const close = (restoreFocus) => {
       if (!isOpen()) return;
       cancelPreview();
+      const prevTrigger = activeTrigger;
       popEl.classList.remove('is-open');
       popEl.setAttribute('aria-hidden', 'true');
-      if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'false');
+      for (const t of triggers) t.setAttribute('aria-expanded', 'false');
+      if (prevTrigger && prevTrigger.hasAttribute('aria-expanded')) {
+        prevTrigger.setAttribute('aria-expanded', 'false');
+      }
+      restoreHostParent();
       if (onStateChange) onStateChange(false);
-      if (restoreFocus && triggerBtn) triggerBtn.focus();
+      if (restoreFocus && prevTrigger && prevTrigger.isConnected) prevTrigger.focus();
     };
 
     const render = () => {
@@ -1309,8 +1342,15 @@
       popEl.appendChild(addBox);
     };
 
-    const open = () => {
+    const open = (anchorBtn) => {
       if (onBeforeOpen) onBeforeOpen();
+      activeTrigger = anchorBtn || triggerBtn || null;
+      const fsEl = document.fullscreenElement;
+      if (fsEl && popEl.parentNode !== fsEl) {
+        fsEl.appendChild(popEl);
+      } else if (!fsEl) {
+        restoreHostParent();
+      }
       const ctx = getContext ? getContext() : {};
       tabs = detectScriptTabs(ctx.text, ctx);
       activeTab = tabs[0] || 'ml';
@@ -1319,40 +1359,62 @@
       render();
       popEl.classList.add('is-open');
       popEl.setAttribute('aria-hidden', 'false');
-      if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'true');
+      for (const t of triggers) t.setAttribute('aria-expanded', String(t === activeTrigger));
+      if (activeTrigger && activeTrigger.hasAttribute('aria-expanded')) {
+        activeTrigger.setAttribute('aria-expanded', 'true');
+      }
       position();
       if (onStateChange) onStateChange(true);
       const s = popEl.querySelector('.font-search-input');
       if (s) s.focus({ preventScroll: true });
     };
 
-    const onTriggerClick = (e) => {
-      e.stopPropagation();
-      if (isOpen()) close(true);
-      else open();
+    const toggle = (anchorBtn) => {
+      const targetBtn = anchorBtn || triggerBtn || null;
+      if (isOpen() && (!targetBtn || targetBtn === activeTrigger)) close(true);
+      else open(targetBtn);
     };
+
+    const triggerHandlers = triggers.map((btn) => {
+      const handler = (e) => {
+        e.stopPropagation();
+        toggle(btn);
+      };
+      btn.addEventListener('click', handler);
+      return { btn, handler };
+    });
     const onOutsidePointerDown = (e) => {
       if (!isOpen()) return;
       const target = e.target;
       if (popEl.contains(target)) return;
-      if (triggerBtn && triggerBtn.contains(target)) return;
+      if (triggers.some((t) => t.contains(target))) return;
+      if (activeTrigger && activeTrigger.contains(target)) return;
       close(false);
     };
+    const onFsChange = () => {
+      if (isOpen()) close(false);
+      else restoreHostParent();
+    };
 
-    if (triggerBtn) triggerBtn.addEventListener('click', onTriggerClick);
     document.addEventListener('pointerdown', onOutsidePointerDown, true);
+    document.addEventListener('fullscreenchange', onFsChange);
     window.addEventListener('resize', position);
 
     return {
       isOpen,
       open,
+      toggle,
       close,
       position,
       destroy: () => {
         close(false);
-        if (triggerBtn) triggerBtn.removeEventListener('click', onTriggerClick);
+        for (const { btn, handler } of triggerHandlers) {
+          btn.removeEventListener('click', handler);
+        }
         document.removeEventListener('pointerdown', onOutsidePointerDown, true);
+        document.removeEventListener('fullscreenchange', onFsChange);
         window.removeEventListener('resize', position);
+        restoreHostParent();
       },
     };
   }

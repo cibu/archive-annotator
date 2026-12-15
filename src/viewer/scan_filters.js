@@ -1,8 +1,8 @@
 /**
  * Scan display adjustments for the document viewer.
  *
- * Turns the ten "Adjust scan" sliders (exposure, highlights, shadows, whites,
- * contrast, clarity, sharpening, clean paper, dehaze, vibrance) into a short chain of SVG filter
+ * Turns the nine "Adjust scan" sliders (exposure, highlights, shadows,
+ * contrast, clarity, sharpening, clean paper, dehaze, saturation) into a short chain of SVG filter
  * primitives. Every step is plain, repeatable image maths (blur, subtract,
  * tone curve): nothing here invents or redraws letter shapes.
  *
@@ -53,15 +53,6 @@
       hint: 'Lifts or deepens only the dark areas. Example: +60 opens up writing lost in a dark stain.',
     },
     {
-      key: 'whites',
-      label: 'Whites',
-      group: 'Light',
-      min: -100,
-      max: 100,
-      def: 0,
-      hint: 'Sets how bright the brightest tone is. Example: +40 turns yellowed paper closer to white.',
-    },
-    {
       key: 'contrast',
       label: 'Contrast',
       group: 'Contrast & detail',
@@ -108,7 +99,7 @@
     },
     {
       key: 'vibrance',
-      label: 'Vibrance',
+      label: 'Saturation',
       group: 'Color & haze',
       min: -100,
       max: 100,
@@ -203,14 +194,14 @@
   }
 
   /**
-   * When the tone settings reduce to "multiply and add" (exposure, whites and contrast only),
+   * When the tone settings reduce to "multiply and add" (exposure and contrast only),
    * returns that `{ slope, intercept }`; otherwise null. Example: the default contrast 22 gives
    * `{ slope: 1.22, intercept: -0.11 }`.
    */
   function toneAffine(adj) {
     const a = normalizeAdjust(adj);
     if (a.highlights !== 0 || a.shadows !== 0 || a.dehaze !== 0) return null;
-    const gain = Math.pow(2, a.exposure / 50 / 2.2) / (1 - 0.25 * (a.whites / 100));
+    const gain = Math.pow(2, a.exposure / 50 / 2.2);
     const c = a.contrast / 100;
     const slope = c >= 0 ? 1 + c : 1 + c / 2;
     return { slope: gain * slope, intercept: 0.5 * (1 - slope) };
@@ -218,11 +209,11 @@
 
   /**
    * Builds the tone curve for one colour channel: maps an input tone (0 = black, 1 = white) to
-   * the adjusted tone. Steps, in order: exposure, whites, dehaze, contrast, highlights/shadows.
+   * the adjusted tone. Steps, in order: exposure, dehaze, contrast, highlights/shadows.
    */
   function buildToneFunction(adj) {
     const a = normalizeAdjust(adj);
-    const gain = Math.pow(2, a.exposure / 50 / 2.2) / (1 - 0.25 * (a.whites / 100));
+    const gain = Math.pow(2, a.exposure / 50 / 2.2);
     const d = a.dehaze / 100;
     const c = a.contrast / 100;
     const slope = c >= 0 ? 1 + c : 1 + c / 2;

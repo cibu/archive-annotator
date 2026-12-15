@@ -906,12 +906,15 @@ check('computeIiifTilePlan never cuts tiles finer than a blown-up master really 
 
 check('Adjust scan defaults reproduce the approved look and adapt sharpening to magnification', () => {
   const def = ScanFilters.defaultAdjust();
-  assert.deepEqual(def, { exposure: 0, highlights: 0, shadows: 0, whites: 0, contrast: 22, clarity: 0, sharpen: 45, cleanPaper: 0, dehaze: 0, vibrance: 0 });
+  assert.deepEqual(def, { exposure: 0, highlights: 0, shadows: 0, contrast: 22, clarity: 0, sharpen: 45, cleanPaper: 0, dehaze: 0, vibrance: 0 });
   assert.equal(ScanFilters.isDefaultAdjust(def), true);
   assert.equal(ScanFilters.isNeutralAdjust(def), false);
   assert.deepEqual(ScanFilters.ADJUST_CONTROLS.map((c) => c.key), [
-    'exposure', 'highlights', 'shadows', 'whites', 'contrast', 'clarity', 'sharpen', 'cleanPaper', 'dehaze', 'vibrance',
+    'exposure', 'highlights', 'shadows', 'contrast', 'clarity', 'sharpen', 'cleanPaper', 'dehaze', 'vibrance',
   ]);
+  assert.equal(ScanFilters.CONTROL_BY_KEY.whites, undefined, 'Whites slider removed (redundant with exposure)');
+  assert.equal(ScanFilters.CONTROL_BY_KEY.vibrance.label, 'Saturation');
+  assert.deepEqual(ScanFilters.normalizeAdjust({ whites: 40, contrast: 22, sharpen: 45 }), def, 'legacy whites key is ignored');
   assert.ok(ScanFilters.ADJUST_CONTROLS.every((c) => typeof c.group === 'string' && c.group.length > 0));
 
   // Shown at its own resolution: the same two primitives the viewer shipped with.
@@ -935,7 +938,7 @@ check('Adjust scan defaults reproduce the approved look and adapt sharpening to 
   assert.equal(ScanFilters.sharpenPlan({ ...def, sharpen: 0 }, 4).kind, 'none');
 
   // Every slider at zero: no filter at all, the scan is shown exactly as served.
-  const zero = ScanFilters.normalizeAdjust({ exposure: 0, highlights: 0, shadows: 0, whites: 0, contrast: 0, clarity: 0, sharpen: 0, cleanPaper: 0, dehaze: 0, vibrance: 0 });
+  const zero = ScanFilters.normalizeAdjust({ exposure: 0, highlights: 0, shadows: 0, contrast: 0, clarity: 0, sharpen: 0, cleanPaper: 0, dehaze: 0, vibrance: 0 });
   assert.equal(ScanFilters.isNeutralAdjust(zero), true);
   assert.deepEqual(ScanFilters.buildScanFilterPrimitives(zero, { magnification: 1, dpr: 1 }), []);
   assert.equal(ScanFilters.primitivesToMarkup([]), '');
@@ -967,8 +970,8 @@ check('Adjust scan defaults reproduce the approved look and adapt sharpening to 
 });
 
 check('Adjust scan sliders are clamped and every tone curve stays monotone', () => {
-  const wild = ScanFilters.normalizeAdjust({ clarity: 999, dehaze: -999, vibrance: -250, cleanPaper: 180, exposure: 'x', contrast: 12.6, sharpen: -5, bogus: 3 });
-  assert.deepEqual(wild, { exposure: 0, highlights: 0, shadows: 0, whites: 0, contrast: 13, clarity: 100, sharpen: 0, cleanPaper: 100, dehaze: -100, vibrance: -100 });
+  const wild = ScanFilters.normalizeAdjust({ clarity: 999, dehaze: -999, vibrance: -250, cleanPaper: 180, exposure: 'x', contrast: 12.6, sharpen: -5, whites: 80, bogus: 3 });
+  assert.deepEqual(wild, { exposure: 0, highlights: 0, shadows: 0, contrast: 13, clarity: 100, sharpen: 0, cleanPaper: 100, dehaze: -100, vibrance: -100 });
 
   // Highlights / shadows / dehaze need a real curve: a 33-entry table from black to white.
   const curved = ScanFilters.buildScanFilterPrimitives({ ...ScanFilters.defaultAdjust(), shadows: 60, highlights: -60 }, { magnification: 1, dpr: 1 });
@@ -987,7 +990,7 @@ check('Adjust scan sliders are clamped and every tone curve stays monotone', () 
       for (const dehaze of extremes) {
         for (const contrast of extremes) {
           for (const exposure of [-100, 100]) {
-            const tone = ScanFilters.buildToneFunction({ clarity: 0, dehaze, exposure, contrast, highlights, shadows, whites: 0, sharpen: 0 });
+            const tone = ScanFilters.buildToneFunction({ clarity: 0, dehaze, exposure, contrast, highlights, shadows, sharpen: 0 });
             let prev = -1;
             for (let i = 0; i <= 64; i++) {
               const v = tone(i / 64);
@@ -1325,6 +1328,12 @@ check('FontPicker catalog, script tab routing, URL helpers, and persistence', as
   assert.deepEqual(FontPicker.detectScriptTabs('தமிழ் தமிழ் മലയാളം'), ['ta', 'ml', 'latin']);
   assert.deepEqual(FontPicker.detectScriptTabs('Plain English'), ['latin', 'ml']);
   assert.deepEqual(FontPicker.detectScriptTabs('Plain English', { itemLang: 'ta' }), ['ta', 'latin']);
+  assert.deepEqual(FontPicker.detectScriptTabs('', { allScripts: true }), ['ml', 'ta', 'kn', 'deva', 'te', 'latin']);
+  assert.deepEqual(
+    FontPicker.detectScriptTabs('', { allScripts: true, itemLang: 'ta' }),
+    ['ta', 'ml', 'kn', 'deva', 'te', 'latin']
+  );
+  assert.equal(FontPicker.SCRIPTS.latin.label, 'Latin (OCR)');
 
   assert.deepEqual(
     FontPicker.rewriteGitHubFontUrls('https://github.com/cibu/sulekha/blob/main/fonts/Sulekha.woff2?raw=true'),
@@ -1489,6 +1498,64 @@ check('gpura beta-offset permalink tokens decode and round-trip stably', () => {
     PermV5.encodeDocPermalinkAny({ itemId: '1024620', page: 58 }, { sources: Sources, parser: P }),
     'hMBZBg'
   );
+});
+
+check('formatCitation preserves simple citations and includes page, co-authors, shelfmark, DOI, and URN', () => {
+  const simple = Sources.formatCitation({
+    source: 'gpura',
+    sourceId: '833',
+    itemUrl: 'https://gpura.org/item/833',
+    displayTitle: 'Sample Book',
+    year: 1920,
+    authors: ['A. Author'],
+  });
+  assert.equal(simple, 'A. Author. Sample Book (1920). Granthappura Digital Archive, https://gpura.org/item/833');
+
+  const rich = Sources.formatCitation(
+    {
+      source: 'ia',
+      sourceId: 'gundert-dict-1872',
+      displayTitle: 'A Malayalam and English Dictionary',
+      year: 1872,
+      authors: ['Hermann Gundert', 'Ed. Two', 'Ed. Three', 'Ed. Four'],
+      tueId: 'MaI780',
+      doi: '10.20345/digitue.1234',
+      urn: 'urn:nbn:de:bsz:21-dt-1234',
+    },
+    { page: 42 }
+  );
+  assert.ok(rich.startsWith('Hermann Gundert, Ed. Two, Ed. Three et al. A Malayalam and English Dictionary (1872), p. 42. '));
+  assert.ok(rich.includes('UB Tübingen MaI780'));
+  assert.ok(rich.includes('DOI: 10.20345/digitue.1234'));
+  assert.ok(rich.includes('URN: urn:nbn:de:bsz:21-dt-1234'));
+  assert.ok(rich.includes('https://archive.org/details/gundert-dict-1872'));
+});
+
+check('UI surface-budget guardrails hold for masthead, search bar, and viewer toolbar', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+
+  const headerActions = html.match(/<div class="header-actions">([\s\S]*?)<\/div>/);
+  assert.ok(headerActions, 'header-actions exists in index.html');
+  const mastheadButtons = (headerActions[1].match(/<button\b/g) || []).length;
+  assert.ok(mastheadButtons <= 3, `masthead buttons (${mastheadButtons}) must stay <= 3`);
+
+  const searchRow = html.match(/<div class="search-input-row">([\s\S]*?)<\/div>/);
+  assert.ok(searchRow, 'search-input-row exists in index.html');
+  const inlineToggles = (searchRow[1].match(/class="[^"]*btn-mozhi-toggle[^"]*"/g) || []).length;
+  assert.ok(inlineToggles <= 2, `search inline toggles (${inlineToggles}) must stay <= 2`);
+
+  assert.ok(!html.includes('id="btn-history-back"'), 'redundant Back button removed from masthead');
+  assert.ok(!html.includes('id="btn-open-url"'), 'redundant Open URL button removed from masthead');
+  assert.ok(!html.includes('panel-stripe'), 'decorative panel-stripe dividers removed');
+  assert.ok(html.includes('class="font-picker-popover site-font-pop"'), 'shared site font popover uses font-picker-popover class');
+
+  const zoomBarMatch = appSrc.match(/<div class="iiif-zoom-bar">([\s\S]*?)<div class="doc-more-menu/);
+  assert.ok(zoomBarMatch, 'viewer toolbar markup found in app.js');
+  const primaryViewerCtrls = (zoomBarMatch[1].match(/<(?:button|input)\b/g) || []).length;
+  assert.ok(primaryViewerCtrls <= 12, `viewer primary toolbar controls (${primaryViewerCtrls}) must stay <= 12`);
+  assert.ok(!appSrc.includes('id="doc-font-btn"'), 'per-viewer Font button replaced by site-wide Font button');
+  assert.ok(!appSrc.includes('id="doc-back-annot-pdf"'), 'redundant Annotate PDF footer button removed');
 });
 
 Promise.all(pendingChecks).then(
