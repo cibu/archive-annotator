@@ -2660,7 +2660,7 @@
   // -------------------------------------------------------------------------
 
   const VALID_ANNOT_TYPES = new Set(['b', 'u', 'a', 't']);
-  const VALID_ANNOT_COLORS = new Set(['r', 's', 't', 'k']);
+  const VALID_ANNOT_COLORS = new Set(['r', 's', 't', 'k', 'g', 'b', 'p', 'm']);
   const MAX_ANNOTATIONS = 80;
   const MAX_ANNOT_TEXT_LEN = 160;
 
@@ -2752,7 +2752,7 @@
     const tokens = raw.split(/[_~]/);
     for (let i = 0; i < tokens.length && out.length < MAX_ANNOTATIONS; i++) {
       const tok = tokens[i].trim();
-      const tm = tok.match(/^(\d{1,5})[-:](so|os|o?)(c?)t\.(\d{1,4})\.(\d{1,4})\.([rstk])\.([A-Za-z0-9.-]+)$/);
+      const tm = tok.match(/^(\d{1,5})[-:](so|os|o?)(c?)t\.(\d{1,4})\.(\d{1,4})\.([rstkgbpm])\.([A-Za-z0-9.-]+)$/);
       if (tm) {
         const text = decodeAnnotText(tm[7]);
         if (!text) continue;
@@ -2776,7 +2776,7 @@
         continue;
       }
       const m = tok.match(
-        /^(\d{1,5})[-:](so|os|o?)([bua])\.(\d{1,4})\.(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:\.([rstk]))?(?:\.c(-?\d{1,3})(?:\.(-?\d{1,3}))?)?$/
+        /^(\d{1,5})[-:](so|os|o?)([bua])\.(\d{1,4})\.(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?:\.([rstkgbpm]))?(?:\.c(-?\d{1,3})(?:\.(-?\d{1,3}))?)?$/
       );
       if (!m) continue;
       const page = Math.max(1, parseInt(m[1], 10));
@@ -3039,7 +3039,8 @@
       const apg = Math.max(1, Math.min(66080, Math.round(Number(a.page) || 1)));
       const x1 = clampNormCoord(a.x1);
       const y1 = clampNormCoord(a.y1);
-      const color = VALID_ANNOT_COLORS.has(a.color) ? a.color : 'r';
+      // Legacy v4 binary stores 2-bit color indices (r, s, t, k); extended colors use v6.
+      const color = ANNOT_COLOR_LIST.includes(a.color) ? a.color : 'r';
       const isOcr1 = a.target === 'ocr';
       const isOcr2 =
         a.target2 === 'ocr' || a.target2 === 'scan' ? a.target2 === 'ocr' : isOcr1;
@@ -4550,6 +4551,21 @@
       return parsed && parsed.ok ? parsed.matchedSpec : null;
     }
     return null;
+  }
+
+  /**
+   * Returns true when `text` passes through both `normalizeSearchText` and the
+   * Pagefind OCR index builder (`clean_text_for_index`) unchanged, so an
+   * unindexed `seq:` query in the main catalog bar can safely run as a normal
+   * title/author/Pagefind search instead of failing closed.
+   */
+  function isSeqPreservedByIndex(text) {
+    const s = String(text || '');
+    if (!s.trim()) return false;
+    if (s !== s.replace(/[ \t\r\n]+/g, ' ').trim()) return false;
+    if (/[\u0000-\u001F\u007F-\u009F\u00A0\u00AD\u200B-\u200F\u202F\uFEFF]/.test(s)) return false;
+    if (s.includes('\u0d7b\u0d46\u0d31')) return false;
+    return normalizeSearchText(s) === s;
   }
 
   function isExactSeqQuery(raw) {
@@ -6125,6 +6141,7 @@
     OCR_CHAR_SPECS,
     SEQ_SCRIPTS,
     parseSeqExpression,
+    isSeqPreservedByIndex,
     isExactSeqQuery,
     formatUnicodeSequenceText,
     getSeqAutocompleteContext,

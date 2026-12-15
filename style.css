@@ -3921,6 +3921,10 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   gap: 4px;
 }
 
+.doc-annot-colors {
+  flex-wrap: wrap;
+}
+
 .doc-annot-group {
   display: inline-flex;
   align-items: center;
@@ -4184,7 +4188,11 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .doc-char-win.annot-c-r { --char-accent: #d63333; }
 .doc-char-win.annot-c-s { --char-accent: #d97706; }
+.doc-char-win.annot-c-g { --char-accent: #1f8a4c; }
 .doc-char-win.annot-c-t { --char-accent: #1f7a8c; }
+.doc-char-win.annot-c-b { --char-accent: #2563eb; }
+.doc-char-win.annot-c-p { --char-accent: #6d28d9; }
+.doc-char-win.annot-c-m { --char-accent: #c026d3; }
 .doc-char-win.annot-c-k { --char-accent: #1b2a41; }
 [data-theme="dark"] .doc-char-win.annot-c-k { --char-accent: #cbd5e1; }
 

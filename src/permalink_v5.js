@@ -44,7 +44,8 @@
   for (let i = 0; i < B64U.length; i++) B64U_INV[B64U.charCodeAt(i)] = i;
 
   const ANNOT_TYPE_LIST = ['b', 'u', 'a', 't'];
-  const ANNOT_COLOR_LIST = ['r', 's', 't', 'k'];
+  // Indices 0..3 stay frozen for 2-bit v5/v6 links; indices 4..7 use V6_TAG_EXT (4-bit colors).
+  const ANNOT_COLOR_LIST = ['r', 's', 't', 'k', 'g', 'b', 'p', 'm'];
   const VALID_ANNOT_TYPES = new Set(ANNOT_TYPE_LIST);
   const VALID_ANNOT_COLORS = new Set(ANNOT_COLOR_LIST);
   const MAX_ANNOTATIONS = 136;
@@ -52,10 +53,11 @@
   const MAX_SOURCE_ID_BYTES = 1023;
   const WARN_TOKEN_LEN = 1800;
 
-  // Reserved v6 4-bit header tags (v5 uses 0..11; 15 reserved for future v7).
+  // Reserved v6 4-bit header tags (v5 uses 0..11; 15 wraps a 2-bit tag 0..2 with 4-bit annotation colors).
   const V6_TAG_CATALOG = 12;
   const V6_TAG_STATELESS = 13;
   const V6_TAG_GPURA = 14;
+  const V6_TAG_EXT = 15;
 
   // 64 strictly increasing zoom stops across 50%..2000% (<=3.7% max step error).
   const ZOOM_V6_TABLE = [
@@ -933,7 +935,8 @@
       for (let i = 0; i < cnt; i++) {
         const a = st.cleanAnns[i];
         w.write(ANNOT_TYPE_LIST.indexOf(a.type), 2);
-        w.write(ANNOT_COLOR_LIST.indexOf(a.color), 2);
+        const v5ColorIdx = ANNOT_COLOR_LIST.indexOf(a.color);
+        w.write(v5ColorIdx >= 0 && v5ColorIdx < 4 ? v5ColorIdx : 0, 2);
         w.write(a.isOcr1 ? 1 : 0, 1);
         w.write(a.isOcr2 ? 1 : 0, 1);
         if (a.page === prevPage) {
@@ -1173,7 +1176,7 @@
     const val = code < 128 ? B64U_INV[code] : -1;
     if (val < 0) return false;
     const tag = val >>> 2;
-    return tag === V6_TAG_CATALOG || tag === V6_TAG_STATELESS || tag === V6_TAG_GPURA;
+    return tag === V6_TAG_CATALOG || tag === V6_TAG_STATELESS || tag === V6_TAG_GPURA || tag === V6_TAG_EXT;
   }
 
   function encodeV6Permalink(opts, deps) {
@@ -1184,26 +1187,37 @@
       : S.parseItemKey(opts.itemId);
     if (!parsedKey) return '';
 
+    const st = normalizePermalinkState(opts, encodeTextV6);
+    const usesExtColors = st.cleanAnns.some((a) => ANNOT_COLOR_LIST.indexOf(a.color) >= 4);
+    const colorBits = usesExtColors ? 4 : 2;
     const w = createBitWriter();
+    const writeV6Tag = (v6Tag) => {
+      if (usesExtColors) {
+        w.write(V6_TAG_EXT, 4);
+        w.write(v6Tag - V6_TAG_CATALOG, 2);
+      } else {
+        w.write(v6Tag, 4);
+      }
+    };
 
     if (parsedKey.source === 'gpura') {
       const gid = Math.round(Number(parsedKey.numericId || parsedKey.sourceId) || 0);
       if (!Number.isFinite(gid) || gid <= 0) return '';
-      w.write(V6_TAG_GPURA, 4);
+      writeV6Tag(V6_TAG_GPURA);
       writeCompactGpuraId(w, gid);
     } else {
       const canonicalKey = S.makeItemKey(parsedKey.source, parsedKey.sourceId);
       const explicitCid = opts.catalogId ? Math.round(Number(opts.catalogId) || 0) : 0;
       const cid = opts.stateless ? 0 : (explicitCid || getCatalogShortId(canonicalKey));
       if (cid > 0) {
-        w.write(V6_TAG_CATALOG, 4);
+        writeV6Tag(V6_TAG_CATALOG);
         writeCompactCatalogId(w, cid);
       } else {
         const srcMeta = S.SOURCE_REGISTRY[parsedKey.source];
         if (!srcMeta || typeof srcMeta.v5Kind !== 'number') return '';
         const sid = parsedKey.sourceId;
         const tpl = matchV6Template(parsedKey.source, sid);
-        w.write(V6_TAG_STATELESS, 4);
+        writeV6Tag(V6_TAG_STATELESS);
         if (tpl) {
           w.write(1, 1); // structured template
           w.write(tpl.id, 4);
@@ -1236,7 +1250,6 @@
       }
     }
 
-    const st = normalizePermalinkState(opts, encodeTextV6);
     const hasPage = st.page > 1;
     const hasZoom = st.zoom !== 100;
     const hasVp = st.vp !== null;
@@ -1308,7 +1321,7 @@
       w.write(allSamePage ? 1 : 0, 1);
       w.write(allScan ? 1 : 0, 1);
       w.write(allSameColor ? 1 : 0, 1);
-      if (allSameColor) w.write(ANNOT_COLOR_LIST.indexOf(firstColor), 2);
+      if (allSameColor) w.write(ANNOT_COLOR_LIST.indexOf(firstColor), colorBits);
 
       let prevPage = st.page;
       const hasPrev = [false, false];
@@ -1318,7 +1331,7 @@
       for (let i = 0; i < cnt; i++) {
         const a = st.cleanAnns[i];
         w.write(ANNOT_TYPE_LIST.indexOf(a.type), 2);
-        if (!allSameColor) w.write(ANNOT_COLOR_LIST.indexOf(a.color), 2);
+        if (!allSameColor) w.write(ANNOT_COLOR_LIST.indexOf(a.color), colorBits);
         if (!allScan) {
           w.write(a.isOcr1 ? 1 : 0, 1);
           w.write(a.isOcr2 ? 1 : 0, 1);
@@ -1432,7 +1445,7 @@
     return `~${w.toBase64Url()}`;
   }
 
-  function decodeV6Payload(r, tag, S) {
+  function decodeV6Payload(r, tag, S, colorBits = 2) {
     let source = '';
     let sourceId = '';
     let itemId = '';
@@ -1562,7 +1575,9 @@
       const allSamePage = r.read(1) === 1;
       const allScan = r.read(1) === 1;
       const allSameColor = r.read(1) === 1;
-      const batchColor = allSameColor ? ANNOT_COLOR_LIST[r.read(2)] : 'r';
+      const readColor = () => ANNOT_COLOR_LIST[r.read(colorBits)] || '';
+      const batchColor = allSameColor ? readColor() : 'r';
+      if (allSameColor && !batchColor) return null;
 
       let prevPage = page;
       const hasPrev = [false, false];
@@ -1571,7 +1586,8 @@
 
       for (let i = 0; i < cnt; i++) {
         const type = ANNOT_TYPE_LIST[r.read(2)];
-        const color = allSameColor ? batchColor : ANNOT_COLOR_LIST[r.read(2)];
+        const color = allSameColor ? batchColor : readColor();
+        if (!color) return null;
         const isOcr1 = allScan ? false : r.read(1) === 1;
         const isOcr2 = allScan ? false : r.read(1) === 1;
         const isCross = isOcr1 !== isOcr2;
@@ -1718,8 +1734,13 @@
     const r = createBitReader(token.slice(1));
     if (!r) return null;
     const tag = r.read(4);
+    if (tag === V6_TAG_EXT) {
+      const inner = r.read(2);
+      if (r.hasFailed() || inner > 2) return null;
+      return decodeV6Payload(r, V6_TAG_CATALOG + inner, S, 4);
+    }
     if (tag === V6_TAG_CATALOG || tag === V6_TAG_STATELESS || tag === V6_TAG_GPURA) {
-      return decodeV6Payload(r, tag, S);
+      return decodeV6Payload(r, tag, S, 2);
     }
     return decodeV5Payload(r, tag, S);
   }
@@ -1747,7 +1768,7 @@
     if (parsed.source === 'gpura' && parsed.numericId > 0) {
       const v6 = encodeV6Permalink(opts, { sources: S });
       const needsV6 = Array.isArray(opts.annotations) && opts.annotations.some(
-        (a) => a && ((a.type === 'a' && a.a1) || a.ocrRange || a.ocrRange2)
+        (a) => a && ((a.type === 'a' && a.a1) || a.ocrRange || a.ocrRange2 || ANNOT_COLOR_LIST.indexOf(a.color) >= 4)
       );
       if (needsV6) return v6;
       const legacy = P ? P.encodeDocPermalink(Object.assign({}, opts, { itemId: parsed.numericId })) : '';

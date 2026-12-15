@@ -312,13 +312,15 @@
       } else if (fp.ok) {
         if (isMainBar) {
           if (fp.matchedSpec) {
-            noteText = 'Pre-indexed. Press Enter to search.';
+            noteText = 'Pre-indexed raw OCR. Press Enter to search.';
+          } else if (P.isSeqPreservedByIndex && P.isSeqPreservedByIndex(fp.text)) {
+            noteText = 'Searches titles, authors, and normalized OCR words. Press Enter to search.';
           } else {
             const isSingleChillu =
               fp.script === 'mlym' && /^[\u0d23\u0d28\u0d30\u0d32\u0d33\u0d15]\u0d4d\u200d$/.test(fp.text);
             noteText = isSingleChillu
               ? 'Not indexed per base. Use :ml-zwj-chillu across catalog, or Find inside a book.'
-              : 'Not pre-indexed across catalog. Open a book and use Find.';
+              : 'Stripped or folded by catalog index. Open a book and use Find for exact matches.';
           }
         } else {
           noteText = 'Press Enter to find in this book.';

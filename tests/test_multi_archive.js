@@ -1371,6 +1371,67 @@ check('FontPicker catalog, script tab routing, URL helpers, and persistence', as
   }
 });
 
+check('v6 permalink extended 8-color palette round-trips while keeping 4-color tokens unchanged', () => {
+  const b64u = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const headerTag = (tok) => b64u.indexOf(tok[1]) >>> 2;
+
+  // Classic 4-color annotation stays on standard v6 tag (14 for gpura, not 15)
+  const tok4 = PermV5.encodeV6Permalink(
+    { itemId: '38871', page: 11, annotations: [{ page: 11, type: 'b', x1: 50, y1: 60, x2: 250, y2: 180, color: 't' }] },
+    { sources: Sources }
+  );
+  assert.equal(PermV5.isV6Permalink(tok4), true);
+  assert.equal(headerTag(tok4), 14);
+  const dec4 = PermV5.decodeDocPermalinkAny(tok4, { sources: Sources, parser: P });
+  assert.equal(dec4.version, 6);
+  assert.equal(dec4.annotations[0].color, 't');
+
+  // Single extended color (allSameColor) uses tag 15 and forces v6 for gpura items
+  for (const col of ['g', 'b', 'p', 'm']) {
+    const tok = PermV5.encodeDocPermalinkAny(
+      { itemId: '38871', page: 5, annotations: [{ page: 5, type: 'u', x1: 20, y1: 40, x2: 300, y2: 40, color: col }] },
+      { sources: Sources, parser: P }
+    );
+    assert.ok(tok.startsWith('~') && PermV5.isV6Permalink(tok));
+    assert.equal(headerTag(tok), 15);
+    const dec = PermV5.decodeDocPermalinkAny(tok, { sources: Sources, parser: P });
+    assert.equal(dec.version, 6);
+    assert.equal(dec.annotations[0].color, col);
+  }
+
+  // Mixed classic + extended colors on an external stateless item round-trip all 8 colors
+  const allColors = ['r', 's', 't', 'k', 'g', 'b', 'p', 'm'];
+  const mixedOpts = {
+    itemId: 'ia:in.gov.ignca.23290',
+    page: 2,
+    stateless: true,
+    annotations: allColors.map((color, i) => ({
+      page: 2,
+      type: i === 7 ? 't' : 'b',
+      x1: 10 + i * 30,
+      y1: 20,
+      x2: 100 + i * 30,
+      y2: 120,
+      color,
+      text: i === 7 ? 'ok' : undefined,
+    })),
+  };
+  const mixTok = PermV5.encodeV6Permalink(mixedOpts, { sources: Sources });
+  assert.equal(headerTag(mixTok), 15);
+  const mixDec = PermV5.decodeV6Permalink(mixTok, Sources);
+  assert.deepEqual(
+    mixDec.annotations.map((a) => a.color),
+    allColors
+  );
+
+  // Legacy v5 encoder stays strictly 2-bit and clamps extended color to 'r'
+  const tok5 = PermV5.encodeV5Permalink(
+    { itemId: 'ia:in.gov.ignca.23290', page: 1, annotations: [{ page: 1, type: 'b', x1: 10, y1: 10, x2: 200, y2: 200, color: 'm' }] },
+    Sources
+  );
+  assert.equal(PermV5.decodeV5Permalink(tok5, Sources).annotations[0].color, 'r');
+});
+
 Promise.all(pendingChecks).then(
   () => console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`),
   (err) => {

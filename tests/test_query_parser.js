@@ -2002,6 +2002,43 @@ assert.equal(blankF.seriesLabel, '');
   assert.equal(quotedFind.hitCount, 1);
   assert.equal(P.isExactSeqQuery('"zwnj"'), false);
   assert.equal(P.isExactSeqQuery('seq: KA'), true);
+
+  // `isSeqPreservedByIndex`: unfolded sequences run normally; folded/invisible ones fail closed
+  assert.equal(P.isSeqPreservedByIndex('\u0d15\u0d4d\u0d15'), true); // ക്ക
+  assert.equal(P.isSeqPreservedByIndex('\u0d15\u0d4d\u0d30'), true); // ക്ര
+  assert.equal(P.isSeqPreservedByIndex('\u0915\u094d\u0930'), true); // क्र
+  assert.equal(P.isSeqPreservedByIndex('\u0b95\u0bbe'), true); // கா
+  assert.equal(P.isSeqPreservedByIndex('\u200c'), false);
+  assert.equal(P.isSeqPreservedByIndex('\u0d28\u0d4d\u200d'), false); // ന് + ZWJ
+  assert.equal(P.isSeqPreservedByIndex('\u0d24\u0d7b\u0d4d\u0d31\u0d46'), false); // തൻ്റെ
+  assert.equal(P.isSeqPreservedByIndex('\u0d24\u0d7b\u0d46\u0d31'), false); // തൻെറ
+  assert.equal(P.isSeqPreservedByIndex('\u0d2e\u0d3e\u0d4e'), false); // മാൎ
+  assert.equal(P.isSeqPreservedByIndex('\u0d15\u0d57'), false); // കൗ (normalized to ക + െ + ൗ)
+  assert.equal(P.isSeqPreservedByIndex(' '), false);
+  assert.equal(P.isSeqPreservedByIndex('\u00a0'), false);
+  assert.equal(P.isSeqPreservedByIndex('\u0d15  \u0d30'), false);
+
+  // Extended 8-color text serialization & parsing; legacy v4 binary clamps extended colors safely
+  const allColors = ['r', 's', 't', 'k', 'g', 'b', 'p', 'm'];
+  const sampleAnns = allColors.map((c, i) => ({
+    page: 1,
+    type: i % 2 === 0 ? 'b' : 't',
+    x1: 100 + i * 20,
+    y1: 100,
+    x2: 200 + i * 20,
+    y2: 200,
+    color: c,
+    text: i % 2 === 1 ? `n${i}` : undefined,
+  }));
+  const parsed8 = P.parseAnnotations(P.serializeAnnotations(sampleAnns));
+  assert.deepEqual(
+    parsed8.map((a) => a.color),
+    allColors
+  );
+  const v4Clamped = P.decodeDocPermalink(
+    P.encodeDocPermalink({ itemId: 833, mode: 'iiif', page: 1, annotations: [{ page: 1, type: 'b', x1: 10, y1: 10, x2: 200, y2: 200, color: 'p' }] })
+  );
+  assert.equal(v4Clamped.annotations[0].color, 'r');
 }
 
-console.log(`All ${cases.length + 444} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, Unicode, and sequence-search assertions passed!`);
+console.log(`All ${cases.length + 459} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, Unicode, sequence-search, and annotation-color assertions passed!`);

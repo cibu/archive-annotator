@@ -688,7 +688,13 @@
         const kw = state.filter.keywords[i];
         if (!kw) continue;
         const isLit = literalSet.has(kw);
-        if (!isLit && P.parseSeqExpression && /^seq:/i.test(kw)) continue;
+        if (!isLit && P.parseSeqExpression && /^seq:/i.test(kw)) {
+          const parsed = P.parseSeqExpression(kw);
+          if (parsed && parsed.ok && !parsed.matchedSpec && P.isSeqPreservedByIndex && P.isSeqPreservedByIndex(parsed.text)) {
+            terms.push(parsed.text);
+          }
+          continue;
+        }
         if (!isLit && P.matchOcrCharSpec && P.matchOcrCharSpec(kw)) continue;
         const resolved = !isLit && P.resolveRawSearchNeedle ? P.resolveRawSearchNeedle(kw) : kw;
         if (!P.normalizeSearchText(resolved)) continue;
@@ -2595,6 +2601,16 @@
   // Phonetic + Bibliographic Filtering Engine
   // -------------------------------------------------------------------------
 
+  function buildOcrQueryKey(f) {
+    const kws = Array.isArray(f && f.keywords) ? f.keywords : [];
+    const litSet = new Set(Array.isArray(f && f.literalKeywords) ? f.literalKeywords : []);
+    return kws
+      .filter(Boolean)
+      .map((k) => (litSet.has(k) ? `lit:${k}` : k))
+      .join(' ')
+      .trim();
+  }
+
   function compileFilterContext(f) {
     normalizeFilterState(f);
     const rawAuthor = f.authorQuery || '';
@@ -2605,6 +2621,7 @@
     const normKeywords = [];
     const normRawKeywords = [];
     const rawOnlyKeywords = [];
+    const normalSeqs = [];
     const unindexedSeqs = [];
     const invalidSeqs = [];
     const unknownColons = f.unknownColonTokens.slice();
@@ -2615,6 +2632,10 @@
         const parsed = P.parseSeqExpression(k);
         if (parsed && parsed.ok && parsed.matchedSpec) {
           charSpecs.push({ spec: parsed.matchedSpec, raw: k });
+        } else if (parsed && parsed.ok && P.isSeqPreservedByIndex && P.isSeqPreservedByIndex(parsed.text)) {
+          normKeywords.push(parsed.text);
+          normRawKeywords.push(parsed.text);
+          normalSeqs.push({ raw: k, parsed });
         } else if (parsed && parsed.ok) {
           unindexedSeqs.push({ raw: k, parsed });
         } else if (parsed) {
@@ -2643,7 +2664,7 @@
     if (normAuthor || normKeywords.length > 0 || excAuthorKeys.size > 0) {
       ensureAllPhoneticsSync();
     }
-    const ocrQueryKey = rawKeywords.map((k) => (literalSet.has(k) ? `lit:${k}` : k)).join(' ').trim();
+    const ocrQueryKey = buildOcrQueryKey(f);
     const ocrHitsMap =
       ocrQueryKey && state.ocrHitsQuery === ocrQueryKey && state.ocrHitsByItem.size > 0
         ? state.ocrHitsByItem
@@ -2656,6 +2677,7 @@
       normKeywords,
       normRawKeywords,
       rawOnlyKeywords,
+      normalSeqs,
       unindexedSeqs,
       invalidSeqs,
       unknownColons,
@@ -3167,12 +3189,7 @@
 
   function executeFilter(persist = true, opts = {}) {
     const f = normalizeFilterState(state.filter);
-    const literalKeySet = new Set(f.literalKeywords);
-    const ocrQueryKey = f.keywords
-      .filter(Boolean)
-      .map((k) => (literalKeySet.has(k) ? `lit:${k}` : k))
-      .join(' ')
-      .trim();
+    const ocrQueryKey = buildOcrQueryKey(f);
     if (!ocrQueryKey || ocrQueryKey !== state.ocrHitsQuery) {
       if (state.ocrHitsByItem.size > 0) state.ocrHitsByItem = new Map();
       state.ocrHitsQuery = '';
@@ -3189,6 +3206,7 @@
     state.seqEmptyContext = hasBlockingSeq
       ? { unindexedSeqs: ctx.unindexedSeqs, invalidSeqs: ctx.invalidSeqs, unknownColons: ctx.unknownColons }
       : null;
+    state.normalSeqSearches = !hasBlockingSeq && ctx.normalSeqs.length > 0 ? ctx.normalSeqs : null;
     if (hasBlockingSeq) {
       scheduleCatalogPagefindSearch('');
       state.ocrHitsPending = false;
@@ -3231,13 +3249,7 @@
       } else {
         state.ocrHitsPending = true;
         loadOcrCharsIndex().then(() => {
-          const curLit = new Set(state.filter.literalKeywords || []);
-          const cur = (state.filter.keywords || [])
-            .filter(Boolean)
-            .map((k) => (curLit.has(k) ? `lit:${k}` : k))
-            .join(' ')
-            .trim();
-          if (cur === ocrQueryKey) {
+          if (buildOcrQueryKey(state.filter) === ocrQueryKey) {
             executeFilter(false, { preserveLimit: true, skipOcrTrigger: true });
           }
         });
@@ -3362,7 +3374,7 @@
       state.ocrHitsQuery !== ocrQueryKey;
     if (shouldTriggerOcr) {
       state.ocrHitsPending = true;
-      scheduleCatalogPagefindSearch(ocrQueryKey);
+      scheduleCatalogPagefindSearch(ocrQueryKey, normQueryKey);
     } else if (ctx.charSpecs.length === 0 && (!ocrEligible || state.ocrHitsQuery === ocrQueryKey)) {
       state.ocrHitsPending = false;
     }
@@ -5816,9 +5828,14 @@
     return out;
   }
 
-  function scheduleCatalogPagefindSearch(rawQuery) {
-    const clean = String(rawQuery || '').trim();
-    if (clean && clean === catalogPfInFlightQuery && (catalogPfTimer || state.insideSearchAborts.has('catalog-pf'))) {
+  function scheduleCatalogPagefindSearch(cacheKeyRaw, searchTextRaw) {
+    const cacheKey = String(cacheKeyRaw || '').trim();
+    const searchText = String(searchTextRaw !== undefined ? searchTextRaw : cacheKey).trim();
+    if (
+      cacheKey &&
+      cacheKey === catalogPfInFlightQuery &&
+      (catalogPfTimer || state.insideSearchAborts.has('catalog-pf'))
+    ) {
       return;
     }
     if (catalogPfTimer) {
@@ -5826,14 +5843,13 @@
       catalogPfTimer = null;
     }
     abortInsideSearch('catalog-pf');
-    catalogPfInFlightQuery = clean;
-    if (!clean || !PagefindSearch) return;
+    catalogPfInFlightQuery = cacheKey;
+    if (!cacheKey || !searchText || !PagefindSearch) return;
 
     catalogPfTimer = setTimeout(async () => {
       catalogPfTimer = null;
-      const curKey = (state.filter.keywords || []).filter(Boolean).join(' ').trim();
-      if (curKey !== clean) {
-        if (catalogPfInFlightQuery === clean) catalogPfInFlightQuery = '';
+      if (buildOcrQueryKey(state.filter) !== cacheKey) {
+        if (catalogPfInFlightQuery === cacheKey) catalogPfInFlightQuery = '';
         return;
       }
 
@@ -5841,15 +5857,14 @@
       if (ctrl) state.insideSearchAborts.set('catalog-pf', ctrl);
 
       try {
-        const res = await PagefindSearch.search(clean, {
+        const res = await PagefindSearch.search(searchText, {
           signal: ctrl ? ctrl.signal : undefined,
           resolveItem: resolvePagefindItem,
           maxBooks: 40,
           maxSnippetsPerBook: 4,
         });
         if (ctrl && ctrl.signal.aborted) return;
-        const latestKey = (state.filter.keywords || []).filter(Boolean).join(' ').trim();
-        if (latestKey !== clean) return;
+        if (buildOcrQueryKey(state.filter) !== cacheKey) return;
 
         const nextMap = new Map();
         if (res && res.available && Array.isArray(res.results)) {
@@ -5857,14 +5872,14 @@
             const br = res.results[i];
             if (!br || !br.item || !br.item.id) continue;
             nextMap.set(String(br.item.id), {
-              query: clean,
+              query: searchText,
               totalHits: br.totalHits || br.hits.length,
               pageCountHits: br.pageCountHits || br.hits.length,
               hits: br.hits || [],
             });
           }
         }
-        state.ocrHitsQuery = clean;
+        state.ocrHitsQuery = cacheKey;
         state.ocrHitsByItem = nextMap;
         state.ocrHitsPending = false;
         state.ocrHitsMeta =
@@ -5882,7 +5897,7 @@
           renderResults();
         }
       } finally {
-        if (catalogPfInFlightQuery === clean) catalogPfInFlightQuery = '';
+        if (catalogPfInFlightQuery === cacheKey) catalogPfInFlightQuery = '';
         if (state.insideSearchAborts.get('catalog-pf') === ctrl) {
           state.insideSearchAborts.delete('catalog-pf');
         }
@@ -6814,7 +6829,12 @@
             ? ' · <span class="results-ocr-tag">from OCR text</span>'
             : ` · <span class="results-ocr-tag">${ocrMatchedCount} with OCR text hits</span>`
           : '';
-    elResultsDesc.innerHTML = `${escapeHtml(typeDesc)}${groupNote}${ocrNote}`;
+    const hasNormalSeq = Boolean(state.normalSeqSearches && state.normalSeqSearches.length > 0);
+    const seqScopeNote =
+      hasNormalSeq && totalItems > 0 && !state.ocrHitsPending
+        ? ' · <span class="results-ocr-tag" title="Not exhaustive raw mid-word OCR; open a book and use Find for exact code points">titles, authors &amp; normalized OCR words</span>'
+        : '';
+    elResultsDesc.innerHTML = `${escapeHtml(typeDesc)}${groupNote}${ocrNote}${seqScopeNote}`;
 
     if (f.types.length > 0 && state.untypedMatchesCount > 0) {
       elBtnUntyped.classList.remove('is-hidden');
@@ -6872,11 +6892,25 @@
       !isCharIndexQuery &&
       Array.isArray(f.keywords) &&
       f.keywords.some((k) => {
+        if (!k || emptyLitSet.has(k)) return false;
         const resolved = P.resolveRawSearchNeedle ? P.resolveRawSearchNeedle(k) : k;
-        return Boolean(k) && !P.normalizeSearchText(resolved);
+        return !P.normalizeSearchText(resolved);
       });
-    const iaFtsUrl = emptyQueryText
-      ? `https://archive.org/search?query=${encodeURIComponent(emptyQueryText)}&sin=TXT`
+    const externalQueryText = hasNormalSeq
+      ? (f.keywords || [])
+          .filter(Boolean)
+          .map((k) => {
+            if (!emptyLitSet.has(k) && P.parseSeqExpression && /^seq:/i.test(k)) {
+              const parsed = P.parseSeqExpression(k);
+              return parsed && parsed.ok ? parsed.text : k;
+            }
+            return k;
+          })
+          .join(' ')
+          .trim()
+      : emptyQueryText;
+    const iaFtsUrl = externalQueryText
+      ? `https://archive.org/search?query=${encodeURIComponent(externalQueryText)}&sin=TXT`
       : '';
     const ocrIndexedNote =
       state.ocrHitsMeta && state.ocrHitsMeta.unavailable
@@ -6903,7 +6937,7 @@
           u.script === 'mlym' && /^[\u0d23\u0d28\u0d30\u0d32\u0d33\u0d15]\u0d4d\u200d$/.test(u.text);
         seqFailMessage = isSingleChillu
           ? `Sequence “${u.scriptLabel}: ${decoded}” is not indexed per base across the catalog. Use :ml-zwj-chillu for the grouped legacy-chillu index, or open a book and use Find.`
-          : `Sequence “${u.scriptLabel}: ${decoded}” is not pre-indexed across the catalog. Open a book and use Find to search exact code points.`;
+          : `Sequence “${u.scriptLabel}: ${decoded}” contains characters that the catalog index strips or folds. Open a book and use Find to search exact code points.`;
       } else if (seqCtx.unknownColons && seqCtx.unknownColons.length > 0) {
         seqFailMessage = `Unknown preset ${seqCtx.unknownColons.join(', ')}. Type : or click U+ to pick from the 7 pre-indexed presets.`;
       }
@@ -6945,7 +6979,7 @@
              </div>`
           : `<div class="empty-ws-search-wrap" style="width:100%">
                <div class="ocr-results-note">
-                 <span>Matched inside full OCR text (${state.ocrHitsMeta ? `${state.ocrHitsMeta.indexedBooks} indexed volumes · ${state.ocrHitsMeta.elapsedMs}ms` : 'indexed OCR'}).</span>
+                 <span>Matched inside full OCR text (${state.ocrHitsMeta ? `${state.ocrHitsMeta.indexedBooks} indexed volumes · ${state.ocrHitsMeta.elapsedMs}ms` : 'indexed OCR'}).${hasNormalSeq ? ' Open a book and use Find for exact raw OCR code points.' : ''}</span>
                  <span class="ocr-results-note-actions">
                    <button type="button" class="btn-secondary" id="btn-empty-ws-search">Also search Malayalam Wikisource</button>
                    <a class="btn-secondary" href="${escapeHtml(iaFtsUrl)}" target="_blank" rel="noopener noreferrer">Internet Archive full text ↗</a>
@@ -6965,7 +6999,10 @@
         if (state.ocrHitsPending && emptyQueryText) {
           elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">Searching full OCR text for “${escapeHtml(displayQueryText)}”…</td></tr>`;
         } else {
-          elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">No matching archive titles, sections, or indexed OCR texts.${emptyWsFallbackHtml}</td></tr>`;
+          const emptyHeading = seqFailMessage
+            ? 'Cannot search this sequence across the full catalog.'
+            : 'No matching archive titles, sections, or indexed OCR texts.';
+          elTbody.innerHTML = `<tr><td colspan="${cols.length}" class="empty-state">${emptyHeading}${emptyWsFallbackHtml}</td></tr>`;
         }
       } else {
         const footerRow = ocrFooterInnerHtml
@@ -6981,7 +7018,10 @@
         if (state.ocrHitsPending && emptyQueryText) {
           elGridWrap.innerHTML = `<div class="empty-state" style="grid-column:1/-1">Searching full OCR text for “${escapeHtml(displayQueryText)}”…</div>`;
         } else {
-          elGridWrap.innerHTML = `<div class="empty-state" style="grid-column:1/-1">No matching archive titles, sections, or indexed OCR texts.${emptyWsFallbackHtml}</div>`;
+          const emptyHeading = seqFailMessage
+            ? 'Cannot search this sequence across the full catalog.'
+            : 'No matching archive titles, sections, or indexed OCR texts.';
+          elGridWrap.innerHTML = `<div class="empty-state" style="grid-column:1/-1">${emptyHeading}${emptyWsFallbackHtml}</div>`;
         }
       } else {
         const footerBox = ocrFooterInnerHtml
@@ -7994,7 +8034,11 @@
   const ANNOT_PALETTE = {
     r: { label: 'Crimson', stroke: '#d63333', fill: 'rgba(214, 51, 51, 0.12)' },
     s: { label: 'Saffron', stroke: '#d97706', fill: 'rgba(217, 119, 6, 0.14)' },
+    g: { label: 'Green', stroke: '#1f8a4c', fill: 'rgba(31, 138, 76, 0.13)' },
     t: { label: 'Teal', stroke: '#1f7a8c', fill: 'rgba(31, 122, 140, 0.13)' },
+    b: { label: 'Blue', stroke: '#2563eb', fill: 'rgba(37, 99, 235, 0.12)' },
+    p: { label: 'Purple', stroke: '#6d28d9', fill: 'rgba(109, 40, 217, 0.12)' },
+    m: { label: 'Magenta', stroke: '#c026d3', fill: 'rgba(192, 38, 211, 0.12)' },
     k: { label: 'Navy', stroke: '#1b2a41', fill: 'rgba(27, 42, 65, 0.12)' },
   };
 
@@ -8366,7 +8410,11 @@
               <div class="doc-annot-colors" role="group" aria-label="Annotation color">
                 <button type="button" class="doc-color-btn is-active" data-annot-color="r" style="--swatch:#d63333" title="Crimson" aria-label="Crimson"></button>
                 <button type="button" class="doc-color-btn" data-annot-color="s" style="--swatch:#d97706" title="Saffron" aria-label="Saffron"></button>
+                <button type="button" class="doc-color-btn" data-annot-color="g" style="--swatch:#1f8a4c" title="Green" aria-label="Green"></button>
                 <button type="button" class="doc-color-btn" data-annot-color="t" style="--swatch:#1f7a8c" title="Teal" aria-label="Teal"></button>
+                <button type="button" class="doc-color-btn" data-annot-color="b" style="--swatch:#2563eb" title="Blue" aria-label="Blue"></button>
+                <button type="button" class="doc-color-btn" data-annot-color="p" style="--swatch:#6d28d9" title="Purple" aria-label="Purple"></button>
+                <button type="button" class="doc-color-btn" data-annot-color="m" style="--swatch:#c026d3" title="Magenta" aria-label="Magenta"></button>
                 <button type="button" class="doc-color-btn" data-annot-color="k" title="Navy ink (light slate in dark mode)" aria-label="Navy ink"></button>
               </div>
             </div>
@@ -10015,7 +10063,7 @@
 
     const setCharWinColorClass = (el, colKey) => {
       if (!el) return;
-      el.classList.remove('annot-c-r', 'annot-c-s', 'annot-c-t', 'annot-c-k');
+      el.classList.remove(...Object.keys(ANNOT_PALETTE).map((k) => `annot-c-${k}`));
       el.classList.add(`annot-c-${colKey || 'r'}`);
     };
 
@@ -19982,7 +20030,14 @@
       const wrap = btn.closest('.empty-ws-search-wrap');
       const statusEl = wrap ? wrap.querySelector('#empty-ws-status') : null;
       const resultsEl = wrap ? wrap.querySelector('#empty-ws-results') : null;
-      const q = state.query.trim();
+      const rawQ = state.query.trim();
+      const q =
+        state.normalSeqSearches && state.normalSeqSearches.length > 0 && P.parseSeqExpression
+          ? rawQ.replace(/(?:^|(?<=\s))(seq:[\s\S]*)$/i, (span) => {
+              const parsed = P.parseSeqExpression(span.trim());
+              return parsed && parsed.ok ? parsed.text : span;
+            })
+          : rawQ;
       if (!q || !resultsEl) return;
       btn.disabled = true;
       if (statusEl) statusEl.textContent = `Searching Malayalam Wikisource pages for “${q}”…`;
