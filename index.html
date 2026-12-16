@@ -53,8 +53,8 @@
             aria-haspopup="dialog"
             aria-expanded="false"
             aria-controls="site-font-pop"
-            aria-label="Choose site font for scripts and OCR"
-            title="Choose site font for scripts and OCR (includes Sulekha)"
+            aria-label="Choose font"
+            title="Font: choose script and UI fonts"
           >
             <span class="btn-font-glyph" aria-hidden="true">Aa</span>
             <span class="btn-label" id="site-font-label">Font</span>
@@ -65,8 +65,8 @@
             type="button"
             id="btn-guide"
             class="btn-header-ghost btn-compact"
-            aria-label="Open interactive user guide"
-            title="Open interactive user guide (?)"
+            aria-label="Open user guide"
+            title="Guide: search tips and shortcuts (?)"
           >
             <svg class="ico" viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <path d="M3.5 4.5h4.8a2.2 2.2 0 0 1 1.7.8 2.2 2.2 0 0 1 1.7-.8h4.8v11h-4.8a1.8 1.8 0 0 0-1.7.9 1.8 1.8 0 0 0-1.7-.9H3.5v-11Zm6.5.8v11.1" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
@@ -78,9 +78,9 @@
             type="button"
             id="btn-theme"
             class="btn-header-ghost btn-theme-toggle"
-            aria-label="Toggle light and dark theme"
+            aria-label="Toggle dark theme"
             aria-pressed="false"
-            title="Switch between light and dark theme"
+            title="Dark theme"
           >
             <span class="theme-icon" id="theme-icon" aria-hidden="true">☾</span>
             <span class="theme-label" id="theme-label">Dark</span>
@@ -152,8 +152,10 @@
               </div>
               <div class="url-paste-bar is-hidden" id="url-paste-bar" aria-live="polite"></div>
             </div>
-            <button type="button" id="btn-toggle-charts" class="toolbar-toggle charts-slot-toggle" aria-expanded="false" aria-controls="charts-grid">
-              <span id="charts-toggle-label">Filters &amp; charts ▾</span>
+            <button type="button" id="btn-toggle-charts" class="toolbar-toggle charts-slot-toggle" aria-expanded="false" aria-controls="charts-grid" title="Filters &amp; charts: filter by timeline, source, OCR, or language">
+              <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12.5V8.5M6.2 12.5V4.5M9.8 12.5V6.8M13.5 12.5V3.5"/></svg>
+              <span class="btn-label" id="charts-toggle-label">Filters &amp; charts</span>
+              <span class="btn-caret" id="charts-toggle-caret" aria-hidden="true">▾</span>
               <span id="charts-active-badge" class="charts-active-badge is-empty" aria-hidden="true"></span>
             </button>
           </div>
@@ -268,11 +270,13 @@
           </div>
 
           <div class="view-switcher" role="group" aria-label="Result layout">
-            <button type="button" id="view-table" class="view-btn is-active" aria-pressed="true">
-              ☰ List
+            <button type="button" id="view-table" class="view-btn is-active" aria-pressed="true" title="List view">
+              <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+              <span class="btn-label">List</span>
             </button>
-            <button type="button" id="view-grid" class="view-btn" aria-pressed="false">
-              ⊞ Covers
+            <button type="button" id="view-grid" class="view-btn" aria-pressed="false" title="Covers view">
+              <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><rect x="2.3" y="2.3" width="4.6" height="4.6" rx="0.8"/><rect x="9.1" y="2.3" width="4.6" height="4.6" rx="0.8"/><rect x="2.3" y="9.1" width="4.6" height="4.6" rx="0.8"/><rect x="9.1" y="9.1" width="4.6" height="4.6" rx="0.8"/></svg>
+              <span class="btn-label">Covers</span>
             </button>
           </div>
 
@@ -384,8 +388,8 @@
             aria-haspopup="dialog"
             aria-expanded="false"
             aria-controls="site-font-pop"
-            aria-label="Choose site font for scripts and OCR"
-            title="Choose site font for scripts and OCR (includes Sulekha)"
+            aria-label="Choose font"
+            title="Font: choose script and UI fonts"
           >
             <span class="btn-font-glyph" aria-hidden="true">Aa</span>
             <span class="btn-label" id="modal-font-label">Font</span>

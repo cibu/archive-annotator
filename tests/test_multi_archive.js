@@ -1585,10 +1585,20 @@ check('UI surface-budget guardrails hold for masthead, search bar, and viewer to
 
   const zoomBarMatch = appSrc.match(/<div class="iiif-zoom-bar">([\s\S]*?)<div class="doc-more-menu/);
   assert.ok(zoomBarMatch, 'viewer toolbar markup found in app.js');
-  const primaryViewerCtrls = (zoomBarMatch[1].match(/<(?:button|input)\b/g) || []).length;
-  assert.ok(primaryViewerCtrls <= 12, `viewer primary toolbar controls (${primaryViewerCtrls}) must stay <= 12`);
+  const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
+  assert.ok(zoomBarMatch[1].includes('id="doc-rotate-left"'), 'Rotate left is directly on viewer ribbon');
+  assert.ok(zoomBarMatch[1].includes('id="doc-rotate-right"'), 'Rotate right is directly on viewer ribbon');
+  assert.ok(zoomBarMatch[1].includes('id="doc-strip-toggle-btn"'), 'Thumbnails toggle is directly on viewer ribbon');
+  assert.ok(zoomBarMatch[1].includes('id="doc-zoom-in"') && zoomBarMatch[1].includes('doc-bar-sep doc-zoom-sep'), 'vertical separator between zoom +/- and Fit');
+  assert.ok(!appSrc.includes('id="doc-ocr-prev"') && !appSrc.includes('id="doc-ocr-next"'), 'redundant OCR prev/next nav buttons removed');
   assert.ok(!appSrc.includes('id="doc-font-btn"'), 'per-viewer Font button replaced by site-wide Font button');
   assert.ok(!appSrc.includes('id="doc-back-annot-pdf"'), 'redundant Annotate PDF footer button removed');
+
+  const zoomBarZ = Number((cssSrc.match(/\.iiif-zoom-bar\s*\{[^}]*z-index:\s*(\d+)/) || [])[1] || 0);
+  const ocrHdrZ = Number((cssSrc.match(/\.doc-ocr-header\s*\{[^}]*z-index:\s*(\d+)/) || [])[1] || 0);
+  assert.ok(zoomBarZ > ocrHdrZ, `viewer zoom bar z-index (${zoomBarZ}) must exceed OCR header z-index (${ocrHdrZ})`);
+  const fitWeight = (cssSrc.match(/\.doc-fit-btn\s*\{[^}]*font-weight:\s*(\d+)/) || [])[1];
+  assert.equal(fitWeight, '400', 'Fit button uses regular font weight like sibling toolbar buttons');
 });
 
 check('OCR Source classification, 2-axis filtering, per-copy isolation, and copy promotion', () => {

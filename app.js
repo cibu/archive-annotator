@@ -623,6 +623,7 @@
   const elSelSort = document.getElementById('sel-sort');
   const elBtnToggleCharts = document.getElementById('btn-toggle-charts');
   const elChartsToggleLabel = document.getElementById('charts-toggle-label');
+  const elChartsToggleCaret = document.getElementById('charts-toggle-caret');
   const elChartsGrid = document.getElementById('charts-grid');
   const elChartsMobileTabs = document.getElementById('charts-mobile-tabs');
   const elMobChartTab1 = document.getElementById('mob-chart-tab-1');
@@ -1294,17 +1295,12 @@
         viewerBtn.classList.add('is-hidden');
       } else {
         viewerBtn.classList.remove('is-hidden');
-        viewerBtn.innerHTML = `<span class="doc-more-item-inner"><svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z"/></svg><span>Suggest</span></span>${badgeHtml}`;
+        viewerBtn.innerHTML = `<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5v11M3 3.2h8.5l-1.8 3 1.8 3H3"/></svg><span class="doc-ribbon-label">Suggest</span>${badgeHtml}`;
         viewerBtn.title =
           count > 0
-            ? `Report ${count} captured retrieval ${count === 1 ? 'error' : 'errors'} or scan issue on gpura.org`
-            : 'Report a scan or metadata issue on gpura.org';
+            ? `Suggest: report ${count} captured retrieval ${count === 1 ? 'error' : 'errors'} on gpura.org`
+            : 'Suggest a correction on gpura.org';
       }
-    }
-    const moreBadge = document.getElementById('doc-more-err-badge');
-    if (moreBadge) {
-      moreBadge.textContent = isGpura && count > 0 ? String(count) : '';
-      moreBadge.classList.toggle('is-hidden', !(isGpura && count > 0));
     }
   }
 
@@ -3934,7 +3930,8 @@
       elViewGrid.setAttribute('aria-pressed', String(state.view === 'grid'));
     }
     elChartsGrid.classList.toggle('is-hidden', !state.chartsOpen);
-    elChartsToggleLabel.textContent = state.chartsOpen ? 'Filters & charts ▴' : 'Filters & charts ▾';
+    if (elChartsToggleCaret) elChartsToggleCaret.textContent = state.chartsOpen ? '▴' : '▾';
+    else elChartsToggleLabel.textContent = state.chartsOpen ? 'Filters & charts ▴' : 'Filters & charts ▾';
     elBtnToggleCharts.setAttribute('aria-expanded', String(state.chartsOpen));
     if (elChartsActiveBadge) {
       const activeCount = countActiveFacetFilters(f);
@@ -8614,21 +8611,39 @@
       </details>`;
 
     const ICO_FIT_H =
-      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h12M4.8 5.2 2 8l2.8 2.8M11.2 5.2 14 8l-2.8 2.8"/></svg>';
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h12M4.8 5.2 2 8l2.8 2.8M11.2 5.2 14 8l-2.8 2.8"/></svg>';
     const ICO_FIT_V =
-      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M5.2 4.8 8 2l2.8 2.8M5.2 11.2 8 14l2.8-2.8"/></svg>';
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2v12M5.2 4.8 8 2l2.8 2.8M5.2 11.2 8 14l2.8-2.8"/></svg>';
     const ICO_ANNOT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.4a1.6 1.6 0 0 1 2.3 2.3L5.6 12.6 2.5 13.5l.9-3.1 7.8-8Z"/></svg>';
     const ICO_ROT_LEFT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8a6 6 0 1 0 6-6 6.5 6.5 0 0 0-4.49 1.83L2 5.33"/><path d="M2 2v3.33h3.33"/></svg>';
     const ICO_ROT_RIGHT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 8a6 6 0 1 1-6-6c1.68 0 3.29.67 4.49 1.83L14 5.33"/><path d="M14 2v3.33h-3.33"/></svg>';
+    const ICO_THUMBS =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="6.8" rx="1"/><rect x="2" y="11.3" width="2.8" height="2.4" rx="0.4"/><rect x="6.6" y="11.3" width="2.8" height="2.4" rx="0.4"/><rect x="11.2" y="11.3" width="2.8" height="2.4" rx="0.4"/></svg>';
+    const ICO_PDF =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2h5.2L13 5.8V14H4V2Z"/><path d="M9 2v4h4M6.2 9.5h3.6M6.2 11.7h2.4"/></svg>';
+    const ICO_PAGES =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="3" width="8.2" height="10.2" rx="1"/><path d="M10.4 5.2h2.4a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6.2a1 1 0 0 1-1-1v-.2"/></svg>';
+    const ICO_OCR_TEXT =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="1.4"/><path d="M5 5.6h6M5 8.2h6M5 10.8h3.8"/></svg>';
+    const ICO_COPY =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="5.2" width="8.2" height="8.6" rx="1.1"/><path d="M10.8 5.2V3.3a1 1 0 0 0-1-1H3.6a1 1 0 0 0-1 1v6.6a1 1 0 0 0 1 1h1.6"/></svg>';
+    const ICO_SCRIPT =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 4.2h6M5.2 2.6v1.6M3.4 4.2c.4 2.4 1.8 4.4 4 5.4M7.2 4.2c-.5 2.4-2 4.4-4.4 5.6"/><path d="M8.8 13.4 11.2 7l2.4 6.4M9.6 11.4h3.2"/></svg>';
+    const ICO_SUGGEST =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5v11M3 3.2h8.5l-1.8 3 1.8 3H3"/></svg>';
     const ICO_ADJUST =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h5.5M11 4h3M2 8h1.5M7 8h7M2 12h6.5M12 12h2"/><circle cx="9.25" cy="4" r="1.6"/><circle cx="5.25" cy="8" r="1.6"/><circle cx="10.25" cy="12" r="1.6"/></svg>';
     const ICO_FS_ENTER =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg>';
     const ICO_FS_EXIT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.5V6H2.5M10 2.5V6h3.5M13.5 10H10v3.5M2.5 10H6v3.5"/></svg>';
+    const ICO_TRASH =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.4h10.4M6 4.4V3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.4M4.4 4.4l.6 8.6a1 1 0 0 0 1 .9h4a1 1 0 0 0 1-.9l.6-8.6"/></svg>';
+    const ICO_UNDO =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 6.4h6.6a3.4 3.4 0 1 1 0 6.8H7.2"/><path d="M5.8 3.8 3.2 6.4 5.8 9"/></svg>';
     const ICO_MORE =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.8" cy="8" r="1.25"/></svg>';
 
@@ -8651,57 +8666,64 @@
               </div>
               <span class="doc-bar-sep doc-zoom-sep" aria-hidden="true"></span>
               <div class="doc-zoom-controls">
-                <button type="button" class="modal-nav-btn" id="doc-zoom-out" title="Zoom out (-)" aria-label="Zoom out">−</button>
+                <button type="button" class="modal-nav-btn" id="doc-zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
                 <span class="doc-zoom-readout" id="doc-zoom-readout">${zoomPct}%</span>
                 <button type="button" class="modal-nav-btn" id="doc-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
-                <button type="button" class="doc-fit-btn" id="doc-zoom-fit" data-fit-mode="${fitMode || 'width'}" title="Fitted to width · click for vertical fit (0)" aria-label="Fit width active, click for vertical fit">${ICO_FIT_H}<span>Fit</span></button>
+                <span class="doc-bar-sep doc-zoom-sep" aria-hidden="true"></span>
+                <button type="button" class="doc-fit-btn" id="doc-zoom-fit" data-fit-mode="${fitMode || 'width'}" title="Fit width (0): click for full page" aria-label="Fit width active, click for full page">${ICO_FIT_H}<span class="doc-ribbon-label">Fit</span></button>
+              </div>
+              <span class="doc-bar-sep doc-view-sep" aria-hidden="true"></span>
+              <div class="doc-view-controls">
+                <button type="button" class="doc-tool-btn doc-rotate-btn doc-ico-only-btn" id="doc-rotate-left" title="Rotate left (Shift+R)" aria-label="Rotate left">${ICO_ROT_LEFT}</button>
+                <button type="button" class="doc-tool-btn doc-rotate-btn doc-ico-only-btn" id="doc-rotate-right" title="Rotate right (R)" aria-label="Rotate right">${ICO_ROT_RIGHT}</button>
+                <button type="button" class="doc-tool-btn doc-strip-btn${hasIiif && mode === 'iiif' ? '' : ' is-hidden'}${!stripUserHidden ? ' is-active' : ''}" id="doc-strip-toggle-btn" aria-pressed="${String(!stripUserHidden)}" title="${stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails'}" aria-label="${stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails'}">${ICO_THUMBS}<span class="doc-ribbon-label">Thumbnails</span></button>
+                ${
+                  hasIiif && hasPdf
+                    ? `<button type="button" class="doc-tool-btn doc-mode-btn" id="doc-mode-toggle-btn" title="${mode === 'iiif' ? 'Switch to PDF view' : 'Switch to Pages view'}" aria-label="${mode === 'iiif' ? 'Switch to PDF view' : 'Switch to Pages view'}">${mode === 'iiif' ? ICO_PDF : ICO_PAGES}<span class="doc-ribbon-label">${mode === 'iiif' ? 'PDF' : 'Pages'}</span></button>`
+                    : ''
+                }
               </div>
             </div>
 
             <div class="doc-bar-tools-group">
               <div class="doc-bar-ocr-group">
-                <button type="button" class="doc-tool-btn doc-ocr-toggle is-unavailable" id="doc-ocr-toggle" aria-pressed="false" aria-hidden="true" tabindex="-1" title="Show the machine-read (OCR) text of this page beside the scan">OCR text</button>
-                <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Search OCR text across the whole document">
+                <button type="button" class="doc-tool-btn doc-ocr-toggle is-unavailable" id="doc-ocr-toggle" aria-pressed="false" aria-hidden="true" tabindex="-1" title="OCR text: view text beside scan" aria-label="OCR text">${ICO_OCR_TEXT}<span class="doc-ribbon-label">OCR text</span></button>
+                <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Find: search OCR across this book" aria-label="Find in book">
                   <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
-                  <span>Find</span>
+                  <span class="doc-ribbon-label">Find</span>
                 </button>
               </div>
               <span class="doc-bar-sep doc-tools-sep" aria-hidden="true"></span>
-              <button type="button" class="doc-tool-btn doc-adjust-toggle" id="doc-adjust-toggle" aria-expanded="false" aria-controls="doc-adjust-pop" title="Adjust how the scan is shown: sharpening, contrast, exposure and more">
-                ${ICO_ADJUST}<span>Adjust</span>
+              <button type="button" class="doc-tool-btn doc-adjust-toggle" id="doc-adjust-toggle" aria-expanded="false" aria-controls="doc-adjust-pop" title="Adjust scan: tone, clarity, and paper cleanup" aria-label="Adjust scan">
+                ${ICO_ADJUST}<span class="doc-ribbon-label">Adjust</span>
                 <span class="doc-adjust-dot" id="doc-adjust-dot" aria-hidden="true"></span>
               </button>
-              <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Open annotation tools (Box, Line, Text, U+ Chars; shortcuts B/L/T/C)">
-                ${ICO_ANNOT}<span>Annotate</span>
+              <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Annotate (B/L/T): draw boxes, lines, and notes" aria-label="Annotate">
+                ${ICO_ANNOT}<span class="doc-ribbon-label">Annotate</span>
                 <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
               </button>
-              <button type="button" class="doc-fs-btn" id="doc-fullscreen-btn" aria-pressed="false" title="Open viewer in fullscreen (Esc to exit)">
-                ${ICO_FS_ENTER}<span>Fullscreen</span>
+              <button type="button" class="doc-tool-btn is-fs-only" id="doc-fs-font-btn" title="Font: choose script and UI fonts" aria-label="Choose font">
+                <span class="btn-font-glyph" aria-hidden="true">Aa</span><span class="doc-ribbon-label">Font</span>
               </button>
-              <div class="doc-more-wrap">
-                <button type="button" class="doc-tool-btn doc-more-btn" id="doc-more-btn" aria-haspopup="menu" aria-expanded="false" aria-label="More viewer options" title="More viewer options">
+              <button type="button" class="doc-tool-btn doc-suggest-ribbon-btn" id="doc-suggest-btn" title="Suggest a correction on gpura.org" aria-label="Suggest a correction">
+                ${ICO_SUGGEST}<span class="doc-ribbon-label">Suggest</span>
+              </button>
+              ${
+                sourceAction && sourceAction.kind === 'external' && sourceAction.url
+                  ? `<a class="doc-tool-btn doc-ext-ribbon-link" id="doc-ext-action-link" href="${escapeHtml(sourceAction.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(sourceAction.title || sourceAction.label || 'Edit source')}"><span class="doc-more-item-inner">${ICO_ANNOT}<span class="doc-ribbon-label">${escapeHtml(sourceAction.label || 'Edit source')} ↗</span></span></a>`
+                  : ''
+              }
+              <button type="button" class="doc-fs-btn" id="doc-fullscreen-btn" aria-pressed="false" title="Fullscreen" aria-label="Fullscreen">
+                ${ICO_FS_ENTER}<span class="doc-ribbon-label">Fullscreen</span>
+              </button>
+              <div class="doc-more-wrap is-hidden" id="doc-more-wrap">
+                <button type="button" class="doc-tool-btn doc-more-btn" id="doc-more-btn" aria-haspopup="menu" aria-expanded="false" aria-label="More options" title="More options">
                   ${ICO_MORE}
-                  <span class="suggest-error-badge is-hidden" id="doc-more-err-badge"></span>
                 </button>
                 <div class="doc-more-menu is-hidden" id="doc-more-menu" role="menu">
-                  <button type="button" class="doc-more-item doc-rotate-btn" id="doc-rotate-left" role="menuitem" title="Turn this page a quarter turn left (Shift+R)"><span class="doc-more-item-inner">${ICO_ROT_LEFT}<span>Rotate left</span></span><kbd class="doc-more-kbd">Shift+R</kbd></button>
-                  <button type="button" class="doc-more-item doc-rotate-btn" id="doc-rotate-right" role="menuitem" title="Turn this page a quarter turn right (R)"><span class="doc-more-item-inner">${ICO_ROT_RIGHT}<span>Rotate right</span></span><kbd class="doc-more-kbd">R</kbd></button>
-                  ${
-                    hasIiif && hasPdf
-                      ? `<button type="button" class="doc-more-item" id="doc-mode-toggle-btn" role="menuitem">${mode === 'iiif' ? 'Switch to PDF view' : 'Switch to Pages view'}</button>`
-                      : ''
-                  }
-                  <button type="button" class="doc-more-item${hasIiif && mode === 'iiif' ? '' : ' is-hidden'}" id="doc-strip-toggle-btn" role="menuitem">${stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails'}</button>
                   <button type="button" class="doc-more-item is-fs-only is-hidden" id="doc-fs-contents-btn" role="menuitem">Contents</button>
-                  <button type="button" class="doc-more-item is-fs-only" id="doc-fs-font-btn" role="menuitem">Font…</button>
                   <button type="button" class="doc-more-item is-hidden" id="doc-native-pdf-btn" role="menuitem">Switch to browser PDF</button>
                   <button type="button" class="doc-more-item is-hidden" id="doc-raw-ms-ocr-btn" role="menuitem">View raw auto-OCR</button>
-                  <button type="button" class="doc-more-item" id="doc-suggest-btn" role="menuitem"><span class="doc-more-item-inner">${ICO_ANNOT}<span>Suggest</span></span></button>
-                  ${
-                    sourceAction && sourceAction.kind === 'external' && sourceAction.url
-                      ? `<a class="doc-more-item doc-more-link" id="doc-ext-action-link" role="menuitem" href="${escapeHtml(sourceAction.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(sourceAction.title || '')}"><span class="doc-more-item-inner">${ICO_ANNOT}<span>${escapeHtml(sourceAction.label || 'Edit source')} ↗</span></span></a>`
-                      : ''
-                  }
                 </div>
               </div>
             </div>
@@ -8726,17 +8748,17 @@
           <div class="doc-annot-bar is-hidden" id="doc-annot-bar" role="toolbar" aria-label="Page annotation tools">
             <div class="doc-annot-group">
               <div class="doc-annot-tools" role="group" aria-label="Annotation tools">
-                <button type="button" class="doc-tool-btn" data-annot-tool="b" aria-pressed="false" title="Box tool (B): drag on scan, OCR text, or across both">
+                <button type="button" class="doc-tool-btn" data-annot-tool="b" aria-pressed="false" title="Box (B): drag on scan or OCR text" aria-label="Box tool">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.2"/></svg>
-                  Box
+                  <span class="doc-ribbon-label">Box</span>
                 </button>
-                <button type="button" class="doc-tool-btn" data-annot-tool="u" aria-pressed="false" title="Line tool (L): drag on scan, OCR text, or across both (snaps horizontal; hold Shift for shallow angles; select to toggle arrowheads)">
+                <button type="button" class="doc-tool-btn" data-annot-tool="u" aria-pressed="false" title="Line (L): drag across scan or OCR; select to toggle arrows" aria-label="Line tool">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2.8 13.2 13.2 2.8"/></svg>
-                  Line
+                  <span class="doc-ribbon-label">Line</span>
                 </button>
-                <button type="button" class="doc-tool-btn" data-annot-tool="t" aria-pressed="false" title="Text &amp; U+ Chars tool (T): click a line to add a note or Unicode breakdown, click placed box to edit">
+                <button type="button" class="doc-tool-btn" data-annot-tool="t" aria-pressed="false" title="Text (T): click to add a note or U+ Chars breakdown" aria-label="Text tool">
                   <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3.5h10M8 3.5v9M5.8 12.5h4.4"/></svg>
-                  Text
+                  <span class="doc-ribbon-label">Text</span>
                 </button>
               </div>
               <div class="doc-annot-colors" role="group" aria-label="Annotation color">
@@ -8752,9 +8774,9 @@
             </div>
             <div class="doc-annot-actions">
               <span class="doc-annot-hint" id="doc-annot-hint"></span>
-              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-del" disabled title="Delete selected mark (Delete / Backspace)">Remove</button>
-              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-undo" disabled title="Undo last mark on this page (Ctrl/⌘+Z)">Undo</button>
-              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-clear" disabled title="Clear all marks on this page">Clear</button>
+              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-del" disabled title="Remove selected mark (Delete)" aria-label="Remove">${ICO_TRASH}<span class="doc-ribbon-label">Remove</span></button>
+              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-undo" disabled title="Undo (Ctrl/⌘+Z)" aria-label="Undo">${ICO_UNDO}<span class="doc-ribbon-label">Undo</span></button>
+              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-clear" disabled title="Clear page annotations" aria-label="Clear">${ICO_TRASH}<span class="doc-ribbon-label">Clear</span></button>
             </div>
           </div>
 
@@ -8807,19 +8829,17 @@
                   <div class="doc-ocr-header" id="doc-ocr-header">
                     <div class="doc-ocr-hdr-left">
                       <span class="doc-ocr-hdr-label">OCR</span>
-                      <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-prev" disabled aria-label="Previous page with OCR text">‹</button>
-                      <button type="button" class="doc-tool-btn doc-ocr-nav" id="doc-ocr-next" disabled aria-label="Next page with OCR text">›</button>
                       <span class="doc-ocr-size-group" role="group" aria-label="OCR text size">
-                        <button type="button" class="doc-tool-btn doc-ocr-size-btn" id="doc-ocr-size-down" aria-label="Decrease OCR text size" title="Smaller OCR text">−</button>
-                        <button type="button" class="doc-tool-btn doc-ocr-size-reset" id="doc-ocr-size-reset" aria-label="Reset OCR text size to 100%" title="Click to reset OCR text size to 100%">100%</button>
-                        <button type="button" class="doc-tool-btn doc-ocr-size-btn" id="doc-ocr-size-up" aria-label="Increase OCR text size" title="Larger OCR text">+</button>
+                        <button type="button" class="doc-tool-btn doc-ocr-size-btn" id="doc-ocr-size-down" aria-label="Smaller OCR text" title="Smaller OCR text">−</button>
+                        <button type="button" class="doc-tool-btn doc-ocr-size-reset" id="doc-ocr-size-reset" aria-label="Reset OCR text size to 100%" title="Reset OCR text size (100%)">100%</button>
+                        <button type="button" class="doc-tool-btn doc-ocr-size-btn" id="doc-ocr-size-up" aria-label="Larger OCR text" title="Larger OCR text">+</button>
                       </span>
                     </div>
                     <div class="doc-ocr-hdr-right">
-                      <button type="button" class="doc-tool-btn doc-ocr-copy-btn is-hidden" id="doc-ocr-copy" disabled title="Copy the OCR text of this page">Copy OCR</button>
+                      <button type="button" class="doc-tool-btn doc-ocr-copy-btn is-hidden" id="doc-ocr-copy" disabled title="Copy OCR" aria-label="Copy OCR">${ICO_COPY}<span class="doc-ribbon-label">Copy OCR</span></button>
                       <div class="doc-script-wrap is-hidden" id="doc-script-wrap">
-                        <button type="button" class="doc-tool-btn doc-script-btn" id="doc-script-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-script-pop" title="Show Malayalam or ISO 15919 romanized transliteration for Indic OCR text">
-                          <span id="doc-script-btn-label">Script ▾</span>
+                        <button type="button" class="doc-tool-btn doc-script-btn" id="doc-script-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-script-pop" title="Script: transliterate Indic OCR to Malayalam or Roman" aria-label="Transliterate script">
+                          ${ICO_SCRIPT}<span class="doc-ribbon-label" id="doc-script-btn-label">Script</span><span class="btn-caret" aria-hidden="true">▾</span>
                         </button>
                         <div class="doc-script-pop is-hidden" id="doc-script-pop" role="dialog" aria-label="OCR script transliteration">
                           <div role="radiogroup" aria-label="Transliteration script">
@@ -8869,6 +8889,7 @@
     const countNoteEl = container.querySelector('#doc-count-note');
     const fsBtn = container.querySelector('#doc-fullscreen-btn');
     const viewerSuggestBtn = container.querySelector('#doc-suggest-btn');
+    const moreWrap = container.querySelector('#doc-more-wrap');
     const moreBtn = container.querySelector('#doc-more-btn');
     const moreMenu = container.querySelector('#doc-more-menu');
     const modeToggleBtn = container.querySelector('#doc-mode-toggle-btn');
@@ -8925,8 +8946,6 @@
     const ocrMatchNextBtn = container.querySelector('#doc-ocr-match-next');
     const ocrResizerEl = container.querySelector('#doc-ocr-resizer');
     const ocrPaneEl = container.querySelector('#doc-ocr-pane');
-    const ocrPrevBtn = container.querySelector('#doc-ocr-prev');
-    const ocrNextBtn = container.querySelector('#doc-ocr-next');
     const ocrCopyBtn = container.querySelector('#doc-ocr-copy');
     const ocrScriptWrapEl = container.querySelector('#doc-script-wrap');
     const ocrScriptBtn = container.querySelector('#doc-script-btn');
@@ -9002,7 +9021,7 @@
       if (ocrScriptBtn) ocrScriptBtn.classList.toggle('is-active', eff !== 'orig');
       if (ocrScriptBtnLabelEl) {
         ocrScriptBtnLabelEl.textContent =
-          eff === 'ml' ? 'Malayalam ▾' : eff === 'iso' ? 'Roman ▾' : 'Script ▾';
+          eff === 'ml' ? 'Malayalam' : eff === 'iso' ? 'Roman' : 'Script';
       }
       if (ocrScriptPopEl) {
         ocrScriptPopEl.querySelectorAll('[data-ocr-script]').forEach((btn) => {
@@ -9090,13 +9109,30 @@
       }, 2400);
     };
 
+    const syncMoreWrapVisibility = () => {
+      if (!moreWrap || !moreMenu) return;
+      const inFs = isViewerFullscreen();
+      if (fsContentsBtn) {
+        fsContentsBtn.classList.toggle('is-hidden', !document.getElementById('btn-modal-contents'));
+      }
+      const hasVisibleItem = Array.from(moreMenu.querySelectorAll('.doc-more-item')).some((el) => {
+        if (el.classList.contains('is-hidden')) return false;
+        if (el.classList.contains('is-fs-only') && !inFs) return false;
+        return true;
+      });
+      moreWrap.classList.toggle('is-hidden', !hasVisibleItem);
+      if (!hasVisibleItem && !moreMenu.classList.contains('is-hidden')) {
+        moreMenu.classList.add('is-hidden');
+        if (moreBtn) moreBtn.setAttribute('aria-expanded', 'false');
+      }
+    };
+
     const setMoreMenuOpen = (open) => {
       if (!moreMenu || !moreBtn) return;
       if (open && siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
       if (open && ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
-      if (open && fsContentsBtn) {
-        fsContentsBtn.classList.toggle('is-hidden', !document.getElementById('btn-modal-contents'));
-      }
+      syncMoreWrapVisibility();
+      if (moreWrap && moreWrap.classList.contains('is-hidden')) return;
       moreMenu.classList.toggle('is-hidden', !open);
       moreBtn.setAttribute('aria-expanded', String(open));
     };
@@ -12175,8 +12211,13 @@
         stripUserHidden = !stripUserHidden;
         safeWriteStorage(STORAGE_KEY_STRIP_OPEN, stripUserHidden ? '0' : '1');
         if (stripEl) stripEl.classList.toggle('is-user-hidden', stripUserHidden);
-        stripToggleBtn.textContent = stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails';
-        if (!stripUserHidden) flushDeferredStrip();
+        const open = !stripUserHidden;
+        stripToggleBtn.classList.toggle('is-active', open);
+        stripToggleBtn.setAttribute('aria-pressed', String(open));
+        const tip = open ? 'Hide page thumbnails' : 'Show page thumbnails';
+        stripToggleBtn.title = tip;
+        stripToggleBtn.setAttribute('aria-label', tip);
+        if (open) flushDeferredStrip();
         setMoreMenuOpen(false);
       });
     }
@@ -12192,7 +12233,7 @@
       fsFontBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         setMoreMenuOpen(false);
-        openSiteFontPicker(moreBtn || fsBtn);
+        openSiteFontPicker(fsFontBtn || fsBtn);
       });
     }
     if (rawMsOcrBtn) {
@@ -12208,9 +12249,14 @@
     const syncFsBtn = () => {
       if (!fsBtn) return;
       const fs = isViewerFullscreen();
-      fsBtn.innerHTML = fs ? `${ICO_FS_EXIT}<span>Exit</span>` : `${ICO_FS_ENTER}<span>Fullscreen</span>`;
+      fsBtn.innerHTML = fs
+        ? `${ICO_FS_EXIT}<span class="doc-ribbon-label">Exit</span>`
+        : `${ICO_FS_ENTER}<span class="doc-ribbon-label">Fullscreen</span>`;
       fsBtn.classList.toggle('is-active', fs);
       fsBtn.setAttribute('aria-pressed', String(fs));
+      fsBtn.title = fs ? 'Exit fullscreen (Esc)' : 'Fullscreen';
+      fsBtn.setAttribute('aria-label', fs ? 'Exit fullscreen' : 'Fullscreen');
+      syncMoreWrapVisibility();
     };
 
     const enterFullscreen = (useNativeApi = true) => {
@@ -12534,6 +12580,7 @@
         nativePdfSwitchBtn.classList.remove('is-hidden');
         nativePdfSwitchBtn.textContent = 'Switch to annotatable PDF';
       }
+      syncMoreWrapVisibility();
       if (nativePdfLoaded && !errorDetail) return;
       nativePdfLoaded = true;
       const activeId = state.modalItemId;
@@ -13596,15 +13643,17 @@
       const isVertical = fitMode === 'height';
       zoomFitBtn.dataset.fitMode = fitMode || 'custom';
       zoomFitBtn.classList.toggle('is-vertical', isVertical);
-      zoomFitBtn.innerHTML = isVertical ? `${ICO_FIT_V}<span>Fit</span>` : `${ICO_FIT_H}<span>Fit</span>`;
+      zoomFitBtn.innerHTML = isVertical
+        ? `${ICO_FIT_V}<span class="doc-ribbon-label">Fit</span>`
+        : `${ICO_FIT_H}<span class="doc-ribbon-label">Fit</span>`;
       if (isVertical) {
-        zoomFitBtn.title = 'Fitted to height · click for horizontal fit (0)';
-        zoomFitBtn.setAttribute('aria-label', 'Vertical fit active, click for horizontal fit');
+        zoomFitBtn.title = 'Fit page (0): click for fit width';
+        zoomFitBtn.setAttribute('aria-label', 'Fit page active, click for fit width');
       } else if (fitMode === 'width') {
-        zoomFitBtn.title = 'Fitted to width · click for vertical fit (0)';
-        zoomFitBtn.setAttribute('aria-label', 'Horizontal fit active, click for vertical fit');
+        zoomFitBtn.title = 'Fit width (0): click for full page';
+        zoomFitBtn.setAttribute('aria-label', 'Fit width active, click for full page');
       } else {
-        zoomFitBtn.title = 'Reset to horizontal fit (0)';
+        zoomFitBtn.title = 'Fit width (0)';
         zoomFitBtn.setAttribute('aria-label', 'Reset zoom to fit width');
       }
     };
@@ -13918,7 +13967,13 @@
       stripMoreBtn = null;
       ocrSearchFilterActive = true;
       stripEl.classList.add('is-filtered');
-      if (matches.length > 0) stripEl.classList.remove('is-user-hidden');
+      if (matches.length > 0) {
+        stripEl.classList.remove('is-user-hidden');
+        if (stripToggleBtn) {
+          stripToggleBtn.classList.add('is-active');
+          stripToggleBtn.setAttribute('aria-pressed', 'true');
+        }
+      }
       stripEl.innerHTML = '';
       if (!matches.length) {
         stripEl.innerHTML = `<div class="iiif-strip-empty"><span>No pages match “${escapeHtml(queryStr)}” in this document's OCR text.</span><button type="button" class="iiif-strip-clear-btn" data-ocr-strip-clear="1">Clear search</button></div>`;
@@ -13947,6 +14002,10 @@
       ocrSearchFilterActive = false;
       stripEl.classList.remove('is-filtered');
       stripEl.classList.toggle('is-user-hidden', stripUserHidden);
+      if (stripToggleBtn) {
+        stripToggleBtn.classList.toggle('is-active', !stripUserHidden);
+        stripToggleBtn.setAttribute('aria-pressed', String(!stripUserHidden));
+      }
       stripEl.innerHTML = '';
       renderedThumbs = 0;
       stripMoreBtn = null;
@@ -14072,7 +14131,11 @@
       stripEl.classList.toggle('is-hidden', mode !== 'iiif' || !hasIiif);
       if (stripToggleBtn) stripToggleBtn.classList.toggle('is-hidden', mode !== 'iiif' || !hasIiif);
       if (modeToggleBtn) {
-        modeToggleBtn.textContent = mode === 'iiif' ? 'Switch to PDF view' : 'Switch to Pages view';
+        const toPdf = mode === 'iiif';
+        modeToggleBtn.innerHTML = `${toPdf ? ICO_PDF : ICO_PAGES}<span class="doc-ribbon-label">${toPdf ? 'PDF' : 'Pages'}</span>`;
+        const tip = toPdf ? 'Switch to PDF view' : 'Switch to Pages view';
+        modeToggleBtn.title = tip;
+        modeToggleBtn.setAttribute('aria-label', tip);
       }
       if (rotateLeftBtn) rotateLeftBtn.classList.remove('is-hidden');
       if (rotateRightBtn) rotateRightBtn.classList.remove('is-hidden');
@@ -14080,6 +14143,7 @@
         nativePdfSwitchBtn.classList.toggle('is-hidden', mode !== 'pdf');
         nativePdfSwitchBtn.textContent = 'Switch to browser PDF';
       }
+      syncMoreWrapVisibility();
 
       if (mode === 'iiif') {
         pdfLoadingNote.classList.add('is-hidden');
@@ -14976,39 +15040,24 @@
       ocrToggleBtn.setAttribute('aria-pressed', String(available && ocrPaneOpen));
       ocrToggleBtn.classList.toggle('is-dim', available && !ocrPaneOpen && !pageHasText);
       ocrToggleBtn.title = ocrPaneOpen
-        ? 'Hide the machine-read (OCR) text of this page'
+        ? 'Hide OCR text'
         : pageHasText
-          ? 'Show the machine-read (OCR) text of this page beside the scan'
-          : 'This page has no OCR text yet. Open the text pane to jump to pages that do.';
+          ? 'OCR text: view text beside scan'
+          : 'OCR text: no text on this page';
       if (ocrCopyBtn) ocrCopyBtn.classList.toggle('is-hidden', !(available && ocrPaneOpen));
       syncOcrScriptControl();
       syncOcrFontControl();
       if (ocrFindToggleBtn) ocrFindToggleBtn.classList.toggle('is-hidden', !available);
       if (!available && ocrSearchOpen) setOcrSearchOpen(false);
       if (ocrSearchWrapEl) ocrSearchWrapEl.classList.toggle('is-hidden', !(available && ocrSearchOpen));
-      const showPartialNav = available && ocrPaneOpen && ocrIsPartialBook();
-      if (ocrPrevBtn) ocrPrevBtn.classList.toggle('is-shown', showPartialNav);
-      if (ocrNextBtn) ocrNextBtn.classList.toggle('is-shown', showPartialNav);
       if (rawMsOcrBtn) {
         rawMsOcrBtn.classList.toggle('is-hidden', !(Boolean(ocrCorpusItem) && mode === 'iiif' && msAutoOcrSuppressed));
       }
+      syncMoreWrapVisibility();
     };
 
-    const syncOcrNav = (canvas) => {
-      const partial = ocrIsPartialBook();
-      ocrPaneEl.classList.toggle('is-partial', partial);
-      const showNav = Boolean(ocrCorpusItem) && mode === 'iiif' && ocrPaneOpen && partial;
-      const { prev, next } = ocrNeighbourTextPages(canvas);
-      ocrPrevBtn.classList.toggle('is-shown', showNav);
-      ocrNextBtn.classList.toggle('is-shown', showNav);
-      ocrPrevBtn.disabled = !prev;
-      ocrNextBtn.disabled = !next;
-      ocrPrevBtn.dataset.ocrJump = prev ? String(prev) : '';
-      ocrNextBtn.dataset.ocrJump = next ? String(next) : '';
-      ocrPrevBtn.title = prev
-        ? `Previous page with OCR text (p. ${prev})`
-        : 'No earlier page has OCR text';
-      ocrNextBtn.title = next ? `Next page with OCR text (p. ${next})` : 'No later page has OCR text';
+    const syncOcrNav = () => {
+      ocrPaneEl.classList.toggle('is-partial', ocrIsPartialBook());
     };
 
     // ---- Unicode Character & Short-Name Inspector for short OCR text selections ----
@@ -16373,8 +16422,6 @@
     };
 
     ocrToggleBtn.addEventListener('click', () => setOcrPaneOpen(!ocrPaneOpen, true));
-    ocrPrevBtn.addEventListener('click', () => jumpToOcrPage(Number(ocrPrevBtn.dataset.ocrJump)));
-    ocrNextBtn.addEventListener('click', () => jumpToOcrPage(Number(ocrNextBtn.dataset.ocrJump)));
     ocrCopyBtn.addEventListener('click', async () => {
       if (!ocrPageData || ocrPageData.lines.length === 0) return;
       const effScript = getEffectiveOcrScriptMode(ocrPageData);
@@ -18228,10 +18275,16 @@
     const matchedTocLeaves = new Set(
       (state.tocHitsByItem.get(it.id) || []).map((e) => e.leaf)
     );
+    const ICO_MODAL_CONTENTS =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h1.4M6 4h7.5M2.5 8h1.4M6 8h7.5M2.5 12h1.4M6 12h5.5"/></svg>';
+    const ICO_MODAL_DETAILS =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.4v3.4M8 5.2h.01"/></svg>';
+    const ICO_MODAL_CITE =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.4 6.2H3.6a1 1 0 0 0-1 1v2.2a1 1 0 0 0 1 1h1.6v1.2a1.8 1.8 0 0 1-1.8 1.8M13.4 6.2h-2.8a1 1 0 0 0-1 1v2.2a1 1 0 0 0 1 1h1.6v1.2a1.8 1.8 0 0 1-1.8 1.8"/></svg>';
     const contentsBtnHtml =
       tocEntries.length > 0
-        ? `<button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-contents" aria-expanded="false" aria-controls="modal-contents-panel" title="Browse indexed chapters and sections (${tocEntries.length})">
-              <span id="modal-contents-toggle-label">Contents (${tocEntries.length}) ▾</span>
+        ? `<button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-contents" aria-expanded="false" aria-controls="modal-contents-panel" title="Contents: jump to chapters and sections (${tocEntries.length})" aria-label="Contents">
+              ${ICO_MODAL_CONTENTS}<span class="btn-label" id="modal-contents-toggle-label">Contents (${tocEntries.length})</span><span class="btn-caret" id="modal-contents-toggle-caret" aria-hidden="true">▾</span>
             </button>`
         : '';
     const renderContentsItemsHtml = (list) => {
@@ -18292,11 +18345,11 @@
           </div>
           <div class="modal-hero-buttons">
             ${contentsBtnHtml}
-            <button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-details" aria-expanded="false" aria-controls="modal-details-panel" title="Show record details and metadata">
-              <span id="modal-details-toggle-label">Details ▾</span>
+            <button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-details" aria-expanded="false" aria-controls="modal-details-panel" title="Details: record metadata and OCR info" aria-label="Details">
+              <span class="modal-details-dot is-hidden" id="modal-details-dot" aria-hidden="true"></span>${ICO_MODAL_DETAILS}<span class="btn-label" id="modal-details-toggle-label">Details</span><span class="btn-caret" id="modal-details-toggle-caret" aria-hidden="true">▾</span>
             </button>
-            <button type="button" class="btn-secondary" id="btn-copy-cite" title="Copy citation to clipboard">
-              Cite
+            <button type="button" class="btn-secondary modal-cite-btn" id="btn-copy-cite" title="Copy citation" aria-label="Copy citation">
+              ${ICO_MODAL_CITE}<span class="btn-label">Cite</span>
             </button>
           </div>
         </div>
@@ -18363,7 +18416,8 @@
     pushFocusScope('item-modal', openModalCard || elModalBackdrop, elModalBack);
 
     const detailsToggleBtn = document.getElementById('btn-modal-details');
-    const detailsToggleLbl = document.getElementById('modal-details-toggle-label');
+    const detailsToggleDot = document.getElementById('modal-details-dot');
+    const detailsToggleCaret = document.getElementById('modal-details-toggle-caret');
     const detailsPanelEl = document.getElementById('modal-details-panel');
     let detailsHasExtraNotes = false;
     let closeContentsPanel = null;
@@ -18376,12 +18430,11 @@
       }
       detailsToggleBtn.classList.toggle('is-open', open);
       detailsToggleBtn.setAttribute('aria-expanded', String(open));
-      if (detailsToggleLbl) {
-        detailsToggleLbl.innerHTML = open
-          ? 'Details ▴'
-          : detailsHasExtraNotes
-            ? '<span class="modal-details-dot" aria-hidden="true"></span>Details ▾'
-            : 'Details ▾';
+      if (detailsToggleDot) {
+        detailsToggleDot.classList.toggle('is-hidden', open || !detailsHasExtraNotes);
+      }
+      if (detailsToggleCaret) {
+        detailsToggleCaret.textContent = open ? '▴' : '▾';
       }
     };
     if (detailsToggleBtn) {
@@ -18403,6 +18456,7 @@
     const bindModalContentsDrawer = (entries) => {
       const contentsToggleBtn = document.getElementById('btn-modal-contents');
       const contentsToggleLbl = document.getElementById('modal-contents-toggle-label');
+      const contentsToggleCaret = document.getElementById('modal-contents-toggle-caret');
       const contentsPanelEl = document.getElementById('modal-contents-panel');
       const contentsFilterEl = document.getElementById('modal-contents-filter');
       const contentsListEl = document.getElementById('modal-contents-list');
@@ -18412,11 +18466,8 @@
         contentsPanelEl.classList.toggle('is-hidden', !open);
         contentsToggleBtn.classList.toggle('is-open', open);
         contentsToggleBtn.setAttribute('aria-expanded', String(open));
-        if (contentsToggleLbl) {
-          contentsToggleLbl.textContent = open
-            ? `Contents (${entries.length}) ▴`
-            : `Contents (${entries.length}) ▾`;
-        }
+        if (contentsToggleLbl) contentsToggleLbl.textContent = `Contents (${entries.length})`;
+        if (contentsToggleCaret) contentsToggleCaret.textContent = open ? '▴' : '▾';
         if (open && contentsFilterEl) {
           contentsFilterEl.focus({ preventScroll: true });
         }
@@ -18426,7 +18477,8 @@
           contentsPanelEl.classList.add('is-hidden');
           contentsToggleBtn.classList.remove('is-open');
           contentsToggleBtn.setAttribute('aria-expanded', 'false');
-          if (contentsToggleLbl) contentsToggleLbl.textContent = `Contents (${entries.length}) ▾`;
+          if (contentsToggleLbl) contentsToggleLbl.textContent = `Contents (${entries.length})`;
+          if (contentsToggleCaret) contentsToggleCaret.textContent = '▾';
         }
       };
       contentsToggleBtn.addEventListener('click', () => {
@@ -18637,7 +18689,7 @@
               if (heroBtns && !document.getElementById('btn-modal-contents')) {
                 heroBtns.insertAdjacentHTML(
                   'afterbegin',
-                  `<button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-contents" aria-expanded="false" aria-controls="modal-contents-panel" title="Browse chapters and sections (${dynEntries.length})"><span id="modal-contents-toggle-label">Contents (${dynEntries.length}) ▾</span></button>`
+                  `<button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-contents" aria-expanded="false" aria-controls="modal-contents-panel" title="Contents: jump to chapters and sections (${dynEntries.length})" aria-label="Contents">${ICO_MODAL_CONTENTS}<span class="btn-label" id="modal-contents-toggle-label">Contents (${dynEntries.length})</span><span class="btn-caret" id="modal-contents-toggle-caret" aria-hidden="true">▾</span></button>`
                 );
               }
               if (detailsPanelEl && !document.getElementById('modal-contents-panel')) {
@@ -19462,7 +19514,7 @@
             <div class="guide-grid-2">
               <div class="guide-card">
                 <h4 class="guide-card-title">Deep Zoom, Adjust &amp; Clean Reading View</h4>
-                <p class="guide-card-desc">Record metadata and abstracts tuck cleanly behind <strong>Details</strong> so pages appear immediately. Zoom from <strong>50% to 2000%</strong> via <kbd>+</kbd>/<kbd>−</kbd>, <kbd>Ctrl/⌘+Scroll</kbd>, or double-click (<span class="guide-mono">100% → 250% → 600% → 100%</span>). Use <strong>Adjust</strong> for non-generative tone and sharpening sliders (5 core sliders plus 4 fine tone sliders). Rotate pages, switch between Pages and PDF, or show page thumbnails from the <strong>⋯</strong> menu.</p>
+                <p class="guide-card-desc">Record metadata and abstracts tuck cleanly behind <strong>Details</strong> so pages appear immediately. Zoom from <strong>50% to 2000%</strong> via <kbd>+</kbd>/<kbd>−</kbd>, <kbd>Ctrl/⌘+Scroll</kbd>, or double-click (<span class="guide-mono">100% → 250% → 600% → 100%</span>). Use <strong>Adjust</strong> for non-generative tone and sharpening sliders (5 core sliders plus 4 fine tone sliders). Rotate pages, toggle page thumbnails, or switch between Pages and PDF directly from the viewer toolbar.</p>
               </div>
               <div class="guide-card">
                 <h4 class="guide-card-title">Contextual Annotate Drawer &amp; Curves</h4>
@@ -20959,7 +21011,10 @@
         document.documentElement.classList.add('is-theme-switching');
       }
       document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
-      if (elBtnTheme) elBtnTheme.setAttribute('aria-pressed', String(isDark));
+      if (elBtnTheme) {
+        elBtnTheme.setAttribute('aria-pressed', String(isDark));
+        elBtnTheme.title = isDark ? 'Light theme' : 'Dark theme';
+      }
       if (elThemeIcon) elThemeIcon.textContent = isDark ? '☀' : '☾';
       if (elThemeLabel) elThemeLabel.textContent = isDark ? 'Light' : 'Dark';
       const metaTheme = document.querySelector('meta[name="theme-color"]');
