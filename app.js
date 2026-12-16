@@ -8654,7 +8654,7 @@
         </div>
 
         <div class="iiif-zoom-panel">
-          <div class="iiif-zoom-bar" role="toolbar" aria-label="Document controls">
+          <div class="iiif-zoom-bar" id="iiif-zoom-bar" role="toolbar" aria-label="Document controls">
             <div class="doc-bar-nav-group">
               <div class="iiif-zoom-nav">
                 <button type="button" class="modal-nav-btn" id="iiif-prev" title="Previous page (←)" aria-label="Previous page">‹</button>
@@ -8673,6 +8673,45 @@
                     : ''
                 }
               </div>
+              <span class="doc-bar-sep doc-annot-sep" aria-hidden="true"></span>
+              <div class="doc-annot-cluster">
+                <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Annotate (B/L/T): draw boxes, lines, and notes" aria-label="Annotate">
+                  ${ICO_ANNOT}<span class="doc-ribbon-label">Annotate</span>
+                  <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
+                </button>
+                <div class="doc-annot-bar is-hidden" id="doc-annot-bar" role="group" aria-label="Page annotation tools">
+                  <div class="doc-annot-tools" role="group" aria-label="Annotation tools">
+                    <button type="button" class="doc-tool-btn" data-annot-tool="b" aria-pressed="false" title="Box (B): drag on scan or OCR text" aria-label="Box tool">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.2"/></svg>
+                      <span class="doc-ribbon-label">Box</span>
+                    </button>
+                    <button type="button" class="doc-tool-btn" data-annot-tool="u" aria-pressed="false" title="Line (L): drag across scan or OCR; select to toggle arrows" aria-label="Line tool">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2.8 13.2 13.2 2.8"/></svg>
+                      <span class="doc-ribbon-label">Line</span>
+                    </button>
+                    <button type="button" class="doc-tool-btn" data-annot-tool="t" aria-pressed="false" title="Text (T): click to add a note or U+ Chars breakdown" aria-label="Text tool">
+                      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3.5h10M8 3.5v9M5.8 12.5h4.4"/></svg>
+                      <span class="doc-ribbon-label">Text</span>
+                    </button>
+                  </div>
+                  <div class="doc-annot-colors" role="group" aria-label="Annotation color">
+                    <button type="button" class="doc-color-btn is-active" data-annot-color="r" style="--swatch:#d63333" title="Crimson" aria-label="Crimson"></button>
+                    <button type="button" class="doc-color-btn" data-annot-color="s" style="--swatch:#d97706" title="Saffron" aria-label="Saffron"></button>
+                    <button type="button" class="doc-color-btn" data-annot-color="g" style="--swatch:#1f8a4c" title="Green" aria-label="Green"></button>
+                    <button type="button" class="doc-color-btn" data-annot-color="t" style="--swatch:#1f7a8c" title="Teal" aria-label="Teal"></button>
+                    <button type="button" class="doc-color-btn" data-annot-color="b" style="--swatch:#2563eb" title="Blue" aria-label="Blue"></button>
+                    <button type="button" class="doc-color-btn" data-annot-color="p" style="--swatch:#6d28d9" title="Purple" aria-label="Purple"></button>
+                    <button type="button" class="doc-color-btn" data-annot-color="m" style="--swatch:#c026d3" title="Magenta" aria-label="Magenta"></button>
+                    <button type="button" class="doc-color-btn" data-annot-color="k" title="Navy ink (light slate in dark mode)" aria-label="Navy ink"></button>
+                  </div>
+                  <div class="doc-annot-actions">
+                    <span class="doc-annot-hint" id="doc-annot-hint"></span>
+                    <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-del" disabled title="Remove selected mark (Delete)" aria-label="Remove">${ICO_TRASH}<span class="doc-ribbon-label">Remove</span></button>
+                    <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-undo" disabled title="Undo (Ctrl/⌘+Z)" aria-label="Undo">${ICO_UNDO}<span class="doc-ribbon-label">Undo</span></button>
+                    <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-clear" disabled title="Clear page annotations" aria-label="Clear">${ICO_TRASH}<span class="doc-ribbon-label">Clear</span></button>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div class="doc-bar-tools-group">
@@ -8680,10 +8719,6 @@
                 <button type="button" class="doc-tool-btn doc-ocr-toggle is-unavailable" id="doc-ocr-toggle" aria-pressed="false" aria-hidden="true" tabindex="-1" title="OCR text: view text beside scan" aria-label="OCR text">${ICO_OCR_TEXT}<span class="doc-ribbon-label">OCR text</span></button>
               </div>
               <span class="doc-bar-sep doc-tools-sep" aria-hidden="true"></span>
-              <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Annotate (B/L/T): draw boxes, lines, and notes" aria-label="Annotate">
-                ${ICO_ANNOT}<span class="doc-ribbon-label">Annotate</span>
-                <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
-              </button>
               <button type="button" class="doc-tool-btn is-fs-only" id="doc-fs-font-btn" title="Font: choose script and UI fonts" aria-label="Choose font">
                 <span class="btn-font-glyph" aria-hidden="true">Aa</span><span class="doc-ribbon-label">Font</span>
               </button>
@@ -8708,41 +8743,6 @@
                   <button type="button" class="doc-more-item is-hidden" id="doc-raw-ms-ocr-btn" role="menuitem">View raw auto-OCR</button>
                 </div>
               </div>
-            </div>
-          </div>
-
-          <div class="doc-annot-bar is-hidden" id="doc-annot-bar" role="toolbar" aria-label="Page annotation tools">
-            <div class="doc-annot-group">
-              <div class="doc-annot-tools" role="group" aria-label="Annotation tools">
-                <button type="button" class="doc-tool-btn" data-annot-tool="b" aria-pressed="false" title="Box (B): drag on scan or OCR text" aria-label="Box tool">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.2"/></svg>
-                  <span class="doc-ribbon-label">Box</span>
-                </button>
-                <button type="button" class="doc-tool-btn" data-annot-tool="u" aria-pressed="false" title="Line (L): drag across scan or OCR; select to toggle arrows" aria-label="Line tool">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2.8 13.2 13.2 2.8"/></svg>
-                  <span class="doc-ribbon-label">Line</span>
-                </button>
-                <button type="button" class="doc-tool-btn" data-annot-tool="t" aria-pressed="false" title="Text (T): click to add a note or U+ Chars breakdown" aria-label="Text tool">
-                  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 3.5h10M8 3.5v9M5.8 12.5h4.4"/></svg>
-                  <span class="doc-ribbon-label">Text</span>
-                </button>
-              </div>
-              <div class="doc-annot-colors" role="group" aria-label="Annotation color">
-                <button type="button" class="doc-color-btn is-active" data-annot-color="r" style="--swatch:#d63333" title="Crimson" aria-label="Crimson"></button>
-                <button type="button" class="doc-color-btn" data-annot-color="s" style="--swatch:#d97706" title="Saffron" aria-label="Saffron"></button>
-                <button type="button" class="doc-color-btn" data-annot-color="g" style="--swatch:#1f8a4c" title="Green" aria-label="Green"></button>
-                <button type="button" class="doc-color-btn" data-annot-color="t" style="--swatch:#1f7a8c" title="Teal" aria-label="Teal"></button>
-                <button type="button" class="doc-color-btn" data-annot-color="b" style="--swatch:#2563eb" title="Blue" aria-label="Blue"></button>
-                <button type="button" class="doc-color-btn" data-annot-color="p" style="--swatch:#6d28d9" title="Purple" aria-label="Purple"></button>
-                <button type="button" class="doc-color-btn" data-annot-color="m" style="--swatch:#c026d3" title="Magenta" aria-label="Magenta"></button>
-                <button type="button" class="doc-color-btn" data-annot-color="k" title="Navy ink (light slate in dark mode)" aria-label="Navy ink"></button>
-              </div>
-            </div>
-            <div class="doc-annot-actions">
-              <span class="doc-annot-hint" id="doc-annot-hint"></span>
-              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-del" disabled title="Remove selected mark (Delete)" aria-label="Remove">${ICO_TRASH}<span class="doc-ribbon-label">Remove</span></button>
-              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-undo" disabled title="Undo (Ctrl/⌘+Z)" aria-label="Undo">${ICO_UNDO}<span class="doc-ribbon-label">Undo</span></button>
-              <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-clear" disabled title="Clear page annotations" aria-label="Clear">${ICO_TRASH}<span class="doc-ribbon-label">Clear</span></button>
             </div>
           </div>
 
@@ -8910,6 +8910,7 @@
     const adjustToggleBtn = container.querySelector('#doc-adjust-toggle');
     const adjustPopEl = container.querySelector('#doc-adjust-pop');
     const adjustDotEl = container.querySelector('#doc-adjust-dot');
+    const zoomBarEl = container.querySelector('#iiif-zoom-bar');
     const annotToggleBtn = container.querySelector('#doc-annot-toggle');
     const annotBadgeEl = container.querySelector('#doc-annot-badge');
     const annotBarEl = container.querySelector('#doc-annot-bar');
@@ -9148,6 +9149,7 @@
     const setAnnotDrawerOpen = (open) => {
       annotDrawerOpen = Boolean(open);
       if (annotBarEl) annotBarEl.classList.toggle('is-hidden', !annotDrawerOpen);
+      if (zoomBarEl) zoomBarEl.classList.toggle('is-annot-open', annotDrawerOpen);
       if (annotToggleBtn) {
         annotToggleBtn.classList.toggle('is-active', annotDrawerOpen);
         annotToggleBtn.setAttribute('aria-expanded', String(annotDrawerOpen));

@@ -1591,14 +1591,26 @@ check('UI surface-budget guardrails hold for masthead, search bar, and viewer to
   assert.ok(ocrHdrMatch, 'OCR-specific ribbon markup found in app.js');
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
 
-  // Ribbon 1 (common): document nav, thumbnails, OCR pane toggle, annotate, fullscreen
-  assert.ok(zoomBarMatch[0].includes('id="doc-strip-toggle-btn"'), 'Thumbnails toggle is on common ribbon');
+  // Ribbon 1 (common): document nav, thumbnails, inline Annotate on left; OCR pane toggle, fullscreen on right
+  const navGroupMatch = zoomBarMatch[0].match(/<div class="doc-bar-nav-group">([\s\S]*?)<div class="doc-bar-tools-group">/);
+  assert.ok(navGroupMatch, 'common ribbon left nav group found');
+  assert.ok(navGroupMatch[1].includes('id="doc-strip-toggle-btn"'), 'Thumbnails toggle is on common ribbon left group');
+  assert.ok(navGroupMatch[1].includes('id="doc-annot-toggle"'), 'Annotate toggle is on common ribbon left group');
+  assert.ok(navGroupMatch[1].includes('id="doc-annot-bar"'), 'Annotate options expand inline inside common ribbon right of Annotate');
+  assert.ok(
+    navGroupMatch[1].indexOf('id="doc-strip-toggle-btn"') < navGroupMatch[1].indexOf('id="doc-annot-toggle"') &&
+      navGroupMatch[1].indexOf('id="doc-annot-toggle"') < navGroupMatch[1].indexOf('id="doc-annot-bar"'),
+    'Annotate sits last on the left side with its options opening to its right'
+  );
   assert.ok(zoomBarMatch[0].includes('id="doc-ocr-toggle"'), 'OCR text pane toggle is on common ribbon');
-  assert.ok(zoomBarMatch[0].includes('id="doc-annot-toggle"'), 'Annotate toggle is on common ribbon');
   assert.ok(zoomBarMatch[0].includes('id="doc-fullscreen-btn"'), 'Fullscreen toggle is on common ribbon');
   assert.ok(!zoomBarMatch[0].includes('id="doc-rotate-left"'), 'Scan-only Rotate left is separated off common ribbon');
   assert.ok(!zoomBarMatch[0].includes('id="doc-adjust-toggle"'), 'Scan-only Adjust is separated off common ribbon');
   assert.ok(!zoomBarMatch[0].includes('id="doc-ocr-find-toggle"'), 'OCR-only Find is separated off common ribbon');
+  const colorStripRule = cssSrc.match(/\.doc-annot-colors\s*\{[^}]*\}/);
+  const colorBtnRule = cssSrc.match(/\.doc-color-btn\s*\{[^}]*\}/);
+  assert.ok(colorStripRule && /gap:\s*0/.test(colorStripRule[0]), 'color swatches attach with zero gap');
+  assert.ok(colorBtnRule && /width:\s*11px/.test(colorBtnRule[0]) && /height:\s*18px/.test(colorBtnRule[0]) && /border-radius:\s*0/.test(colorBtnRule[0]), 'color swatches render as attached vertical rectangles');
 
   // Ribbon 2 (scan): zoom +/-, separator, Fit, Rotate left/right, Adjust
   assert.ok(scanHdrMatch[0].includes('id="doc-zoom-out"') && scanHdrMatch[0].includes('id="doc-zoom-in"'), 'Zoom +/- is on scan ribbon');
