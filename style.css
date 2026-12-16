@@ -4014,7 +4014,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   align-items: center;
   gap: 0;
   flex-wrap: nowrap;
-  height: 18px;
+  height: 20px;
   border-radius: 3.5px;
   box-shadow: 0 0 0 1px var(--line-strong);
 }
@@ -4066,8 +4066,8 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .doc-color-btn {
   position: relative;
-  width: 11px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   padding: 0;
   border: 0;
   border-radius: 0;
@@ -4090,13 +4090,13 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .doc-color-btn:hover {
   z-index: 2;
-  transform: scaleY(1.12);
+  transform: scale(1.08);
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3);
 }
 
 .doc-color-btn.is-active {
   z-index: 3;
-  transform: scaleY(1.18);
+  transform: scale(1.1);
   border-radius: 2px;
   box-shadow: inset 0 0 0 1.5px var(--white), 0 0 0 1.5px var(--ink);
 }
@@ -8494,7 +8494,7 @@ a.retrieval-error-url:hover {
   }
 
   .doc-color-btn {
-    width: 16px;
+    width: 28px;
     height: 28px;
     margin: 0;
   }

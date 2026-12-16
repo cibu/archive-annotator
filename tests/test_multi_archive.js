@@ -1610,7 +1610,7 @@ check('UI surface-budget guardrails hold for masthead, search bar, and viewer to
   const colorStripRule = cssSrc.match(/\.doc-annot-colors\s*\{[^}]*\}/);
   const colorBtnRule = cssSrc.match(/\.doc-color-btn\s*\{[^}]*\}/);
   assert.ok(colorStripRule && /gap:\s*0/.test(colorStripRule[0]), 'color swatches attach with zero gap');
-  assert.ok(colorBtnRule && /width:\s*11px/.test(colorBtnRule[0]) && /height:\s*18px/.test(colorBtnRule[0]) && /border-radius:\s*0/.test(colorBtnRule[0]), 'color swatches render as attached vertical rectangles');
+  assert.ok(colorBtnRule && /width:\s*20px/.test(colorBtnRule[0]) && /height:\s*20px/.test(colorBtnRule[0]) && /border-radius:\s*0/.test(colorBtnRule[0]), 'color swatches render as attached 20x20 squares');
 
   // Ribbon 2 (scan): zoom +/-, separator, Fit, Rotate left/right, Adjust
   assert.ok(scanHdrMatch[0].includes('id="doc-zoom-out"') && scanHdrMatch[0].includes('id="doc-zoom-in"'), 'Zoom +/- is on scan ribbon');
