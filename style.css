@@ -5857,7 +5857,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   border-top-right-radius: var(--radius);
 }
 
-@media (max-width: 1240px) {
+@media (max-width: 1280px) {
   .iiif-zoom-bar.is-annot-open .doc-annot-bar .doc-ribbon-label {
     display: none;
   }

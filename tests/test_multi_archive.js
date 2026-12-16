@@ -1597,6 +1597,8 @@ check('UI surface-budget guardrails hold for masthead, search bar, and viewer to
   assert.ok(navGroupMatch[1].includes('id="doc-strip-toggle-btn"'), 'Thumbnails toggle is on common ribbon left group');
   assert.ok(navGroupMatch[1].includes('id="doc-annot-toggle"'), 'Annotate toggle is on common ribbon left group');
   assert.ok(navGroupMatch[1].includes('id="doc-annot-bar"'), 'Annotate options expand inline inside common ribbon right of Annotate');
+  assert.ok(navGroupMatch[1].includes('id="doc-annot-undo"') && navGroupMatch[1].includes('id="doc-annot-redo"'), 'Undo and Redo buttons are both inside inline Annotate controls');
+  assert.ok(html.includes('src/viewer/annot_history.js'), 'index.html loads annot_history.js');
   assert.ok(
     navGroupMatch[1].indexOf('id="doc-strip-toggle-btn"') < navGroupMatch[1].indexOf('id="doc-annot-toggle"') &&
       navGroupMatch[1].indexOf('id="doc-annot-toggle"') < navGroupMatch[1].indexOf('id="doc-annot-bar"'),
@@ -1745,6 +1747,98 @@ check('OCR Source classification, 2-axis filtering, per-copy isolation, and copy
   ).length;
   assert.ok(iaTessCount >= 1500, `expected >= 1500 IA Tesseract items, got ${iaTessCount}`);
   assert.ok(iaAbbyyCount >= 1500, `expected >= 1500 IA ABBYY items, got ${iaAbbyyCount}`);
+});
+
+check('Infinite annotation undo/redo history (500-step depth, branching, dedup, cross-page)', () => {
+  const AnnotHistory = require('../src/viewer/annot_history.js');
+  const h = AnnotHistory.createAnnotHistory([], 1);
+  assert.equal(h.canUndo(), false);
+  assert.equal(h.canRedo(), false);
+  assert.equal(h.undo(1), null);
+  assert.equal(h.redo(1), null);
+
+  // 500-step stress test proving unbounded undo/redo depth
+  const list = [];
+  for (let i = 1; i <= 500; i++) {
+    list.push({
+      page: i <= 250 ? 1 : 5,
+      type: 'b',
+      x1: i,
+      y1: i,
+      x2: i + 20,
+      y2: i + 20,
+      color: i % 2 === 0 ? 'b' : 'r',
+      ocrRange: { lineIdx: i, start: 0, end: 4 },
+    });
+    assert.equal(h.commit(list, i <= 250 ? 1 : 5), true);
+  }
+  assert.equal(h.undoCount(), 500);
+  assert.equal(h.redoCount(), 0);
+
+  // Mutating original list or nested ocrRange does not corrupt stored snapshots
+  list[0].color = 'k';
+  list[0].ocrRange.end = 999;
+
+  // No-op commit with different object key order is ignored and preserves redo
+  const step499 = h.undo(5);
+  assert.equal(step499.annotations.length, 499);
+  assert.equal(step499.targetPage, 5);
+  assert.equal(h.redoCount(), 1);
+  const reordered = step499.annotations.map((m) => ({
+    color: m.color,
+    y2: m.y2,
+    x2: m.x2,
+    y1: m.y1,
+    x1: m.x1,
+    type: m.type,
+    page: m.page,
+    ocrRange: { end: m.ocrRange.end, start: m.ocrRange.start, lineIdx: m.ocrRange.lineIdx },
+  }));
+  assert.equal(h.commit(reordered, 5), false);
+  assert.equal(h.redoCount(), 1);
+
+  // Undo remaining 499 steps all the way back to empty
+  let lastRes = null;
+  for (let i = 499; i >= 1; i--) {
+    lastRes = h.undo(5);
+    assert.equal(lastRes.annotations.length, i - 1);
+    if (i <= 250) {
+      assert.equal(lastRes.targetPage, 1, 'cross-page undo points to changed page 1');
+    }
+  }
+  assert.equal(h.canUndo(), false);
+  assert.equal(h.redoCount(), 500);
+
+  // Redo all 500 steps forward and verify snapshot isolation preserved original mark 0
+  for (let i = 1; i <= 500; i++) {
+    const r = h.redo(1);
+    assert.equal(r.annotations.length, i);
+    if (i === 251) {
+      assert.equal(r.targetPage, 5, 'cross-page redo points to changed page 5');
+    }
+    if (i === 500) {
+      assert.equal(r.annotations[0].color, 'r');
+      assert.equal(r.annotations[0].ocrRange.end, 4);
+    }
+  }
+  assert.equal(h.canRedo(), false);
+  assert.equal(h.undoCount(), 500);
+
+  // Branch truncation: undo 3 steps then commit a new mark clears redo future
+  h.undo(5);
+  h.undo(5);
+  const at497 = h.undo(5);
+  assert.equal(h.redoCount(), 3);
+  at497.annotations.push({ page: 9, type: 't', x1: 50, y1: 60, color: 'g', text: 'branch' });
+  assert.equal(h.commit(at497.annotations, 9), true);
+  assert.equal(h.canRedo(), false);
+  assert.equal(h.redoCount(), 0);
+  assert.equal(h.undoCount(), 498);
+
+  // Reset wipes both stacks cleanly
+  h.reset([], 1);
+  assert.equal(h.canUndo(), false);
+  assert.equal(h.canRedo(), false);
 });
 
 Promise.all(pendingChecks).then(

@@ -7,6 +7,7 @@
   const ScanFilters = window.ArchiveScanFilters;
   const ScriptTranslit = window.ArchiveScriptTranslit || null;
   const ScanGeo = window.ArchiveScanGeometry;
+  const AnnotHistory = window.ArchiveAnnotHistory || null;
   const DocProviders = window.ArchiveDocuments;
   const OcrProviders = window.ArchiveOcr;
   const ContentSearch = window.ArchiveContentSearch;
@@ -8522,6 +8523,9 @@
           ...(a && a.ocrRange2 ? { ocrRange2: { ...a.ocrRange2 } } : {}),
         }))
       : [];
+    const annotHistory = AnnotHistory
+      ? AnnotHistory.createAnnotHistory(annotations, (deepLink && deepLink.page) || 1)
+      : null;
     const initialOcrHighlight = String((deepLink && deepLink.ocrHighlight) || '').trim();
     const deepLinkHasOcrAnns = Boolean(
       deepLink &&
@@ -8644,6 +8648,8 @@
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.8 4.4h10.4M6 4.4V3a.8.8 0 0 1 .8-.8h2.4a.8.8 0 0 1 .8.8v1.4M4.4 4.4l.6 8.6a1 1 0 0 0 1 .9h4a1 1 0 0 0 1-.9l.6-8.6"/></svg>';
     const ICO_UNDO =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 6.4h6.6a3.4 3.4 0 1 1 0 6.8H7.2"/><path d="M5.8 3.8 3.2 6.4 5.8 9"/></svg>';
+    const ICO_REDO =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.8 6.4H6.2a3.4 3.4 0 1 0 0 6.8h2.6"/><path d="M10.2 3.8 12.8 6.4 10.2 9"/></svg>';
     const ICO_MORE =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.8" cy="8" r="1.25"/></svg>';
 
@@ -8706,8 +8712,9 @@
                   </div>
                   <div class="doc-annot-actions">
                     <span class="doc-annot-hint" id="doc-annot-hint"></span>
+                    <button type="button" class="doc-tool-btn" id="doc-annot-undo" disabled title="Undo (Ctrl/⌘+Z)" aria-label="Undo">${ICO_UNDO}<span class="doc-ribbon-label">Undo</span></button>
+                    <button type="button" class="doc-tool-btn" id="doc-annot-redo" disabled title="Redo (Ctrl/⌘+Shift+Z)" aria-label="Redo">${ICO_REDO}<span class="doc-ribbon-label">Redo</span></button>
                     <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-del" disabled title="Remove selected mark (Delete)" aria-label="Remove">${ICO_TRASH}<span class="doc-ribbon-label">Remove</span></button>
-                    <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-undo" disabled title="Undo (Ctrl/⌘+Z)" aria-label="Undo">${ICO_UNDO}<span class="doc-ribbon-label">Undo</span></button>
                     <button type="button" class="doc-tool-btn is-hidden" id="doc-annot-clear" disabled title="Clear page annotations" aria-label="Clear">${ICO_TRASH}<span class="doc-ribbon-label">Clear</span></button>
                   </div>
                 </div>
@@ -8937,6 +8944,7 @@
     const annotHintEl = container.querySelector('#doc-annot-hint');
     const annotDelBtn = container.querySelector('#doc-annot-del');
     const annotUndoBtn = container.querySelector('#doc-annot-undo');
+    const annotRedoBtn = container.querySelector('#doc-annot-redo');
     const annotClearBtn = container.querySelector('#doc-annot-clear');
     const pageLoaderEl = container.querySelector('#doc-page-loader');
     const pageLoaderTextEl = container.querySelector('#doc-page-loader-text');
@@ -10079,6 +10087,32 @@
       });
     };
 
+    const syncUndoRedoButtons = () => {
+      const canUndo = Boolean(annotHistory && annotHistory.canUndo());
+      const canRedo = Boolean(annotHistory && annotHistory.canRedo());
+      if (annotUndoBtn) {
+        annotUndoBtn.disabled = !canUndo;
+        const n = annotHistory ? annotHistory.undoCount() : 0;
+        annotUndoBtn.title =
+          n > 0 ? `Undo (Ctrl/⌘+Z) · ${n} ${n === 1 ? 'step' : 'steps'}` : 'Undo (Ctrl/⌘+Z)';
+      }
+      if (annotRedoBtn) {
+        annotRedoBtn.disabled = !canRedo;
+        const n = annotHistory ? annotHistory.redoCount() : 0;
+        annotRedoBtn.title =
+          n > 0
+            ? `Redo (Ctrl/⌘+Shift+Z) · ${n} ${n === 1 ? 'step' : 'steps'}`
+            : 'Redo (Ctrl/⌘+Shift+Z)';
+      }
+    };
+
+    const recordAnnotHistory = () => {
+      if (!annotHistory) return false;
+      const changed = annotHistory.commit(annotations, currentPageNum());
+      syncUndoRedoButtons();
+      return changed;
+    };
+
     const renderAnnotations = () => {
       const pg = currentPageNum();
       const scanUPerPx = getAnnotUnitPerPx(annotSvg);
@@ -10144,8 +10178,7 @@
       }
       annotDelBtn.disabled = selectedAnnotIdx < 0;
       annotDelBtn.classList.toggle('is-hidden', selectedAnnotIdx < 0);
-      annotUndoBtn.disabled = pageCount === 0;
-      annotUndoBtn.classList.toggle('is-hidden', pageCount === 0);
+      syncUndoRedoButtons();
       annotClearBtn.disabled = pageCount === 0;
       annotClearBtn.classList.toggle('is-hidden', pageCount === 0);
 
@@ -10658,6 +10691,7 @@
       if (st.mode === 'edit' && st.editIdx >= 0 && annotations[st.editIdx]) {
         annotations.splice(st.editIdx, 1);
         selectedAnnotIdx = -1;
+        recordAnnotHistory();
         renderAnnotations();
         syncBrowserPermalinkIfAnnotated();
       }
@@ -10722,6 +10756,7 @@
         if (st.mode === 'edit' && st.editIdx >= 0 && annotations[st.editIdx]) {
           annotations.splice(st.editIdx, 1);
           selectedAnnotIdx = -1;
+          recordAnnotHistory();
           renderAnnotations();
           syncBrowserPermalinkIfAnnotated();
         }
@@ -10814,6 +10849,7 @@
         }
       }
 
+      recordAnnotHistory();
       syncBrowserPermalinkIfAnnotated();
     };
 
@@ -10940,7 +10976,10 @@
             window.removeEventListener('pointercancel', finishResize);
             el.classList.remove('is-resizing');
             suppressStageClickUntil = performance.now() + 350;
-            if (el.dataset.draft !== '1') syncLiveViewerUrl({ push: false });
+            if (el.dataset.draft !== '1') {
+              recordAnnotHistory();
+              syncLiveViewerUrl({ push: false });
+            }
           };
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', finishResize);
@@ -10956,7 +10995,10 @@
           } else {
             fitPlacedCharWinHeight(el, mark);
           }
-          if (el.dataset.draft !== '1') syncLiveViewerUrl({ push: false });
+          if (el.dataset.draft !== '1') {
+            recordAnnotHistory();
+            syncLiveViewerUrl({ push: false });
+          }
         });
       }
 
@@ -11063,7 +11105,10 @@
           suppressStageClickUntil = performance.now() + 450;
           if (drag.moved) {
             positionCharWindows();
-            if (el.dataset.draft !== '1') syncBrowserPermalinkIfAnnotated();
+            if (el.dataset.draft !== '1') {
+              recordAnnotHistory();
+              syncBrowserPermalinkIfAnnotated();
+            }
             return;
           }
           if (!isCancel && !drag.wasEditing && el.dataset.draft !== '1') {
@@ -11510,19 +11555,42 @@
       renderAnnotations();
     };
 
-    const undoPageAnnotation = () => {
-      closeAnyTextEditor(true);
-      const pg = currentPageNum();
-      for (let i = annotations.length - 1; i >= 0; i--) {
-        if (annotations[i].page === pg) {
-          annotations.splice(i, 1);
-          selectedAnnotIdx = -1;
-          renderAnnotations();
-          syncBrowserPermalinkIfAnnotated();
-          return true;
-        }
+    const applyAnnotHistoryResult = (res) => {
+      if (!res) return false;
+      annotations.length = 0;
+      for (let i = 0; i < res.annotations.length; i++) {
+        annotations.push(res.annotations[i]);
       }
-      return false;
+      selectedAnnotIdx = -1;
+      const targetPg = res.targetPage;
+      if (
+        Number.isInteger(targetPg) &&
+        targetPg >= 1 &&
+        targetPg !== currentPageNum() &&
+        totalPages > 0 &&
+        targetPg <= totalPages
+      ) {
+        const targetIdx = targetPg - 1;
+        if (mode === 'iiif') ensureStripCovers(targetIdx + 12);
+        loadPage(targetIdx, false, 'replace');
+      } else {
+        renderAnnotations();
+        syncBrowserPermalinkIfAnnotated();
+      }
+      syncUndoRedoButtons();
+      return true;
+    };
+
+    const undoPageAnnotation = () => {
+      if (!annotHistory || !annotHistory.canUndo()) return false;
+      closeAnyTextEditor(true);
+      return applyAnnotHistoryResult(annotHistory.undo(currentPageNum()));
+    };
+
+    const redoPageAnnotation = () => {
+      if (!annotHistory || !annotHistory.canRedo()) return false;
+      closeAnyTextEditor(true);
+      return applyAnnotHistoryResult(annotHistory.redo(currentPageNum()));
     };
 
     const deleteSelectedAnnotation = () => {
@@ -11530,6 +11598,7 @@
       if (selectedAnnotIdx < 0 || selectedAnnotIdx >= annotations.length) return false;
       annotations.splice(selectedAnnotIdx, 1);
       selectedAnnotIdx = -1;
+      recordAnnotHistory();
       renderAnnotations();
       syncBrowserPermalinkIfAnnotated();
       return true;
@@ -11547,6 +11616,7 @@
       }
       if (removed > 0) {
         selectedAnnotIdx = -1;
+        recordAnnotHistory();
         renderAnnotations();
         syncBrowserPermalinkIfAnnotated();
         showViewerToast(`Cleared ${removed} ${removed === 1 ? 'mark' : 'marks'} on p. ${pg}`);
@@ -11573,6 +11643,7 @@
         }
         if (selectedAnnotIdx >= 0 && annotations[selectedAnnotIdx]) {
           annotations[selectedAnnotIdx].color = activeColor;
+          if (!charEditState) recordAnnotHistory();
           renderAnnotations();
           syncBrowserPermalinkIfAnnotated();
         }
@@ -11584,6 +11655,7 @@
     });
 
     annotUndoBtn.addEventListener('click', undoPageAnnotation);
+    if (annotRedoBtn) annotRedoBtn.addEventListener('click', redoPageAnnotation);
     annotDelBtn.addEventListener('click', deleteSelectedAnnotation);
     annotClearBtn.addEventListener('click', clearPageAnnotations);
 
@@ -11605,6 +11677,7 @@
       if (mark.c || mark.ct) {
         delete mark.c;
         delete mark.ct;
+        recordAnnotHistory();
         renderAnnotations();
         syncBrowserPermalinkIfAnnotated();
       }
@@ -11621,6 +11694,7 @@
         const mark = annotations[idx];
         if (mark) {
           toggleLineArrowEnd(mark, arrowToggleG.dataset.arrowEnd);
+          recordAnnotHistory();
           renderAnnotations();
           syncBrowserPermalinkIfAnnotated();
         }
@@ -11660,6 +11734,7 @@
           if (mark.c || mark.ct) {
             delete mark.c;
             delete mark.ct;
+            recordAnnotHistory();
             renderAnnotations();
             syncBrowserPermalinkIfAnnotated();
           }
@@ -11901,6 +11976,7 @@
       markDragState = null;
       suppressStageClickUntil = performance.now() + 450;
       if (moved) {
+        recordAnnotHistory();
         syncBrowserPermalinkIfAnnotated();
       } else if (!isCancel && dragMode === 'move') {
         const mark = annotations[dragIdx];
@@ -12012,6 +12088,7 @@
         if (done.type === 'a' || done.type === 'u') {
           selectedAnnotIdx = annotations.length - 1;
         }
+        recordAnnotHistory();
         renderAnnotations();
         syncBrowserPermalinkIfAnnotated();
       } else {
@@ -15673,6 +15750,7 @@
           if (ue && ue.pointerId !== drag.pointerId) return;
           if (popDragCancel) popDragCancel();
           if (drag.promotedIdx >= 0) {
+            recordAnnotHistory();
             syncBrowserPermalinkIfAnnotated();
             showViewerToast('Pinned as U+ Chars annotation');
           }
@@ -15736,6 +15814,7 @@
             const sel = window.getSelection ? window.getSelection() : null;
             if (sel && sel.removeAllRanges) sel.removeAllRanges();
           } catch (_) {}
+          recordAnnotHistory();
           renderAnnotations();
           syncBrowserPermalinkIfAnnotated();
           showViewerToast('Pinned as U+ Chars annotation');
@@ -17044,8 +17123,13 @@
 
         annotations.length = 0;
         if (Array.isArray(dl.annotations)) {
-          dl.annotations.forEach((a) => annotations.push({ ...a }));
+          const cloned = AnnotHistory
+            ? AnnotHistory.cloneAnnotations(dl.annotations)
+            : dl.annotations.map((a) => ({ ...a }));
+          cloned.forEach((a) => annotations.push(a));
         }
+        if (annotHistory) annotHistory.reset(annotations, dl.page || 1);
+        syncUndoRedoButtons();
         setAnnotDrawerOpen(annotations.length > 0);
 
         const wantFs = Boolean(dl.fullscreen);
@@ -17116,6 +17200,7 @@
         return true;
       },
       undoAnnotation: undoPageAnnotation,
+      redoAnnotation: redoPageAnnotation,
       deleteSelectedAnnotation,
       closeTextEditorIfOpen: () => {
         if (ocrSeqAc && ocrSeqAc.isOpen()) {
@@ -19578,7 +19663,8 @@
               <div class="guide-kbd-item"><kbd>+</kbd> <kbd>−</kbd> <kbd>0</kbd><span>Zoom in, zoom out, or toggle horizontal/vertical Fit</span></div>
               <div class="guide-kbd-item"><kbd>R</kbd> <kbd>Shift+R</kbd><span>Rotate current page 90° clockwise or counter-clockwise</span></div>
               <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Scroll</kbd><span>Pointer-anchored smooth zoom</span></div>
-              <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Z</kbd><span>Undo last annotation on current page</span></div>
+              <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Z</kbd><span>Undo annotation</span></div>
+              <div class="guide-kbd-item"><kbd>Ctrl/⌘</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd><span>Redo annotation (or <kbd>Ctrl</kbd>+<kbd>Y</kbd>)</span></div>
               <div class="guide-kbd-item"><kbd>Delete</kbd><span>Remove selected annotation</span></div>
               <div class="guide-kbd-item"><kbd>Esc</kbd><span>Unwind menu → font or adjust → editor → char popup → OCR search → tool → selection → annotate bar → fullscreen → modal</span></div>
             </div>
@@ -20837,10 +20923,18 @@
           Boolean(document.activeElement && document.activeElement.isContentEditable);
         const noMod = !e.ctrlKey && !e.metaKey && !e.altKey;
         if (!inInput && activeViewerControls) {
-          if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-            if (activeViewerControls.undoAnnotation && activeViewerControls.undoAnnotation()) {
-              e.preventDefault();
-              return;
+          if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+            const modKey = e.key.toLowerCase();
+            if (modKey === 'z' && !e.shiftKey) {
+              if (activeViewerControls.undoAnnotation && activeViewerControls.undoAnnotation()) {
+                e.preventDefault();
+                return;
+              }
+            } else if ((modKey === 'z' && e.shiftKey) || (modKey === 'y' && !e.shiftKey)) {
+              if (activeViewerControls.redoAnnotation && activeViewerControls.redoAnnotation()) {
+                e.preventDefault();
+                return;
+              }
             }
           }
           if (e.key === 'Delete' || e.key === 'Backspace') {
