@@ -3146,6 +3146,17 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   gap: 5px;
 }
 
+.modal-cite-glyph {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .modal-hero-buttons .modal-details-toggle.is-open {
   border-color: var(--teal);
   background: var(--teal-l);

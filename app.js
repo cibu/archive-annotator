@@ -18383,8 +18383,7 @@
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h1.4M6 4h7.5M2.5 8h1.4M6 8h7.5M2.5 12h1.4M6 12h5.5"/></svg>';
     const ICO_MODAL_DETAILS =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.4v3.4M8 5.2h.01"/></svg>';
-    const ICO_MODAL_CITE =
-      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.4 6.2H3.6a1 1 0 0 0-1 1v2.2a1 1 0 0 0 1 1h1.6v1.2a1.8 1.8 0 0 1-1.8 1.8M13.4 6.2h-2.8a1 1 0 0 0-1 1v2.2a1 1 0 0 0 1 1h1.6v1.2a1.8 1.8 0 0 1-1.8 1.8"/></svg>';
+    const ICO_MODAL_CITE = '<span class="modal-cite-glyph" aria-hidden="true">§</span>';
     const contentsBtnHtml =
       tocEntries.length > 0
         ? `<button type="button" class="btn-secondary modal-details-toggle" id="btn-modal-contents" aria-expanded="false" aria-controls="modal-contents-panel" title="Contents: jump to chapters and sections (${tocEntries.length})" aria-label="Contents">
