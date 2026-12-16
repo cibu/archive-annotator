@@ -1621,7 +1621,7 @@ check('UI surface-budget guardrails hold for masthead, search bar, and viewer to
   const fitWeight = (cssSrc.match(/\.doc-fit-btn\s*\{[^}]*font-weight:\s*(\d+)/) || [])[1];
   assert.equal(fitWeight, '400', 'Fit button uses regular font weight like sibling toolbar buttons');
   const stageFlexRule = cssSrc.match(/#item-modal-backdrop > \.item-modal \.iiif-zoom-stage\s*\{[^}]*\}/);
-  assert.ok(stageFlexRule && /flex:\s*1\s+1\s+auto/.test(stageFlexRule[0]) && /height:\s*auto/.test(stageFlexRule[0]), 'modal scan stage uses flex fill to reclaim hidden thumbnail strip height');
+  assert.ok(stageFlexRule && /position:\s*absolute/.test(stageFlexRule[0]) && /inset:\s*0/.test(stageFlexRule[0]), 'modal scan stage is pinned inside .doc-scan-body so tall scans scroll internally and hidden thumbnails reclaim height');
 });
 
 check('OCR Source classification, 2-axis filtering, per-copy isolation, and copy promotion', () => {

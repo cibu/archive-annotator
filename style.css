@@ -2699,9 +2699,11 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   min-height: 0;
 }
 
+/* Pin the scrollable scan stage inside .doc-scan-body (mirroring .doc-ocr-inner) so tall
+   fit-width scans scroll internally instead of stretching the modal past the viewport. */
 #item-modal-backdrop > .item-modal .iiif-zoom-stage {
-  flex: 1 1 auto;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   height: auto;
 }
 
