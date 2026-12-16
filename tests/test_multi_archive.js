@@ -1583,22 +1583,45 @@ check('UI surface-budget guardrails hold for masthead, search bar, and viewer to
   assert.ok(!html.includes('panel-stripe'), 'decorative panel-stripe dividers removed');
   assert.ok(html.includes('class="font-picker-popover site-font-pop"'), 'shared site font popover uses font-picker-popover class');
 
-  const zoomBarMatch = appSrc.match(/<div class="iiif-zoom-bar">([\s\S]*?)<div class="doc-more-menu/);
-  assert.ok(zoomBarMatch, 'viewer toolbar markup found in app.js');
+  const zoomBarMatch = appSrc.match(/<div class="iiif-zoom-bar"[\s\S]*?<div class="doc-more-menu/);
+  assert.ok(zoomBarMatch, 'common viewer ribbon markup found in app.js');
+  const scanHdrMatch = appSrc.match(/<div class="doc-pane-header doc-scan-header"[\s\S]*?<div class="doc-scan-body">/);
+  assert.ok(scanHdrMatch, 'scan-specific ribbon markup found in app.js');
+  const ocrHdrMatch = appSrc.match(/<div class="doc-pane-header doc-ocr-header"[\s\S]*?<div class="doc-ocr-search-wrap/);
+  assert.ok(ocrHdrMatch, 'OCR-specific ribbon markup found in app.js');
   const cssSrc = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
-  assert.ok(zoomBarMatch[1].includes('id="doc-rotate-left"'), 'Rotate left is directly on viewer ribbon');
-  assert.ok(zoomBarMatch[1].includes('id="doc-rotate-right"'), 'Rotate right is directly on viewer ribbon');
-  assert.ok(zoomBarMatch[1].includes('id="doc-strip-toggle-btn"'), 'Thumbnails toggle is directly on viewer ribbon');
-  assert.ok(zoomBarMatch[1].includes('id="doc-zoom-in"') && zoomBarMatch[1].includes('doc-bar-sep doc-zoom-sep'), 'vertical separator between zoom +/- and Fit');
+
+  // Ribbon 1 (common): document nav, thumbnails, OCR pane toggle, annotate, fullscreen
+  assert.ok(zoomBarMatch[0].includes('id="doc-strip-toggle-btn"'), 'Thumbnails toggle is on common ribbon');
+  assert.ok(zoomBarMatch[0].includes('id="doc-ocr-toggle"'), 'OCR text pane toggle is on common ribbon');
+  assert.ok(zoomBarMatch[0].includes('id="doc-annot-toggle"'), 'Annotate toggle is on common ribbon');
+  assert.ok(zoomBarMatch[0].includes('id="doc-fullscreen-btn"'), 'Fullscreen toggle is on common ribbon');
+  assert.ok(!zoomBarMatch[0].includes('id="doc-rotate-left"'), 'Scan-only Rotate left is separated off common ribbon');
+  assert.ok(!zoomBarMatch[0].includes('id="doc-adjust-toggle"'), 'Scan-only Adjust is separated off common ribbon');
+  assert.ok(!zoomBarMatch[0].includes('id="doc-ocr-find-toggle"'), 'OCR-only Find is separated off common ribbon');
+
+  // Ribbon 2 (scan): zoom +/-, separator, Fit, Rotate left/right, Adjust
+  assert.ok(scanHdrMatch[0].includes('id="doc-zoom-out"') && scanHdrMatch[0].includes('id="doc-zoom-in"'), 'Zoom +/- is on scan ribbon');
+  assert.ok(scanHdrMatch[0].includes('doc-bar-sep doc-zoom-sep') && scanHdrMatch[0].includes('id="doc-zoom-fit"'), 'Vertical separator between zoom +/- and Fit on scan ribbon');
+  assert.ok(scanHdrMatch[0].includes('id="doc-rotate-left"') && scanHdrMatch[0].includes('id="doc-rotate-right"'), 'Rotate left/right are on scan ribbon');
+  assert.ok(scanHdrMatch[0].includes('id="doc-adjust-toggle"'), 'Adjust scan is on scan ribbon');
+
+  // Ribbon 3 (OCR): text size +/-, Find, Copy OCR, Script transliteration
+  assert.ok(ocrHdrMatch[0].includes('id="doc-ocr-size-down"') && ocrHdrMatch[0].includes('id="doc-ocr-size-up"'), 'OCR font size +/- is on OCR ribbon');
+  assert.ok(ocrHdrMatch[0].includes('id="doc-ocr-find-toggle"'), 'Find is on OCR ribbon');
+  assert.ok(ocrHdrMatch[0].includes('id="doc-ocr-copy"'), 'Copy OCR is on OCR ribbon');
+  assert.ok(ocrHdrMatch[0].includes('id="doc-script-btn"'), 'Script transliteration is on OCR ribbon');
   assert.ok(!appSrc.includes('id="doc-ocr-prev"') && !appSrc.includes('id="doc-ocr-next"'), 'redundant OCR prev/next nav buttons removed');
   assert.ok(!appSrc.includes('id="doc-font-btn"'), 'per-viewer Font button replaced by site-wide Font button');
   assert.ok(!appSrc.includes('id="doc-back-annot-pdf"'), 'redundant Annotate PDF footer button removed');
 
   const zoomBarZ = Number((cssSrc.match(/\.iiif-zoom-bar\s*\{[^}]*z-index:\s*(\d+)/) || [])[1] || 0);
-  const ocrHdrZ = Number((cssSrc.match(/\.doc-ocr-header\s*\{[^}]*z-index:\s*(\d+)/) || [])[1] || 0);
-  assert.ok(zoomBarZ > ocrHdrZ, `viewer zoom bar z-index (${zoomBarZ}) must exceed OCR header z-index (${ocrHdrZ})`);
+  const paneHdrZ = Number((cssSrc.match(/\.doc-pane-header,\s*\n?\.doc-ocr-header\s*\{[^}]*z-index:\s*(\d+)/) || [])[1] || 0);
+  assert.ok(zoomBarZ > paneHdrZ && paneHdrZ > 0, `common ribbon z-index (${zoomBarZ}) must exceed pane ribbon z-index (${paneHdrZ})`);
   const fitWeight = (cssSrc.match(/\.doc-fit-btn\s*\{[^}]*font-weight:\s*(\d+)/) || [])[1];
   assert.equal(fitWeight, '400', 'Fit button uses regular font weight like sibling toolbar buttons');
+  const stageFlexRule = cssSrc.match(/#item-modal-backdrop > \.item-modal \.iiif-zoom-stage\s*\{[^}]*\}/);
+  assert.ok(stageFlexRule && /flex:\s*1\s+1\s+auto/.test(stageFlexRule[0]) && /height:\s*auto/.test(stageFlexRule[0]), 'modal scan stage uses flex fill to reclaim hidden thumbnail strip height');
 });
 
 check('OCR Source classification, 2-axis filtering, per-copy isolation, and copy promotion', () => {

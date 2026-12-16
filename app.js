@@ -8654,7 +8654,7 @@
         </div>
 
         <div class="iiif-zoom-panel">
-          <div class="iiif-zoom-bar">
+          <div class="iiif-zoom-bar" role="toolbar" aria-label="Document controls">
             <div class="doc-bar-nav-group">
               <div class="iiif-zoom-nav">
                 <button type="button" class="modal-nav-btn" id="iiif-prev" title="Previous page (←)" aria-label="Previous page">‹</button>
@@ -8664,18 +8664,8 @@
                 </span>
                 <button type="button" class="modal-nav-btn" id="iiif-next" title="Next page (→)" aria-label="Next page">›</button>
               </div>
-              <span class="doc-bar-sep doc-zoom-sep" aria-hidden="true"></span>
-              <div class="doc-zoom-controls">
-                <button type="button" class="modal-nav-btn" id="doc-zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
-                <span class="doc-zoom-readout" id="doc-zoom-readout">${zoomPct}%</span>
-                <button type="button" class="modal-nav-btn" id="doc-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
-                <span class="doc-bar-sep doc-zoom-sep" aria-hidden="true"></span>
-                <button type="button" class="doc-fit-btn" id="doc-zoom-fit" data-fit-mode="${fitMode || 'width'}" title="Fit width (0): click for full page" aria-label="Fit width active, click for full page">${ICO_FIT_H}<span class="doc-ribbon-label">Fit</span></button>
-              </div>
-              <span class="doc-bar-sep doc-view-sep" aria-hidden="true"></span>
+              <span class="doc-bar-sep doc-view-sep${hasIiif ? '' : ' is-hidden'}" aria-hidden="true"></span>
               <div class="doc-view-controls">
-                <button type="button" class="doc-tool-btn doc-rotate-btn doc-ico-only-btn" id="doc-rotate-left" title="Rotate left (Shift+R)" aria-label="Rotate left">${ICO_ROT_LEFT}</button>
-                <button type="button" class="doc-tool-btn doc-rotate-btn doc-ico-only-btn" id="doc-rotate-right" title="Rotate right (R)" aria-label="Rotate right">${ICO_ROT_RIGHT}</button>
                 <button type="button" class="doc-tool-btn doc-strip-btn${hasIiif && mode === 'iiif' ? '' : ' is-hidden'}${!stripUserHidden ? ' is-active' : ''}" id="doc-strip-toggle-btn" aria-pressed="${String(!stripUserHidden)}" title="${stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails'}" aria-label="${stripUserHidden ? 'Show page thumbnails' : 'Hide page thumbnails'}">${ICO_THUMBS}<span class="doc-ribbon-label">Thumbnails</span></button>
                 ${
                   hasIiif && hasPdf
@@ -8688,16 +8678,8 @@
             <div class="doc-bar-tools-group">
               <div class="doc-bar-ocr-group">
                 <button type="button" class="doc-tool-btn doc-ocr-toggle is-unavailable" id="doc-ocr-toggle" aria-pressed="false" aria-hidden="true" tabindex="-1" title="OCR text: view text beside scan" aria-label="OCR text">${ICO_OCR_TEXT}<span class="doc-ribbon-label">OCR text</span></button>
-                <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Find: search OCR across this book" aria-label="Find in book">
-                  <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
-                  <span class="doc-ribbon-label">Find</span>
-                </button>
               </div>
               <span class="doc-bar-sep doc-tools-sep" aria-hidden="true"></span>
-              <button type="button" class="doc-tool-btn doc-adjust-toggle" id="doc-adjust-toggle" aria-expanded="false" aria-controls="doc-adjust-pop" title="Adjust scan: tone, clarity, and paper cleanup" aria-label="Adjust scan">
-                ${ICO_ADJUST}<span class="doc-ribbon-label">Adjust</span>
-                <span class="doc-adjust-dot" id="doc-adjust-dot" aria-hidden="true"></span>
-              </button>
               <button type="button" class="doc-tool-btn doc-annot-toggle" id="doc-annot-toggle" aria-expanded="false" aria-controls="doc-annot-bar" title="Annotate (B/L/T): draw boxes, lines, and notes" aria-label="Annotate">
                 ${ICO_ANNOT}<span class="doc-ribbon-label">Annotate</span>
                 <span class="doc-annot-badge is-hidden" id="doc-annot-badge"></span>
@@ -8727,22 +8709,6 @@
                 </div>
               </div>
             </div>
-          </div>
-
-          <div class="doc-ocr-search-wrap doc-ocr-search-bar is-hidden" id="doc-ocr-search-wrap" role="search" aria-label="Search OCR text across whole document">
-            <div class="doc-ocr-search-box">
-              <svg class="doc-ocr-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
-              <input type="search" id="doc-ocr-search-input" class="doc-ocr-search-input" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search document OCR…" aria-label="Search OCR text across whole document" />
-              <button type="button" id="doc-ocr-search-clear" class="doc-ocr-search-clear is-hidden" aria-label="Clear OCR search" title="Clear OCR search (Esc)">×</button>
-              <button type="button" id="doc-ocr-search-seq" class="doc-ocr-search-mozhi doc-ocr-search-seq" aria-haspopup="listbox" aria-expanded="false" aria-label="Insert special Unicode character or sequence" title="Special characters and sequences (type : or seq:)">U+</button>
-              <button type="button" id="doc-ocr-search-mozhi" class="doc-ocr-search-mozhi" aria-pressed="false" title="Mozhi 2 Malayalam typing (e.g. nyuuttan → ന്യൂട്ടൻ, \word for English)">മൊഴി</button>
-            </div>
-            <span class="doc-ocr-search-meta is-hidden" id="doc-ocr-search-meta" aria-live="polite"></span>
-            <div class="doc-ocr-search-nav is-hidden" id="doc-ocr-search-nav">
-              <button type="button" class="modal-nav-btn doc-ocr-match-btn" id="doc-ocr-match-prev" disabled aria-label="Previous matching page" title="Previous matching page (Shift+Enter)">‹</button>
-              <button type="button" class="modal-nav-btn doc-ocr-match-btn" id="doc-ocr-match-next" disabled aria-label="Next matching page" title="Next matching page (Enter)">›</button>
-            </div>
-            <button type="button" class="doc-tool-btn doc-ocr-search-close" id="doc-ocr-search-close" aria-label="Close document OCR search" title="Close search (Esc)">×</button>
           </div>
 
           <div class="doc-annot-bar is-hidden" id="doc-annot-bar" role="toolbar" aria-label="Page annotation tools">
@@ -8783,41 +8749,64 @@
           <div class="doc-iiif-pane" id="doc-canvas-pane">
             <div class="doc-stage-row" id="doc-stage-row">
               <div class="doc-stage-wrap">
-                <div class="doc-adjust-pop is-hidden" id="doc-adjust-pop" role="dialog" aria-label="Adjust scan">
-                  <div class="doc-adjust-head">
-                    <span class="doc-adjust-title">Adjust scan</span>
-                    <button type="button" class="doc-adjust-close" id="doc-adjust-close" aria-label="Close scan adjustments" title="Close">×</button>
+                <div class="doc-pane-header doc-scan-header" id="doc-scan-header" role="toolbar" aria-label="Scan controls">
+                  <div class="doc-pane-hdr-left">
+                    <span class="doc-pane-hdr-label">Scan</span>
+                    <div class="doc-zoom-controls doc-pane-size-group">
+                      <button type="button" class="doc-tool-btn doc-pane-size-btn" id="doc-zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+                      <span class="doc-zoom-readout" id="doc-zoom-readout">${zoomPct}%</span>
+                      <button type="button" class="doc-tool-btn doc-pane-size-btn" id="doc-zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+                      <span class="doc-bar-sep doc-zoom-sep" aria-hidden="true"></span>
+                      <button type="button" class="doc-fit-btn" id="doc-zoom-fit" data-fit-mode="${fitMode || 'width'}" title="Fit width (0): click for full page" aria-label="Fit width active, click for full page">${ICO_FIT_H}<span class="doc-ribbon-label">Fit</span></button>
+                      <span class="doc-bar-sep doc-zoom-sep" aria-hidden="true"></span>
+                      <button type="button" class="doc-tool-btn doc-rotate-btn doc-ico-only-btn" id="doc-rotate-left" title="Rotate left (Shift+R)" aria-label="Rotate left">${ICO_ROT_LEFT}</button>
+                      <button type="button" class="doc-tool-btn doc-rotate-btn doc-ico-only-btn" id="doc-rotate-right" title="Rotate right (R)" aria-label="Rotate right">${ICO_ROT_RIGHT}</button>
+                    </div>
                   </div>
-                  <div class="doc-adjust-rows">${adjustRowsHtml}</div>
-                  <label class="doc-adjust-scope" id="doc-adjust-scope" title="Use these slider values on every page of this book. Uncheck to adjust only the current page.">
-                    <input type="checkbox" id="doc-adjust-book"${bookScanAdjust ? ' checked' : ''} />
-                    <span>Apply to all scans in this book</span>
-                  </label>
-                  <div class="doc-adjust-foot">
-                    <button type="button" class="doc-tool-btn doc-adjust-copy-prev is-hidden" id="doc-adjust-copy-prev" disabled title="Adjust any scan first to reuse its settings on another page">Copy previous</button>
-                    <button type="button" class="doc-tool-btn doc-adjust-compare" id="doc-adjust-compare" title="Press and hold to see the scan exactly as the archive serves it, with no adjustments">Hold original</button>
-                    <button type="button" class="doc-tool-btn doc-adjust-reset" id="doc-adjust-reset" title="Put every slider back to its starting value">Reset</button>
+                  <div class="doc-pane-hdr-right">
+                    <button type="button" class="doc-tool-btn doc-adjust-toggle" id="doc-adjust-toggle" aria-expanded="false" aria-controls="doc-adjust-pop" title="Adjust scan: tone, clarity, and paper cleanup" aria-label="Adjust scan">
+                      ${ICO_ADJUST}<span class="doc-ribbon-label">Adjust</span>
+                      <span class="doc-adjust-dot" id="doc-adjust-dot" aria-hidden="true"></span>
+                    </button>
                   </div>
                 </div>
-                <div class="doc-page-loader is-hidden" id="doc-page-loader" role="status" aria-live="polite">
-                  <span class="doc-spinner" aria-hidden="true"></span>
-                  <span id="doc-page-loader-text">Loading page…</span>
-                </div>
-                <div class="retrieval-error-banner doc-viewer-error is-hidden" id="doc-viewer-error" role="alert" aria-live="polite"></div>
-                <div class="iiif-zoom-stage" id="iiif-zoom-stage" title="Double-click to zoom, drag to pan when zoomed, Ctrl/⌘+scroll to zoom">
-                  <div class="doc-stage-canvas" id="doc-stage-canvas">
-                    <div class="doc-pdf-loading-note is-hidden" id="doc-pdf-loading-note">Loading annotatable PDF page…</div>
-                    <div class="doc-page-surface" id="doc-page-surface" data-rot="0">
-                      <div class="doc-page-rot" id="doc-page-rot">
-                      <img id="iiif-zoom-img" class="iiif-zoom-img${mode === 'iiif' ? '' : ' is-hidden'}" src="" alt="" draggable="false" />
-                      <div id="doc-iiif-tile-layer" class="doc-iiif-tile-layer" aria-hidden="true"></div>
-                      <canvas id="doc-pdf-canvas" class="doc-pdf-canvas${mode === 'pdf' ? '' : ' is-hidden'}"></canvas>
-                      <div class="doc-ocr-layer" aria-hidden="true">
-                        <div class="doc-ocr-source-layer" id="doc-ocr-source-layer"></div>
-                        <div class="doc-ocr-box is-hover" id="doc-ocr-box-hover"></div>
-                        <div class="doc-ocr-box is-selected" id="doc-ocr-box-selected"></div>
-                      </div>
-                      <svg id="doc-annot-svg" class="doc-annot-svg" viewBox="0 0 1000 1414" aria-label="Page annotations"></svg>
+                <div class="doc-scan-body">
+                  <div class="doc-adjust-pop is-hidden" id="doc-adjust-pop" role="dialog" aria-label="Adjust scan">
+                    <div class="doc-adjust-head">
+                      <span class="doc-adjust-title">Adjust scan</span>
+                      <button type="button" class="doc-adjust-close" id="doc-adjust-close" aria-label="Close scan adjustments" title="Close">×</button>
+                    </div>
+                    <div class="doc-adjust-rows">${adjustRowsHtml}</div>
+                    <label class="doc-adjust-scope" id="doc-adjust-scope" title="Use these slider values on every page of this book. Uncheck to adjust only the current page.">
+                      <input type="checkbox" id="doc-adjust-book"${bookScanAdjust ? ' checked' : ''} />
+                      <span>Apply to all scans in this book</span>
+                    </label>
+                    <div class="doc-adjust-foot">
+                      <button type="button" class="doc-tool-btn doc-adjust-copy-prev is-hidden" id="doc-adjust-copy-prev" disabled title="Adjust any scan first to reuse its settings on another page">Copy previous</button>
+                      <button type="button" class="doc-tool-btn doc-adjust-compare" id="doc-adjust-compare" title="Press and hold to see the scan exactly as the archive serves it, with no adjustments">Hold original</button>
+                      <button type="button" class="doc-tool-btn doc-adjust-reset" id="doc-adjust-reset" title="Put every slider back to its starting value">Reset</button>
+                    </div>
+                  </div>
+                  <div class="doc-page-loader is-hidden" id="doc-page-loader" role="status" aria-live="polite">
+                    <span class="doc-spinner" aria-hidden="true"></span>
+                    <span id="doc-page-loader-text">Loading page…</span>
+                  </div>
+                  <div class="retrieval-error-banner doc-viewer-error is-hidden" id="doc-viewer-error" role="alert" aria-live="polite"></div>
+                  <div class="iiif-zoom-stage" id="iiif-zoom-stage" title="Double-click to zoom, drag to pan when zoomed, Ctrl/⌘+scroll to zoom">
+                    <div class="doc-stage-canvas" id="doc-stage-canvas">
+                      <div class="doc-pdf-loading-note is-hidden" id="doc-pdf-loading-note">Loading annotatable PDF page…</div>
+                      <div class="doc-page-surface" id="doc-page-surface" data-rot="0">
+                        <div class="doc-page-rot" id="doc-page-rot">
+                        <img id="iiif-zoom-img" class="iiif-zoom-img${mode === 'iiif' ? '' : ' is-hidden'}" src="" alt="" draggable="false" />
+                        <div id="doc-iiif-tile-layer" class="doc-iiif-tile-layer" aria-hidden="true"></div>
+                        <canvas id="doc-pdf-canvas" class="doc-pdf-canvas${mode === 'pdf' ? '' : ' is-hidden'}"></canvas>
+                        <div class="doc-ocr-layer" aria-hidden="true">
+                          <div class="doc-ocr-source-layer" id="doc-ocr-source-layer"></div>
+                          <div class="doc-ocr-box is-hover" id="doc-ocr-box-hover"></div>
+                          <div class="doc-ocr-box is-selected" id="doc-ocr-box-selected"></div>
+                        </div>
+                        <svg id="doc-annot-svg" class="doc-annot-svg" viewBox="0 0 1000 1414" aria-label="Page annotations"></svg>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -8826,16 +8815,20 @@
               <div class="doc-split-handle is-hidden" id="doc-ocr-resizer" role="separator" aria-orientation="vertical" aria-label="Resize scan and OCR text panes" aria-valuemin="20" aria-valuemax="75" aria-valuenow="46" tabindex="0" title="Drag to resize (double-click to reset)"></div>
               <aside class="doc-ocr-pane is-hidden" id="doc-ocr-pane" aria-label="OCR text of this page">
                 <div class="doc-ocr-inner">
-                  <div class="doc-ocr-header" id="doc-ocr-header">
-                    <div class="doc-ocr-hdr-left">
-                      <span class="doc-ocr-hdr-label">OCR</span>
-                      <span class="doc-ocr-size-group" role="group" aria-label="OCR text size">
-                        <button type="button" class="doc-tool-btn doc-ocr-size-btn" id="doc-ocr-size-down" aria-label="Smaller OCR text" title="Smaller OCR text">−</button>
+                  <div class="doc-pane-header doc-ocr-header" id="doc-ocr-header" role="toolbar" aria-label="OCR text controls">
+                    <div class="doc-pane-hdr-left doc-ocr-hdr-left">
+                      <span class="doc-pane-hdr-label doc-ocr-hdr-label">OCR</span>
+                      <span class="doc-ocr-size-group doc-pane-size-group" role="group" aria-label="OCR text size">
+                        <button type="button" class="doc-tool-btn doc-ocr-size-btn doc-pane-size-btn" id="doc-ocr-size-down" aria-label="Smaller OCR text" title="Smaller OCR text">−</button>
                         <button type="button" class="doc-tool-btn doc-ocr-size-reset" id="doc-ocr-size-reset" aria-label="Reset OCR text size to 100%" title="Reset OCR text size (100%)">100%</button>
-                        <button type="button" class="doc-tool-btn doc-ocr-size-btn" id="doc-ocr-size-up" aria-label="Larger OCR text" title="Larger OCR text">+</button>
+                        <button type="button" class="doc-tool-btn doc-ocr-size-btn doc-pane-size-btn" id="doc-ocr-size-up" aria-label="Larger OCR text" title="Larger OCR text">+</button>
                       </span>
                     </div>
-                    <div class="doc-ocr-hdr-right">
+                    <div class="doc-pane-hdr-right doc-ocr-hdr-right">
+                      <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Find: search OCR across this book" aria-label="Find in book">
+                        <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+                        <span class="doc-ribbon-label">Find</span>
+                      </button>
                       <button type="button" class="doc-tool-btn doc-ocr-copy-btn is-hidden" id="doc-ocr-copy" disabled title="Copy OCR" aria-label="Copy OCR">${ICO_COPY}<span class="doc-ribbon-label">Copy OCR</span></button>
                       <div class="doc-script-wrap is-hidden" id="doc-script-wrap">
                         <button type="button" class="doc-tool-btn doc-script-btn" id="doc-script-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-script-pop" title="Script: transliterate Indic OCR to Malayalam or Roman" aria-label="Transliterate script">
@@ -8855,6 +8848,21 @@
                         </div>
                       </div>
                     </div>
+                  </div>
+                  <div class="doc-ocr-search-wrap doc-ocr-search-bar is-hidden" id="doc-ocr-search-wrap" role="search" aria-label="Search OCR text across whole document">
+                    <div class="doc-ocr-search-box">
+                      <svg class="doc-ocr-search-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
+                      <input type="search" id="doc-ocr-search-input" class="doc-ocr-search-input" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search document OCR…" aria-label="Search OCR text across whole document" />
+                      <button type="button" id="doc-ocr-search-clear" class="doc-ocr-search-clear is-hidden" aria-label="Clear OCR search" title="Clear OCR search (Esc)">×</button>
+                      <button type="button" id="doc-ocr-search-seq" class="doc-ocr-search-mozhi doc-ocr-search-seq" aria-haspopup="listbox" aria-expanded="false" aria-label="Insert special Unicode character or sequence" title="Special characters and sequences (type : or seq:)">U+</button>
+                      <button type="button" id="doc-ocr-search-mozhi" class="doc-ocr-search-mozhi" aria-pressed="false" title="Mozhi 2 Malayalam typing (e.g. nyuuttan → ന്യൂട്ടൻ, \word for English)">മൊഴി</button>
+                    </div>
+                    <span class="doc-ocr-search-meta is-hidden" id="doc-ocr-search-meta" aria-live="polite"></span>
+                    <div class="doc-ocr-search-nav is-hidden" id="doc-ocr-search-nav">
+                      <button type="button" class="modal-nav-btn doc-ocr-match-btn" id="doc-ocr-match-prev" disabled aria-label="Previous matching page" title="Previous matching page (Shift+Enter)">‹</button>
+                      <button type="button" class="modal-nav-btn doc-ocr-match-btn" id="doc-ocr-match-next" disabled aria-label="Next matching page" title="Next matching page (Enter)">›</button>
+                    </div>
+                    <button type="button" class="doc-tool-btn doc-ocr-search-close" id="doc-ocr-search-close" aria-label="Close document OCR search" title="Close search (Esc)">×</button>
                   </div>
                   <div class="doc-ocr-scroll" id="doc-ocr-scroll" tabindex="0" role="region" aria-label="Machine-read text of this page">
                     <div class="doc-ocr-body" id="doc-ocr-body">
@@ -10269,11 +10277,11 @@
       const rowH = Math.max(140, rowRect.height);
       const ocrReady = isOcrAnnotReady();
       if (target === 'ocr' && ocrReady && ocrPaneEl) {
-        const oRect = ocrPaneEl.getBoundingClientRect();
+        const oRect = ocrScrollEl ? ocrScrollEl.getBoundingClientRect() : ocrPaneEl.getBoundingClientRect();
         return {
           minX: Math.max(pad, Math.round(oRect.left - rowRect.left + pad)),
           maxX: Math.min(rowW - pad, Math.round(oRect.right - rowRect.left - pad)),
-          minY: pad,
+          minY: Math.max(pad, Math.round(oRect.top - rowRect.top + pad)),
           maxY: Math.min(rowH - pad, Math.round(oRect.bottom - rowRect.top - pad)),
         };
       }
@@ -10281,6 +10289,7 @@
       const scRect = surfaceEl ? surfaceEl.getBoundingClientRect() : stRect;
       const stageLeft = Math.max(pad, Math.round(stRect.left - rowRect.left + pad));
       const stageRight = Math.min(rowW - pad, Math.round(stRect.right - rowRect.left - pad));
+      const stageTop = Math.max(pad, Math.round(stRect.top - rowRect.top + pad));
       const stageBottom = Math.min(rowH - pad, Math.round(stRect.bottom - rowRect.top - pad));
       const scanRight = Math.round(scRect.right - rowRect.left);
       const scanBottom = Math.round(scRect.bottom - rowRect.top);
@@ -10290,9 +10299,9 @@
           : stageRight;
       const maxY =
         scRect.height > 160 && ay <= scanBottom + 6
-          ? Math.min(stageBottom, Math.max(pad + 120, scanBottom))
+          ? Math.min(stageBottom, Math.max(stageTop + 120, scanBottom))
           : stageBottom;
-      return { minX: stageLeft, maxX, minY: pad, maxY };
+      return { minX: stageLeft, maxX, minY: stageTop, maxY };
     };
 
     // Chooses which corner of the box locks onto the click point (ax, ay):
@@ -12062,15 +12071,17 @@
 
     // Fallback on .doc-stage-row so clicking directly on the divider seam (or empty margin) in draw/text mode works too
     if (stageRowEl) {
+      const STAGE_ROW_UI_IGNORE =
+        '.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop, .font-picker-popover, .doc-pane-header, .doc-script-pop, .doc-ocr-search-wrap';
       stageRowEl.addEventListener('mousedown', (e) => {
         if (e.button !== 0 || activeTool === 'pan') return;
-        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop, .font-picker-popover')) return;
+        if (e.target.closest && e.target.closest(STAGE_ROW_UI_IGNORE)) return;
         e.preventDefault();
       });
       stageRowEl.addEventListener('pointerdown', (e) => {
         if (activeTool === 'pan') return;
         if (e.button !== 0 && e.pointerType === 'mouse') return;
-        if (e.target.closest && e.target.closest('.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop, .font-picker-popover')) return;
+        if (e.target.closest && e.target.closest(STAGE_ROW_UI_IGNORE)) return;
         startNewMarkAtPoint(stageRowEl, 'row', e, 'scan');
       });
       stageRowEl.addEventListener('pointermove', (e) => {
@@ -12219,6 +12230,11 @@
         stripToggleBtn.setAttribute('aria-label', tip);
         if (open) flushDeferredStrip();
         setMoreMenuOpen(false);
+        requestAnimationFrame(() => {
+          if (destroyed) return;
+          if (fitMode === 'height') applyFitHeight();
+          else renderAnnotations();
+        });
       });
     }
     if (fsContentsBtn) {
@@ -16359,6 +16375,7 @@
     // in directly, or Gpura Corpus lookup for gpura.org items).
     const applyInitialOcrHighlight = () => {
       if (!initialOcrHighlight || !activeOcrProvider || mode !== 'iiif') return;
+      if (!ocrPaneOpen) setOcrPaneOpen(true, false);
       ocrSearchQuery = initialOcrHighlight;
       pendingOcrSearchFocusCanvas = activeIdx + 1;
       setOcrSearchOpen(true, false);

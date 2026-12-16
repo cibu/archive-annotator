@@ -2670,6 +2670,39 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 #item-modal-backdrop > .item-modal .modal-scroll {
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+#item-modal-backdrop > .item-modal .modal-layout {
+  flex: 1 0 auto;
+  min-height: 100%;
+}
+
+#item-modal-backdrop > .item-modal #modal-viewer-slot,
+#item-modal-backdrop > .item-modal .doc-viewer-section,
+#item-modal-backdrop > .item-modal .iiif-zoom-panel,
+#item-modal-backdrop > .item-modal .doc-iiif-pane:not(.is-hidden) {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#item-modal-backdrop > .item-modal .doc-stage-row {
+  flex: 1 1 auto;
+  min-height: 400px;
+}
+
+#item-modal-backdrop > .item-modal .doc-viewer-section.is-fullscreen .doc-stage-row,
+#item-modal-backdrop > .item-modal .doc-viewer-section:fullscreen .doc-stage-row {
+  min-height: 0;
+}
+
+#item-modal-backdrop > .item-modal .iiif-zoom-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
 }
 
 #item-modal-backdrop > .item-modal .modal-meta-grid {
@@ -3444,6 +3477,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 }
 
 .iiif-strip {
+  flex-shrink: 0;
   display: flex;
   gap: 6px;
   overflow-x: auto;
@@ -4534,6 +4568,19 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .doc-stage-wrap {
   position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  container-type: inline-size;
+  container-name: scan-pane;
+}
+
+.doc-scan-body {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 /* ---- "Adjust scan" panel: floats over the top-right of the scan so the effect of each slider
@@ -4560,7 +4607,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 }
 
 .doc-adjust-toggle.is-active .doc-adjust-dot {
-  background: var(--on-accent);
+  background: var(--saff-d);
 }
 
 .doc-adjust-pop {
@@ -4946,6 +4993,8 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   flex: 0 0 46%;
   min-width: 0;
   background: var(--paper);
+  container-type: inline-size;
+  container-name: ocr-pane;
 }
 
 .doc-ocr-inner {
@@ -4956,6 +5005,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   min-height: 0;
 }
 
+.doc-pane-header,
 .doc-ocr-header {
   position: relative;
   z-index: 8;
@@ -4964,11 +5014,14 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-height: 33px;
   padding: 4px 10px;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--tint) 70%, var(--paper));
 }
 
+.doc-pane-hdr-left,
+.doc-pane-hdr-right,
 .doc-ocr-hdr-left,
 .doc-ocr-hdr-right {
   display: inline-flex;
@@ -4977,58 +5030,123 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   min-width: 0;
 }
 
+.doc-pane-hdr-label,
 .doc-ocr-hdr-label {
   font-family: var(--font-body);
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--mute);
   margin-right: 2px;
+  white-space: nowrap;
 }
 
+.doc-pane-header .doc-tool-btn,
+.doc-pane-header .doc-fit-btn,
 .doc-ocr-header .doc-tool-btn {
   border-color: transparent;
   background: transparent;
   color: var(--ink);
   height: 24px;
   padding: 0 6px;
+  font-weight: 400;
 }
 
+.doc-pane-header .doc-tool-btn:hover:not(:disabled),
+.doc-pane-header .doc-fit-btn:hover:not(:disabled),
 .doc-ocr-header .doc-tool-btn:hover:not(:disabled) {
   background: var(--teal-l);
   border-color: var(--teal-border);
   color: var(--teal-d);
 }
 
+.doc-pane-header .doc-tool-btn.is-active,
+.doc-pane-header .doc-fit-btn.is-vertical,
+.doc-pane-header .doc-rotate-btn.is-rotated,
 .doc-ocr-header .doc-tool-btn.is-active {
   background: var(--teal-l);
   border-color: var(--teal-border);
   color: var(--teal-d);
-  font-weight: 600;
+  font-weight: 400;
 }
 
+.doc-pane-size-group,
 .doc-ocr-size-group {
   display: inline-flex;
   align-items: center;
-  gap: 1px;
+  gap: 2px;
   margin-left: 4px;
   padding-left: 6px;
   border-left: 1px solid var(--line-strong);
 }
 
+.doc-pane-header .doc-pane-size-btn,
+.doc-pane-header .doc-ico-only-btn,
 .doc-ocr-header .doc-ocr-size-btn {
   width: 24px;
+  min-width: 24px;
   padding: 0;
   justify-content: center;
   font-size: 13px;
 }
 
+.doc-pane-header .doc-zoom-readout,
 .doc-ocr-header .doc-ocr-size-reset {
-  min-width: 40px;
-  padding: 0 5px;
+  min-width: 38px;
+  padding: 0 4px;
   justify-content: center;
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
+}
+
+.doc-pane-header .doc-bar-sep {
+  height: 14px;
+  margin: 0 3px;
+}
+
+@container scan-pane (max-width: 410px) {
+  .doc-scan-header .doc-ribbon-label {
+    display: none;
+  }
+  .doc-scan-header .doc-tool-btn,
+  .doc-scan-header .doc-fit-btn {
+    min-width: 24px;
+    padding: 0 5px;
+    justify-content: center;
+  }
+}
+
+@container scan-pane (max-width: 310px) {
+  .doc-scan-header .doc-pane-hdr-label {
+    display: none;
+  }
+  .doc-scan-header .doc-pane-size-group {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: none;
+  }
+}
+
+@container ocr-pane (max-width: 410px) {
+  .doc-ocr-header .doc-ribbon-label {
+    display: none;
+  }
+  .doc-ocr-header .doc-tool-btn {
+    min-width: 24px;
+    padding: 0 5px;
+    justify-content: center;
+  }
+}
+
+@container ocr-pane (max-width: 300px) {
+  .doc-ocr-header .doc-pane-hdr-label {
+    display: none;
+  }
+  .doc-ocr-header .doc-pane-size-group {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: none;
+  }
 }
 
 .doc-script-pop [role="radiogroup"] {
@@ -5554,7 +5672,12 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   }
 
   .doc-stage-row > .doc-stage-wrap {
-    flex: none;
+    flex: 1 1 auto;
+    min-height: 260px;
+  }
+
+  #item-modal-backdrop > .item-modal .doc-stage-row {
+    min-height: 340px;
   }
 
   .doc-split-handle {
@@ -5698,12 +5821,11 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   border-top-right-radius: var(--radius);
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 900px) {
   .iiif-zoom-bar .doc-ribbon-label {
     display: none;
   }
   .iiif-zoom-bar .doc-tool-btn,
-  .iiif-zoom-bar .doc-fit-btn,
   .iiif-zoom-bar .doc-fs-btn {
     min-width: 28px;
     padding: 0 6px;
@@ -5715,11 +5837,9 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   .iiif-zoom-bar {
     flex-wrap: wrap;
   }
-  .doc-ocr-header .doc-ribbon-label,
   .doc-annot-bar .doc-ribbon-label {
     display: none;
   }
-  .doc-ocr-header .doc-tool-btn,
   .doc-annot-bar .doc-tool-btn {
     min-width: 26px;
     padding: 0 5px;
@@ -5877,6 +5997,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 /* Collapsible whole-document OCR search strip (revealed via Find toggle in primary bar) */
 .doc-ocr-search-wrap {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -5894,9 +6015,8 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 1 1 240px;
-  max-width: 460px;
-  min-width: 180px;
+  flex: 1 1 200px;
+  min-width: 160px;
   height: 28px;
   padding: 0 3px 0 7px;
   border: 1px solid var(--line-strong);
@@ -6955,7 +7075,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px 12px;
   }
-  .doc-bar-sep {
+  .iiif-zoom-bar .doc-bar-sep {
     display: none;
   }
   .modal-scroll {
