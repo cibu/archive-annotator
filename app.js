@@ -16034,10 +16034,13 @@
       if (!ocrFilterBarEl) return;
       const isCustomMd = Boolean(customMdProvider && activeOcrProvider === customMdProvider);
       if (isCustomMd) {
+        const isLoading = ocrPaneEl && ocrPaneEl.classList.contains('is-loading');
         const hasLines = Boolean(ocrPageData && ocrPageData.lines && ocrPageData.lines.length > 0);
-        const modeText = hasLines
-          ? formatCustomAlignStatus(ocrPageData)
-          : `No text on p. ${activeIdx + 1}`;
+        const modeText = isLoading
+          ? 'Aligning…'
+          : hasLines
+            ? formatCustomAlignStatus(ocrPageData)
+            : `No text on p. ${activeIdx + 1}`;
         const label = customMdProvider.shortLabel || 'Custom .md';
         const off = customMdProvider.getPageOffset();
         const offNote = !customMdProvider.isSinglePage() && off !== 0 ? ` · offset ${off > 0 ? `+${off}` : off}` : '';
@@ -16570,35 +16573,97 @@
       return prom;
     };
 
+    const raceWithTimeout = (promise, ms) =>
+      new Promise((resolve) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve({ timedOut: true, value: null });
+          }
+        }, ms);
+        Promise.resolve(promise).then(
+          (value) => {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              resolve({ timedOut: false, value });
+            }
+          },
+          () => {
+            clearTimeout(timer);
+            if (!settled) {
+              settled = true;
+              resolve({ timedOut: false, value: null });
+            }
+          }
+        );
+      });
+
+    const refreshCustomAlignmentInBackground = (canvas) => {
+      if (
+        destroyed ||
+        !customMdProvider ||
+        activeOcrProvider !== customMdProvider ||
+        !ocrPaneOpen ||
+        ocrPageCanvas !== canvas
+      ) {
+        return;
+      }
+      customMdProvider.invalidateAlignment(canvas);
+      const mySeq = ++ocrLoadSeq;
+      customMdProvider.loadPage(canvas).then(
+        (data) => {
+          if (destroyed || mySeq !== ocrLoadSeq || activeOcrProvider !== customMdProvider || ocrPageCanvas !== canvas) {
+            return;
+          }
+          if (data && data.lines && data.lines.length > 0) {
+            renderOcrPage(data, canvas, { preserveSelection: true, preserveScroll: true });
+          }
+        },
+        () => {}
+      );
+    };
+
     const getReferenceOcrPageForAlignment = async (canvas) => {
       if (!builtinOcrProvider) return null;
       const num = Number(canvas);
-      if (refOcrPageCache.has(num)) return refOcrPageCache.get(num);
-      const run = (async () => {
-        if (!refOcrBookPromise) {
-          refOcrBookPromise = builtinOcrProvider.loadBook().catch(() => null);
+      let run = refOcrPageCache.get(num);
+      if (!run) {
+        run = (async () => {
+          if (!refOcrBookPromise) {
+            refOcrBookPromise = builtinOcrProvider.loadBook().catch(() => null);
+          }
+          const refBook = await refOcrBookPromise;
+          if (!refBook || !refBook.pagesByCanvas) return null;
+          const pageInfo = refBook.pagesByCanvas.get(num);
+          if (!pageInfo || pageInfo.lines <= 0) return null;
+          const refPage = await builtinOcrProvider.loadPage(num, pageInfo.id).catch(() => null);
+          if (
+            !refPage ||
+            !(refPage.width > 0) ||
+            !(refPage.height > 0) ||
+            !Array.isArray(refPage.lines) ||
+            !refPage.lines.some((l) => l && l.bbox)
+          ) {
+            return null;
+          }
+          return refPage;
+        })();
+        refOcrPageCache.set(num, run);
+        if (refOcrPageCache.size > 48) {
+          refOcrPageCache.delete(refOcrPageCache.keys().next().value);
         }
-        const refBook = await refOcrBookPromise;
-        if (!refBook || !refBook.pagesByCanvas) return null;
-        const pageInfo = refBook.pagesByCanvas.get(num);
-        if (!pageInfo || pageInfo.lines <= 0) return null;
-        const refPage = await builtinOcrProvider.loadPage(num, pageInfo.id).catch(() => null);
-        if (
-          !refPage ||
-          !(refPage.width > 0) ||
-          !(refPage.height > 0) ||
-          !Array.isArray(refPage.lines) ||
-          !refPage.lines.some((l) => l && l.bbox)
-        ) {
-          return null;
-        }
-        return refPage;
-      })();
-      refOcrPageCache.set(num, run);
-      if (refOcrPageCache.size > 48) {
-        refOcrPageCache.delete(refOcrPageCache.keys().next().value);
       }
-      return run;
+      // Never block rendering local .md text on a slow upstream OCR server; upgrade silently when ready
+      const res = await raceWithTimeout(run, 1200);
+      if (res.timedOut) {
+        run.then((lateRef) => {
+          if (lateRef) refreshCustomAlignmentInBackground(num);
+        });
+        return null;
+      }
+      return res.value;
     };
 
     const getScanInfoForAlignment = async (canvas, opts) => {
@@ -16606,7 +16671,10 @@
       const pageObj = idx >= 0 && idx < pageBases.length ? pageBases[idx] : null;
       let scanWidth = 0;
       let scanHeight = 0;
-      if (displayedIdx === idx && zoomImg && zoomImg.complete && zoomImg.naturalWidth > 0) {
+      const scanAlreadyShown = Boolean(
+        displayedIdx === idx && zoomImg && zoomImg.complete && zoomImg.naturalWidth > 0
+      );
+      if (scanAlreadyShown) {
         scanWidth = zoomImg.naturalWidth;
         scanHeight = zoomImg.naturalHeight;
       } else if (pageObj && typeof pageObj === 'object' && pageObj.width > 0 && pageObj.height > 0) {
@@ -16615,8 +16683,17 @@
       }
       let scanBands = null;
       if (opts && opts.needBands && MarkdownOcr) {
-        const grayData = await loadScanGrayForPage(idx);
-        if (grayData) {
+        const grayProm = loadScanGrayForPage(idx);
+        // If scan is already on screen wait briefly (up to 1500ms); otherwise render immediately
+        // and upgrade silently when either the CORS gray image or zoomImg finishes loading.
+        const waitMs = scanAlreadyShown ? 1500 : 350;
+        const grayRes = await raceWithTimeout(grayProm, waitMs);
+        const grayData = grayRes.value;
+        if (grayRes.timedOut) {
+          grayProm.then((lateGray) => {
+            if (lateGray) refreshCustomAlignmentInBackground(Number(canvas));
+          });
+        } else if (grayData) {
           if (!scanWidth || !scanHeight) {
             scanWidth = grayData.naturalWidth || grayData.width;
             scanHeight = grayData.naturalHeight || grayData.height;
