@@ -3913,6 +3913,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   gap: 3px;
 }
 
+.doc-ocr-header .doc-ocr-src-pop .doc-ocr-src-step-btn,
 .doc-ocr-src-pop .doc-ocr-src-step-btn {
   width: 22px;
   min-width: 22px;
@@ -3932,6 +3933,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   color: var(--ink);
 }
 
+.doc-ocr-header .doc-ocr-src-pop .doc-ocr-src-mini,
 .doc-ocr-src-pop .doc-ocr-src-mini {
   height: 22px;
   padding: 0 7px;
@@ -3946,9 +3948,10 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   color: var(--mute);
 }
 
-.doc-ocr-src-file-btn {
+.doc-ocr-src-pop .doc-ocr-src-file-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 6px;
 }
 
@@ -5873,12 +5876,15 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   overflow-x: auto;
 }
 
-.ocr-table-row {
+.ocr-line.ocr-table-row {
   display: grid;
   grid-template-columns: repeat(var(--ocr-cols, 2), minmax(2.2em, 1fr));
   align-items: baseline;
-  border-bottom: 1px solid var(--line);
+  margin: 0;
   padding: 2px 4px;
+  text-indent: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
 }
 
 .ocr-table-row:last-child {
