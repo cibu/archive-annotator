@@ -22,6 +22,7 @@ const ScanFilters = require('../src/viewer/scan_filters.js');
 const ScanGeo = require('../src/viewer/scan_geometry.js');
 const ScriptTranslit = require('../src/viewer/script_translit.js');
 const FontPicker = require('../src/ui/font_picker.js');
+const MarkdownOcr = require('../src/viewer/markdown_ocr.js');
 
 let passed = 0;
 const pendingChecks = [];
@@ -1839,6 +1840,271 @@ check('Infinite annotation undo/redo history (500-step depth, branching, dedup, 
   h.reset([], 1);
   assert.equal(h.canUndo(), false);
   assert.equal(h.canRedo(), false);
+});
+
+check('MarkdownOcr normalizes GitHub blob/raw/gist URLs and rejects unsafe schemes', () => {
+  const gh = MarkdownOcr.normalizeMarkdownUrl(
+    'https://github.com/cibu/corpus/blob/main/books/1912-angalasamrajyam.md'
+  );
+  assert.equal(gh.error, '');
+  assert.equal(gh.url, 'https://raw.githubusercontent.com/cibu/corpus/main/books/1912-angalasamrajyam.md');
+  assert.equal(gh.label, '1912-angalasamrajyam.md');
+
+  const gist = MarkdownOcr.normalizeMarkdownUrl('https://gist.github.com/cibu/abc12345');
+  assert.equal(gist.error, '');
+  assert.equal(gist.url, 'https://gist.githubusercontent.com/cibu/abc12345/raw');
+
+  assert.ok(MarkdownOcr.normalizeMarkdownUrl('javascript:alert(1)').error);
+  assert.ok(MarkdownOcr.normalizeMarkdownUrl('').error);
+});
+
+check('MarkdownOcr parses multi-page malayalambooks format, tables, math, non-text bboxes, and multi-book files', () => {
+  const sample = [
+    '# oldfont_1912-angalasamrajyam',
+    '',
+    '<!--',
+    'source run: malayalambooks-v14 (see config.yaml)',
+    'pages: 9 (page ids are <slug>_p<NNN>; NNN+1 = PDF page number)',
+    '-->',
+    '',
+    '## Page 1 of 9 `oldfont_1912-angalasamrajyam_p000`',
+    '',
+    '$$T 61 \\\\ R 12$$',
+    '',
+    '[Image bbox=142,0,1475,2272]',
+    '',
+    '---',
+    '',
+    '## Page 2 of 9 `oldfont_1912-angalasamrajyam_p001`',
+    '',
+    '---',
+    '',
+    '## Page 8 of 9 `oldfont_1912-angalasamrajyam_p007`',
+    '',
+    '<table><thead><tr><th colspan="2">പുരുഷന്മാർ</th></tr><tr><th>വയസ്സ്<br/>ക്രമം</th><th>നമ്പർ</th></tr></thead><tbody><tr><td>8</td><td>12</td></tr></tbody></table>',
+    '',
+    '---',
+    '',
+    '## Page 9 of 9 `oldfont_1912-angalasamrajyam_p008`',
+    '',
+    'മുഖവുര',
+    '',
+    '> കോഴ്സ് സവിശേഷത',
+    'അച്ചടി',
+    'ച്ചത് $\\frac{2 \\times 12}{8} = 3$',
+    '',
+    '[Diagram bbox=537,1424,614,1602]',
+    '',
+    '<table><tr><td></td><td></td></tr>',
+    '',
+    'താഴത്തെ വരി',
+  ].join('\r\n');
+
+  const parsed = MarkdownOcr.parseMarkdownOcr(sample, { fileName: '1912-angalasamrajyam.md' });
+  assert.equal(parsed.books.length, 1);
+  const b = parsed.books[0];
+  assert.equal(b.sourceRun, 'malayalambooks-v14');
+  assert.equal(b.totalDeclaredPages, 9);
+  assert.deepEqual(b.pageNumbers, [1, 2, 8, 9]);
+  assert.equal(b.inferredWidth, 1475);
+  assert.equal(b.inferredHeight, 2272);
+
+  // Page 1: display math split cleanly across \\ and [Image bbox=...] extracted out of text lines
+  const p1 = b.pages.get(1);
+  assert.deepEqual(
+    p1.lines.map((l) => l.text),
+    ['T 61', 'R 12']
+  );
+  assert.equal(p1.nonTextRegions.length, 1);
+  assert.equal(p1.nonTextRegions[0].kind, 'image');
+
+  // Page 2: blank page preserved
+  assert.equal(b.pages.get(2).isBlank, true);
+  assert.equal(b.pages.get(2).lines.length, 0);
+
+  // Page 8: HTML table parsed with colspan, header flags, and <br/>
+  const p8 = b.pages.get(8);
+  assert.equal(p8.regions.length, 1);
+  assert.equal(p8.regions[0].type, 'table');
+  assert.equal(p8.regions[0].maxCols, 2);
+  assert.equal(p8.lines.length, 3);
+  assert.equal(p8.lines[0].cells[0].colspan, 2);
+  assert.equal(p8.lines[0].cells[0].isHeader, true);
+  assert.equal(p8.lines[1].text, 'വയസ്സ് ക്രമം\tനമ്പർ');
+  assert.equal(p8.lines[2].text, '8\t12');
+
+  // Page 9: physical line breaks preserved, inline math cleaned, blockquote marker stripped,
+  // unclosed empty <table> does NOT swallow the paragraph below it
+  const p9 = b.pages.get(9);
+  assert.deepEqual(
+    p9.lines.map((l) => l.text),
+    ['മുഖവുര', 'കോഴ്സ് സവിശേഷത', 'അച്ചടി', 'ച്ചത് (2 × 12)/8 = 3', 'താഴത്തെ വരി']
+  );
+
+  // Concatenated multi-book file auto-selects matching slug
+  const multi = [
+    '# oldfont_1867-aadya-padangal',
+    '## Page 1 of 2',
+    'ആദ്യപാഠങ്ങൾ',
+    '# oldfont_1956-thaklishasthram',
+    '## Page 1 of 2',
+    'തക്ലിശാസ്ത്രം',
+  ].join('\n');
+  const mp = MarkdownOcr.parseMarkdownOcr(multi, { matchSlug: '1956-thaklishasthram' });
+  assert.equal(mp.books.length, 2);
+  assert.equal(mp.defaultBookIdx, 1);
+
+  // Generic single-page markdown
+  const single = MarkdownOcr.parseMarkdownOcr('Line one\nLine two\n\nSecond paragraph');
+  assert.equal(single.books[0].isSinglePage, true);
+  assert.equal(single.books[0].pages.get(1).lines.length, 3);
+});
+
+check('MarkdownOcr detects single-column and 2-column ink bands and masks non-text diagrams', () => {
+  const W = 400;
+  const H = 600;
+  // Build a yellowed/vignetted single-column scan with 10 text lines and a dark diagram block
+  const gray = new Uint8ClampedArray(W * H);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      // Vignetted paper luminance between 175 and 230
+      const vig = 228 - Math.round((Math.abs(x - W / 2) / (W / 2)) * 35);
+      gray[y * W + x] = vig;
+    }
+  }
+  const drawTextBand = (buf, x0, x1, y0, bh) => {
+    for (let y = y0; y < y0 + bh; y++) {
+      for (let x = x0; x < x1; x++) {
+        // Dotted ink strokes mimicking letter strokes
+        if ((x + y) % 3 !== 0) buf[y * W + x] = 45;
+      }
+    }
+  };
+  for (let i = 0; i < 8; i++) {
+    drawTextBand(gray, 48, 345, 50 + i * 36, 16);
+  }
+  // Dark illustration block at bottom (normalized y: 0.65..0.92)
+  for (let y = 390; y < 552; y++) {
+    for (let x = 70; x < 330; x++) gray[y * W + x] = 55;
+  }
+
+  const res = MarkdownOcr.detectScanTextBandsFromGray(gray, W, H, {
+    excludeRects: [[70 / W, 390 / H, 330 / W, 552 / H]],
+  });
+  assert.equal(res.single.length, 8, `expected 8 text bands after masking diagram, got ${res.single.length}`);
+  assert.ok(res.single[0][1] >= 44 && res.single[0][1] <= 54);
+  assert.ok(res.single[7][1] + res.single[7][3] < 360, 'masked diagram must not emit bands');
+
+  // 2-column magazine layout with a clear vertical gutter in the center
+  const gray2 = new Uint8ClampedArray(W * H).fill(232);
+  for (let i = 0; i < 10; i++) {
+    drawTextBand(gray2, 24, 178, 45 + i * 44, 16);
+    drawTextBand(gray2, 222, 376, 45 + i * 44, 16);
+  }
+  const res2 = MarkdownOcr.detectScanTextBandsFromGray(gray2, W, H);
+  assert.equal(res2.single.length, 10);
+  assert.ok(Array.isArray(res2.twoCol) && res2.twoCol.length === 20, `expected 20 two-column bands, got ${res2.twoCol && res2.twoCol.length}`);
+  assert.ok(res2.twoCol[0][0] < 100 && res2.twoCol[10][0] > 200, 'left column precedes right column');
+});
+
+check('MarkdownOcr aligns pages across Tier 1 (OCR boxes), Tier 2 (scan bands), and Tier 3 (proportional)', async () => {
+  const mdText = [
+    '## Page 1 of 2',
+    'മുഖവുര',
+    'ആംഗലസാമ്രാജ്യം എന്ന സംസ്കൃതമഹാകാവ്യം',
+    'അച്ചടിച്ചത് 1066 ആണ്ടിടയ്ക്കാണ്',
+    'അതിൻെറ ഗുണങ്ങൾ കർണ്ണത്തെ പ്രാപിച്ച്',
+  ].join('\n');
+  const parsed = MarkdownOcr.parseMarkdownOcr(mdText, { fileName: 'test.md' });
+  const mdPage = parsed.books[0].pages.get(1);
+
+  // Tier 1: noisy built-in reference OCR boxes (line 3 missing in ref -> interpolated!)
+  const refPage = {
+    width: 1000,
+    height: 1500,
+    lines: [
+      { id: 'r1', text: 'മുഖവുര', bbox: [380, 120, 220, 48] },
+      { id: 'r2', text: 'ആംഗലസാമ്രാജ്യം എന്ന സംസ്കൃതമഹാകാവ്യം', bbox: [110, 220, 760, 44] },
+      { id: 'r3', text: 'അതിന്റെ ഗുണങ്ങൾ കർണ്ണത്തെ പ്രാപിച്ചു', bbox: [112, 340, 740, 44] },
+    ],
+  };
+  const t1 = MarkdownOcr.alignMarkdownPageToScan(mdPage, {
+    refOcrPage: refPage,
+    scanWidth: 2000,
+    scanHeight: 3000,
+  });
+  assert.equal(t1.alignMode, 'ocr-boxes');
+  assert.equal(t1.width, 2000);
+  assert.equal(t1.height, 3000);
+  assert.equal(t1.lines.length, 4);
+  // Scaled 2x from ref coordinates and monotonically ordered (line 3 interpolated between line 2 and line 4)
+  assert.equal(t1.lines[0].bbox[1], 240);
+  assert.equal(t1.lines[1].bbox[1], 440);
+  assert.ok(t1.lines[2].bbox[1] > 440 && t1.lines[2].bbox[1] < 680, 'unmatched line interpolated cleanly');
+  assert.equal(t1.lines[3].bbox[1], 680);
+
+  // Tier 2: visual scan ink bands
+  const t2 = MarkdownOcr.alignMarkdownPageToScan(mdPage, {
+    scanBands: {
+      width: 500,
+      height: 750,
+      single: [
+        [180, 60, 120, 24],
+        [50, 120, 390, 22],
+        [50, 155, 360, 22],
+        [50, 190, 385, 22],
+      ],
+      twoCol: null,
+    },
+    scanWidth: 1000,
+    scanHeight: 1500,
+  });
+  assert.equal(t2.alignMode, 'scan-lines');
+  assert.equal(t2.lines[0].bbox[1], 120);
+  assert.equal(t2.lines[3].bbox[1], 380);
+
+  // Tier 3: proportional fallback with cover diagram exclusion
+  const t3 = MarkdownOcr.alignMarkdownPageToScan(mdPage, {
+    scanWidth: 1000,
+    scanHeight: 1500,
+  });
+  assert.equal(t3.alignMode, 'proportional');
+  assert.equal(t3.lines.length, 4);
+  for (let i = 1; i < t3.lines.length; i++) {
+    assert.ok(t3.lines[i].bbox[1] > t3.lines[i - 1].bbox[1], 'proportional boxes are strictly increasing in Y');
+  }
+
+  // Provider contract: loadBook, page offset, loadPage, and whole-book loadFullText
+  const provider = MarkdownOcr.createMarkdownOcrProvider(parsed, {
+    kind: 'url',
+    fileName: 'test.md',
+    url: 'https://raw.githubusercontent.com/u/r/main/test.md',
+    pageOffset: 2,
+    getScanInfo: async () => ({ scanWidth: 1000, scanHeight: 1500, scanBands: null }),
+  });
+  assert.equal(provider.trustTier, 'custom');
+  const book = await provider.loadBook();
+  assert.deepEqual(book.textCanvases, [3], 'page 1 shifted by offset +2 maps to canvas 3');
+  const pg3 = await provider.loadPage(3);
+  assert.equal(pg3.lines.length, 4);
+  const full = await provider.loadFullText(book);
+  assert.equal(full.length, 1);
+  assert.equal(full[0].canvas, 3);
+  assert.ok(full[0].text.includes('ആംഗലസാമ്രാജ്യം'));
+});
+
+check('Viewer wires custom Markdown OCR script, popover, table rows, and &ocr= URL persistence', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
+  assert.ok(
+    html.indexOf('src/viewer/markdown_ocr.js') > 0 &&
+      html.indexOf('src/viewer/markdown_ocr.js') < html.indexOf('src="app.js"'),
+    'markdown_ocr.js must load before app.js'
+  );
+  assert.ok(app.includes('id="doc-ocr-src-wrap"'), 'OCR ribbon must include source/md loader control');
+  assert.ok(app.includes('ocrMdUrl'), 'deep link parsing/encoding must carry &ocr= URL');
+  assert.ok(css.includes('.ocr-table-row') && css.includes('.doc-ocr-src-pop'), 'CSS must style table rows and source popover');
 });
 
 Promise.all(pendingChecks).then(

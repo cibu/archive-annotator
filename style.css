@@ -3790,6 +3790,282 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   margin: 0;
   accent-color: var(--teal);
 }
+
+.doc-ocr-src-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.doc-ocr-src-wrap.is-hidden {
+  display: none;
+}
+
+.doc-ocr-src-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 42;
+  width: 286px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 6px;
+  background: var(--white);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-body);
+}
+
+.doc-ocr-src-pop.is-hidden {
+  display: none;
+}
+
+.doc-ocr-src-pop [role="radiogroup"] {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.doc-ocr-src-pop .doc-more-item.is-active {
+  background: var(--teal-l);
+  color: var(--teal-d);
+}
+
+.doc-ocr-src-sec-title {
+  padding: 2px 8px 1px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mute);
+}
+
+.doc-ocr-src-custom-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.doc-ocr-src-custom-row .doc-more-item {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-ocr-src-rm {
+  flex-shrink: 0;
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mute);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.doc-ocr-src-rm:hover {
+  background: color-mix(in srgb, #b91c1c 10%, transparent);
+  color: #b91c1c;
+}
+
+.doc-ocr-src-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 6px;
+  font-size: 11.5px;
+  color: var(--soft);
+}
+
+.doc-ocr-src-select {
+  width: 100%;
+  padding: 4px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+}
+
+.doc-ocr-src-offset {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px;
+}
+
+.doc-ocr-src-meta {
+  font-size: 11.5px;
+  color: var(--soft);
+  white-space: nowrap;
+}
+
+.doc-ocr-src-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.doc-ocr-src-pop .doc-ocr-src-step-btn {
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  padding: 0;
+  justify-content: center;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+}
+
+.doc-ocr-src-off-val {
+  min-width: 26px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--ink);
+}
+
+.doc-ocr-src-pop .doc-ocr-src-mini {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+}
+
+.doc-ocr-src-align-note {
+  padding: 0 6px 2px;
+  font-size: 11px;
+  color: var(--mute);
+}
+
+.doc-ocr-src-file-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.doc-ocr-url-form {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.doc-ocr-src-url-form {
+  padding: 2px 4px;
+}
+
+.doc-ocr-url-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 12px;
+}
+
+.doc-ocr-url-input:focus {
+  outline: none;
+  border-color: var(--teal);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--teal) 18%, transparent);
+}
+
+.doc-ocr-url-submit {
+  flex-shrink: 0;
+  height: 28px !important;
+  padding: 0 10px !important;
+  border: 1px solid var(--teal-border) !important;
+  background: var(--teal-l) !important;
+  color: var(--teal-d) !important;
+}
+
+.doc-ocr-url-submit:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--teal) 18%, var(--paper)) !important;
+}
+
+.doc-ocr-src-hint {
+  padding: 0 6px 2px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--mute);
+}
+
+.doc-ocr-custom-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 2px;
+  font-family: var(--font-body);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--soft);
+}
+
+.doc-ocr-custom-empty p {
+  margin: 0;
+}
+
+.doc-ocr-custom-desc {
+  font-size: 12.5px;
+  color: var(--soft);
+}
+
+.doc-ocr-dropzone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 16px 12px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--tint) 55%, var(--paper));
+  color: var(--ink);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.doc-ocr-dropzone:hover,
+.doc-ocr-dropzone:focus-visible {
+  outline: none;
+  border-color: var(--teal);
+  background: var(--teal-l);
+  color: var(--teal-d);
+}
+
+.doc-ocr-pane.is-drag-over {
+  box-shadow: inset 0 0 0 2px var(--teal);
+  background: color-mix(in srgb, var(--teal-l) 35%, var(--paper));
+}
+
+.doc-ocr-custom-status {
+  font-size: 12px;
+  color: var(--teal-d);
+}
+
+.doc-ocr-custom-err {
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, #b91c1c 10%, var(--paper));
+  color: #b91c1c;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+[data-theme="dark"] .doc-ocr-custom-err {
+  color: #fca5a5;
+}
 .doc-more-menu {
   position: absolute;
   top: calc(100% + 4px);
@@ -5588,6 +5864,44 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 .ocr-heading {
   font-size: 1.12em;
   font-weight: 700;
+}
+
+.ocr-table {
+  margin: 0.45em 0 0.7em;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+}
+
+.ocr-table-row {
+  display: grid;
+  grid-template-columns: repeat(var(--ocr-cols, 2), minmax(2.2em, 1fr));
+  align-items: baseline;
+  border-bottom: 1px solid var(--line);
+  padding: 2px 4px;
+}
+
+.ocr-table-row:last-child {
+  border-bottom: none;
+}
+
+.ocr-td {
+  padding: 1px 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ocr-td.is-th {
+  font-weight: 600;
+  background: color-mix(in srgb, var(--tint) 60%, transparent);
+}
+
+.ocr-cell-tab {
+  display: inline-block;
+  width: 0;
+  font-size: 0;
+  overflow: hidden;
+  vertical-align: top;
 }
 
 .ocr-furniture {

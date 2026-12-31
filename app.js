@@ -8,6 +8,7 @@
   const ScriptTranslit = window.ArchiveScriptTranslit || null;
   const ScanGeo = window.ArchiveScanGeometry;
   const AnnotHistory = window.ArchiveAnnotHistory || null;
+  const MarkdownOcr = window.ArchiveMarkdownOcr || null;
   const DocProviders = window.ArchiveDocuments;
   const OcrProviders = window.ArchiveOcr;
   const ContentSearch = window.ArchiveContentSearch;
@@ -2529,7 +2530,7 @@
     return params;
   }
 
-  const DOC_LINK_KEYS = ['p', 'item', 'v', 'pg', 'z', 'vp', 'fs', 'ann', 'g'];
+  const DOC_LINK_KEYS = ['p', 'item', 'v', 'pg', 'z', 'vp', 'fs', 'ann', 'g', 'ocr', 'ocroff'];
 
   function stripSlugParamFromQs(rawQs) {
     return String(rawQs || '')
@@ -2559,6 +2560,11 @@
     const it = getItemById(opts.itemId);
     if (it && it.source === 'gpura' && it.slug && !STATIC_GPURA_IDS.has(String(it.id))) {
       qs += `&g=${encodeURIComponent(it.slug)}`;
+    }
+    if (opts.ocrMdUrl) {
+      qs += `&ocr=${encodeURIComponent(String(opts.ocrMdUrl).trim())}`;
+      const off = Number(opts.ocrMdOffset) || 0;
+      if (off) qs += `&ocroff=${Math.round(off)}`;
     }
     return qs;
   }
@@ -2659,7 +2665,18 @@
   function parseDocDeepLink(params, rawQs) {
     const rotParam = params ? ScanGeo.normalizeRotation(parseInt(params.get('rot') || '0', 10)) : 0;
     const slugParam = params ? String(params.get('g') || '').trim() : '';
-    const attachSlug = (dl) => (dl && slugParam ? Object.assign(dl, { slug: slugParam }) : dl);
+    const ocrMdUrlParam = params ? String(params.get('ocr') || '').trim() : '';
+    const ocrMdOffsetRaw = params ? parseInt(params.get('ocroff') || '0', 10) : 0;
+    const ocrMdOffsetParam = Number.isFinite(ocrMdOffsetRaw) ? ocrMdOffsetRaw : 0;
+    const attachSlug = (dl) => {
+      if (!dl) return dl;
+      if (slugParam) dl.slug = slugParam;
+      if (ocrMdUrlParam) {
+        dl.ocrMdUrl = ocrMdUrlParam;
+        if (ocrMdOffsetParam) dl.ocrMdOffset = ocrMdOffsetParam;
+      }
+      return dl;
+    };
     const bareTok = extractBareCompactToken(rawQs);
     if (bareTok && P.decodeDocPermalinkAny) {
       const compact = P.decodeDocPermalinkAny(bareTok);
@@ -8085,10 +8102,12 @@
     'ia-ocr': 'Internet Archive (auto-OCR)',
     wikisource: 'Wikisource (proofread)',
     hocr: 'Archive hOCR',
+    'custom-md': 'Alternate OCR (.md)',
   };
   // Corpus region type -> text style in the pane (anything else reads as a paragraph)
   const OCR_REGION_CLASSES = {
     heading: 'ocr-heading',
+    table: 'ocr-table',
     'page-number': 'ocr-furniture',
     header: 'ocr-furniture',
     footer: 'ocr-furniture',
@@ -8474,10 +8493,22 @@
     let lastPdfRenderKey = '';
     let destroyed = false;
 
-    // OCR text pane state (unified across Gpura Corpus, Wikisource, IA, and BSB hOCR)
-    let activeOcrProvider = ocrProvider || null;
+    // OCR text pane state (unified across Gpura Corpus, Wikisource, IA, BSB hOCR, and custom .md)
+    let builtinOcrProvider = ocrProvider || null;
+    let customMdProvider = null;
+    let activeOcrProvider = builtinOcrProvider;
     let ocrCorpusItem = activeOcrProvider ? activeOcrProvider.id : ''; // truthy once an OCR provider covers this item
     let msAutoOcrSuppressed = false;
+    let customMdLoading = false;
+    let customMdError = '';
+    let customMdLastUrl = String((deepLink && deepLink.ocrMdUrl) || '').trim();
+    const deepLinkOcrMdUrl = customMdLastUrl;
+    const deepLinkOcrMdOffset = Number.isFinite(Number(deepLink && deepLink.ocrMdOffset))
+      ? Math.round(Number(deepLink.ocrMdOffset))
+      : 0;
+    let refOcrBookPromise = null;
+    const refOcrPageCache = new Map();
+    const scanGrayCache = new Map(); // pageIdx -> Promise<{ gray, width, height } | null>
     let ocrBook = null; // which pages (IIIF canvases) of the book have text
     let ocrBookLoading = false;
     let ocrBookError = null;
@@ -8632,6 +8663,8 @@
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="3" width="8.2" height="10.2" rx="1"/><path d="M10.4 5.2h2.4a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1H6.2a1 1 0 0 1-1-1v-.2"/></svg>';
     const ICO_OCR_TEXT =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="2.2" width="11.6" height="11.6" rx="1.4"/><path d="M5 5.6h6M5 8.2h6M5 10.8h3.8"/></svg>';
+    const ICO_MD_FILE =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.2h5.2l3.3 3.3v8.3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z"/><path d="M9.2 2.2v3.3h3.3"/><path d="M8 12V7.6M6.1 9.5 8 7.6l1.9 1.9"/></svg>';
     const ICO_COPY =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.2" y="5.2" width="8.2" height="8.6" rx="1.1"/><path d="M10.8 5.2V3.3a1 1 0 0 0-1-1H3.6a1 1 0 0 0-1 1v6.6a1 1 0 0 0 1 1h1.6"/></svg>';
     const ICO_SCRIPT =
@@ -8832,6 +8865,13 @@
                       </span>
                     </div>
                     <div class="doc-pane-hdr-right doc-ocr-hdr-right">
+                      <div class="doc-ocr-src-wrap" id="doc-ocr-src-wrap">
+                        <button type="button" class="doc-tool-btn doc-ocr-src-btn" id="doc-ocr-src-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="doc-ocr-src-pop" title="Load alternate OCR from a local .md file or URL" aria-label="Alternate OCR source">
+                          ${ICO_MD_FILE}<span class="doc-ribbon-label" id="doc-ocr-src-btn-label">Load .md</span><span class="btn-caret" aria-hidden="true">▾</span>
+                        </button>
+                        <div class="doc-ocr-src-pop is-hidden" id="doc-ocr-src-pop" role="dialog" aria-label="OCR text source"></div>
+                        <input type="file" id="doc-ocr-file-input" class="is-hidden" accept=".md,.markdown,.txt,text/markdown,text/plain" />
+                      </div>
                       <button type="button" class="doc-tool-btn doc-ocr-find-btn is-hidden" id="doc-ocr-find-toggle" aria-expanded="false" aria-controls="doc-ocr-search-wrap" title="Find: search OCR across this book" aria-label="Find in book">
                         <svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3" stroke-linecap="round"/></svg>
                         <span class="doc-ribbon-label">Find</span>
@@ -8963,6 +9003,11 @@
     const ocrMatchNextBtn = container.querySelector('#doc-ocr-match-next');
     const ocrResizerEl = container.querySelector('#doc-ocr-resizer');
     const ocrPaneEl = container.querySelector('#doc-ocr-pane');
+    const ocrSrcWrapEl = container.querySelector('#doc-ocr-src-wrap');
+    const ocrSrcBtn = container.querySelector('#doc-ocr-src-btn');
+    const ocrSrcBtnLabelEl = container.querySelector('#doc-ocr-src-btn-label');
+    const ocrSrcPopEl = container.querySelector('#doc-ocr-src-pop');
+    const ocrFileInputEl = container.querySelector('#doc-ocr-file-input');
     const ocrCopyBtn = container.querySelector('#doc-ocr-copy');
     const ocrScriptWrapEl = container.querySelector('#doc-script-wrap');
     const ocrScriptBtn = container.querySelector('#doc-script-btn');
@@ -8988,10 +9033,23 @@
     let ocrScriptReplace = false;
     const setScriptMenuOpen = (open) => {
       if (!ocrScriptPopEl || !ocrScriptBtn) return;
+      if (open && ocrSrcPopEl && !ocrSrcPopEl.classList.contains('is-hidden')) setOcrSrcMenuOpen(false);
       if (open && siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
       if (open && ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
       ocrScriptPopEl.classList.toggle('is-hidden', !open);
       ocrScriptBtn.setAttribute('aria-expanded', String(Boolean(open)));
+    };
+    let renderOcrSrcPopover = () => {};
+    const setOcrSrcMenuOpen = (open) => {
+      if (!ocrSrcPopEl || !ocrSrcBtn) return;
+      if (open) {
+        if (ocrScriptPopEl && !ocrScriptPopEl.classList.contains('is-hidden')) setScriptMenuOpen(false);
+        if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
+        if (ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
+        renderOcrSrcPopover();
+      }
+      ocrSrcPopEl.classList.toggle('is-hidden', !open);
+      ocrSrcBtn.setAttribute('aria-expanded', String(Boolean(open)));
     };
     const getOcrFontContext = () => {
       const cur = getItemById(itemId);
@@ -9433,6 +9491,17 @@
       const ocrReady = Boolean(
         ocrPaneOpen && ocrPageData && ocrPageCanvas === pageNum && mode === 'iiif'
       );
+      const activeCustomUrl =
+        customMdProvider &&
+        activeOcrProvider === customMdProvider &&
+        customMdProvider.kind === 'url' &&
+        customMdProvider.url
+          ? customMdProvider.url
+          : '';
+      const activeCustomOffset =
+        activeCustomUrl && typeof customMdProvider.getPageOffset === 'function'
+          ? customMdProvider.getPageOffset()
+          : 0;
       return buildDocumentPermalinkQs({
         itemId,
         mode: mode === 'iiif' ? 'iiif' : 'pdf',
@@ -9444,6 +9513,8 @@
         rotation: pageRotations.get(activeIdx) || 0,
         ocrLineIdx: ocrReady ? getSelectedOcrLineIdx() : -1,
         ocrSel: ocrReady && activeOcrCharSel ? activeOcrCharSel : null,
+        ocrMdUrl: activeCustomUrl,
+        ocrMdOffset: activeCustomOffset,
       });
     };
 
@@ -12285,6 +12356,11 @@
           setScriptMenuOpen(false);
         }
       }
+      if (ocrSrcPopEl && !ocrSrcPopEl.classList.contains('is-hidden')) {
+        if (!e.target.closest || !e.target.closest('.doc-ocr-src-wrap')) {
+          setOcrSrcMenuOpen(false);
+        }
+      }
     };
     document.addEventListener('click', onDocOutsideClick);
 
@@ -12335,9 +12411,13 @@
       rawMsOcrBtn.addEventListener('click', () => {
         msAutoOcrSuppressed = false;
         setMoreMenuOpen(false);
-        syncOcrToggle();
-        ensureOcrBook();
-        setOcrPaneOpen(true, false);
+        if (builtinOcrProvider) {
+          activateOcrProvider(builtinOcrProvider, { openPane: true });
+        } else {
+          syncOcrToggle();
+          ensureOcrBook();
+          setOcrPaneOpen(true, false);
+        }
       });
     }
 
@@ -13619,6 +13699,7 @@
         setSurfaceAspect(imgEl.naturalWidth, imgEl.naturalHeight);
         renderAnnotations();
         syncOcrFontSize();
+        onScanImageReadyForCustomOcr(idx, imgEl);
         if (pendingOcrRestore && pendingOcrRestore.page === idx + 1 && ocrPageCanvas === idx + 1 && ocrPageData) {
           const restore = pendingOcrRestore;
           pendingOcrRestore = null;
@@ -15119,34 +15200,68 @@
       return P.findOcrLineAt(ocrPageData, (pt.nx / 1000) * ocrPageData.width, (pt.ny / 1000) * ocrPageData.height);
     };
 
+    const syncOcrSourceControl = () => {
+      if (!ocrSrcWrapEl || !ocrSrcBtn) return;
+      const showSrc = Boolean(MarkdownOcr && mode === 'iiif' && ocrPaneOpen);
+      ocrSrcWrapEl.classList.toggle('is-hidden', !showSrc);
+      if (!showSrc) {
+        setOcrSrcMenuOpen(false);
+        return;
+      }
+      const isCustomActive = Boolean(customMdProvider && activeOcrProvider === customMdProvider);
+      ocrSrcBtn.classList.toggle('is-active', isCustomActive);
+      if (ocrSrcBtnLabelEl) {
+        ocrSrcBtnLabelEl.textContent = isCustomActive
+          ? '.md'
+          : customMdProvider
+            ? 'Built-in'
+            : 'Load .md';
+      }
+      ocrSrcBtn.title = isCustomActive
+        ? `Alternate OCR active (${customMdProvider.sourceLabel}): switch source, offset, or load another .md`
+        : customMdProvider
+          ? 'Switch between built-in OCR and loaded .md file'
+          : 'Load alternate OCR from a local .md file or URL';
+      if (ocrSrcPopEl && !ocrSrcPopEl.classList.contains('is-hidden')) {
+        renderOcrSrcPopover();
+      }
+    };
+
     const syncOcrToggle = () => {
-      const available = Boolean(ocrCorpusItem) && mode === 'iiif' && !msAutoOcrSuppressed;
+      const canUseOcrPane = mode === 'iiif' && (Boolean(ocrCorpusItem) || Boolean(MarkdownOcr));
+      const hasActiveOcr = Boolean(ocrCorpusItem) && mode === 'iiif' && !msAutoOcrSuppressed;
       const pageInfo = ocrBook ? ocrBook.pagesByCanvas.get(activeIdx + 1) : null;
-      const pageHasText = !ocrBook || Boolean(pageInfo && pageInfo.lines > 0);
-      // Kept in the layout (invisible) when unavailable, so the toolbar never shifts
-      ocrToggleBtn.classList.toggle('is-unavailable', !available);
+      const pageHasText = hasActiveOcr && (!ocrBook || Boolean(pageInfo && pageInfo.lines > 0));
+      // Kept in the layout (invisible) when unavailable (e.g. PDF mode), so the toolbar never shifts
+      ocrToggleBtn.classList.toggle('is-unavailable', !canUseOcrPane);
       const ocrGroupEl = container.querySelector('.doc-bar-ocr-group');
-      if (ocrGroupEl) ocrGroupEl.classList.toggle('is-unavailable', !available);
+      if (ocrGroupEl) ocrGroupEl.classList.toggle('is-unavailable', !canUseOcrPane);
       const toolsSepEl = container.querySelector('.doc-tools-sep');
-      if (toolsSepEl) toolsSepEl.classList.toggle('is-unavailable', !available);
-      ocrToggleBtn.setAttribute('aria-hidden', String(!available));
-      ocrToggleBtn.tabIndex = available ? 0 : -1;
-      ocrToggleBtn.classList.toggle('is-active', available && ocrPaneOpen);
-      ocrToggleBtn.setAttribute('aria-pressed', String(available && ocrPaneOpen));
-      ocrToggleBtn.classList.toggle('is-dim', available && !ocrPaneOpen && !pageHasText);
+      if (toolsSepEl) toolsSepEl.classList.toggle('is-unavailable', !canUseOcrPane);
+      ocrToggleBtn.setAttribute('aria-hidden', String(!canUseOcrPane));
+      ocrToggleBtn.tabIndex = canUseOcrPane ? 0 : -1;
+      ocrToggleBtn.classList.toggle('is-active', canUseOcrPane && ocrPaneOpen);
+      ocrToggleBtn.setAttribute('aria-pressed', String(canUseOcrPane && ocrPaneOpen));
+      ocrToggleBtn.classList.toggle('is-dim', canUseOcrPane && !ocrPaneOpen && !pageHasText);
       ocrToggleBtn.title = ocrPaneOpen
         ? 'Hide OCR text'
-        : pageHasText
-          ? 'OCR text: view text beside scan'
-          : 'OCR text: no text on this page';
-      if (ocrCopyBtn) ocrCopyBtn.classList.toggle('is-hidden', !(available && ocrPaneOpen));
+        : hasActiveOcr
+          ? pageHasText
+            ? 'OCR text: view text beside scan'
+            : 'OCR text: no text on this page'
+          : 'OCR text: load a local .md file or URL';
+      if (ocrCopyBtn) ocrCopyBtn.classList.toggle('is-hidden', !(hasActiveOcr && ocrPaneOpen));
+      syncOcrSourceControl();
       syncOcrScriptControl();
       syncOcrFontControl();
-      if (ocrFindToggleBtn) ocrFindToggleBtn.classList.toggle('is-hidden', !available);
-      if (!available && ocrSearchOpen) setOcrSearchOpen(false);
-      if (ocrSearchWrapEl) ocrSearchWrapEl.classList.toggle('is-hidden', !(available && ocrSearchOpen));
+      if (ocrFindToggleBtn) ocrFindToggleBtn.classList.toggle('is-hidden', !hasActiveOcr);
+      if (!hasActiveOcr && ocrSearchOpen) setOcrSearchOpen(false);
+      if (ocrSearchWrapEl) ocrSearchWrapEl.classList.toggle('is-hidden', !(hasActiveOcr && ocrSearchOpen));
       if (rawMsOcrBtn) {
-        rawMsOcrBtn.classList.toggle('is-hidden', !(Boolean(ocrCorpusItem) && mode === 'iiif' && msAutoOcrSuppressed));
+        rawMsOcrBtn.classList.toggle(
+          'is-hidden',
+          !(Boolean(builtinOcrProvider) && mode === 'iiif' && msAutoOcrSuppressed && activeOcrProvider !== customMdProvider)
+        );
       }
       syncMoreWrapVisibility();
     };
@@ -15917,6 +16032,22 @@
 
     const syncOcrFilterBar = () => {
       if (!ocrFilterBarEl) return;
+      const isCustomMd = Boolean(customMdProvider && activeOcrProvider === customMdProvider);
+      if (isCustomMd) {
+        const hasLines = Boolean(ocrPageData && ocrPageData.lines && ocrPageData.lines.length > 0);
+        const modeText = hasLines
+          ? formatCustomAlignStatus(ocrPageData)
+          : `No text on p. ${activeIdx + 1}`;
+        const label = customMdProvider.shortLabel || 'Custom .md';
+        const off = customMdProvider.getPageOffset();
+        const offNote = !customMdProvider.isSinglePage() && off !== 0 ? ` · offset ${off > 0 ? `+${off}` : off}` : '';
+        ocrFilterBarEl.innerHTML = `
+          <span class="doc-ocr-filter-msg" title="${escapeHtml(`${customMdProvider.sourceLabel} (${modeText})`)}">${escapeHtml(`${label} · ${modeText}${offNote}`)}</span>
+          <button type="button" class="doc-ocr-filter-btn" data-ocr-action="open-src" title="Switch OCR source, adjust page offset, or load another .md file">Source</button>
+        `;
+        ocrFilterBarEl.classList.remove('is-hidden');
+        return;
+      }
       const stats = ocrPageFilterStats;
       if (!stats || (stats.hiddenLines === 0 && stats.trimmedLines === 0)) {
         ocrFilterBarEl.classList.add('is-hidden');
@@ -16000,6 +16131,41 @@
       return out;
     };
 
+    const formatOcrLineHtml = (line, displayText, ranges) => {
+      if (!line || !line.cells || !line.cells.length) {
+        return formatOcrLineWithSearch(displayText, ranges);
+      }
+      // Split displayText by `\t` to preserve cell alignment while mapping UTF-16 search ranges
+      const rawCells = String(displayText || '').split('\t');
+      const cellCount = line.cells.length;
+      let offset = 0;
+      let out = '';
+      for (let c = 0; c < cellCount; c++) {
+        const cellMeta = line.cells[c] || {};
+        const cellText = c < rawCells.length ? rawCells[c] : '';
+        const cellStart = offset;
+        const cellEnd = cellStart + cellText.length;
+        let subRanges = null;
+        if (ranges && ranges.length) {
+          for (let r = 0; r < ranges.length; r++) {
+            const rs = Math.max(cellStart, ranges[r][0]);
+            const re = Math.min(cellEnd, ranges[r][1]);
+            if (re > rs) {
+              if (!subRanges) subRanges = [];
+              subRanges.push([rs - cellStart, re - cellStart]);
+            }
+          }
+        }
+        const spanStyle =
+          cellMeta.colspan && cellMeta.colspan > 1 ? ` style="grid-column: span ${cellMeta.colspan}"` : '';
+        const cellClass = `ocr-td${cellMeta.isHeader ? ' is-th' : ''}`;
+        const sepHtml = c < cellCount - 1 ? '<span class="ocr-cell-tab">\t</span>' : '';
+        out += `<span class="${cellClass}"${spanStyle}>${formatOcrLineWithSearch(cellText, subRanges)}${sepHtml}</span>`;
+        offset = cellEnd + 1; // +1 for `\t`
+      }
+      return out;
+    };
+
     const applyOcrSearchHighlightsToPage = (autoFocusFirst = false) => {
       if (!ocrPageData || !ocrLinesEl) return;
       // If a query matches only in raw auto-OCR lines (not in the cleaned subset),
@@ -16017,6 +16183,7 @@
           }
         }
       }
+      const effScript = getEffectiveOcrScriptMode(ocrPageData);
       const hitInfo = activeHighlightQuery
         ? P.findOcrLineMatchRanges(ocrPageData.lines, activeHighlightQuery)
         : { byLineId: new Map(), firstLineId: '', hitCount: 0 };
@@ -16028,9 +16195,19 @@
         const lid = el.dataset.line || '';
         const ln = lineById.get(lid);
         if (!ln) return;
-        const ranges = hitInfo.byLineId.get(lid) || null;
+        const translit =
+          effScript !== 'orig' && ScriptTranslit
+            ? ScriptTranslit.transliterateText(ln.text, effScript)
+            : '';
+        const hasTranslit = Boolean(translit && translit !== ln.text);
+        const displayText = hasTranslit && ocrScriptReplace ? translit : ln.text;
+        const ranges =
+          hasTranslit && ocrScriptReplace && activeHighlightQuery
+            ? P.findOcrLineMatchRanges([{ id: ln.id, text: displayText }], activeHighlightQuery).byLineId.get(ln.id) ||
+              null
+            : hitInfo.byLineId.get(lid) || null;
         el.classList.toggle('has-search-hit', Boolean(ranges && ranges.length));
-        el.innerHTML = formatOcrLineWithSearch(ln.text, ranges);
+        el.innerHTML = formatOcrLineHtml(ln, displayText, ranges);
       });
       if (
         autoFocusFirst &&
@@ -16111,17 +16288,26 @@
             hasTranslit && ocrScriptReplace && ocrSearchQuery
               ? P.findOcrLineMatchRanges([{ id: line.id, text: displayText }], ocrSearchQuery).byLineId.get(line.id) || null
               : searchHits.byLineId.get(line.id) || null;
-          html += `<span class="ocr-line${showInterlinear ? ' has-translit' : ''}${
-            line.uncertain ? ' is-uncertain' : ''
-          }${ranges && ranges.length ? ' has-search-hit' : ''}" data-line="${escapeHtml(line.id)}"${
+          const tableAttr =
+            line.cells && line.cells.length
+              ? ` style="--ocr-cols: ${Math.max(1, Number(line.maxCols) || line.cells.length)}"`
+              : '';
+          html += `<span class="ocr-line${line.cells && line.cells.length ? ' ocr-table-row' : ''}${
+            showInterlinear ? ' has-translit' : ''
+          }${line.uncertain ? ' is-uncertain' : ''}${
+            ranges && ranges.length ? ' has-search-hit' : ''
+          }" data-line="${escapeHtml(line.id)}"${
             line.src ? ` data-ocr-src="${escapeHtml(line.src)}"` : ''
-          } title="${escapeHtml(tip)}">${formatOcrLineWithSearch(
+          }${tableAttr} title="${escapeHtml(tip)}">${formatOcrLineHtml(
+            line,
             displayText,
             ranges
           )}</span>`;
           if (showInterlinear) {
             const langAttr = effScript === 'ml' ? 'ml' : 'und-Latn';
-            html += `<span class="ocr-line-translit" lang="${langAttr}">${escapeHtml(translit)}</span>`;
+            html += `<span class="ocr-line-translit" lang="${langAttr}">${escapeHtml(
+              translit.replace(/\t/g, ' · ')
+            )}</span>`;
           }
         }
         html += '</div>';
@@ -16317,10 +16503,489 @@
       );
     };
 
+    // ---- Custom Markdown (.md) alternate OCR loader & 3-tier scan alignment ----
+
+    const formatCustomAlignStatus = (pageData) => {
+      if (!pageData || !pageData.alignMode) return 'Aligned to scan';
+      const st = pageData.alignStats || {};
+      if (pageData.alignMode === 'ocr-boxes') {
+        return st.total
+          ? `Aligned to scan boxes (${st.matched}/${st.total})`
+          : 'Aligned to scan boxes';
+      }
+      if (pageData.alignMode === 'scan-lines') {
+        const colTag = st.layout === 'two-column' ? ', 2-col' : '';
+        return st.bands
+          ? `Aligned to scan lines (${st.bands} bands${colTag})`
+          : 'Aligned to scan lines';
+      }
+      return 'Proportional alignment';
+    };
+
+    const loadScanGrayForPage = (pageIdx) => {
+      if (pageIdx < 0 || pageIdx >= pageBases.length) return Promise.resolve(null);
+      if (scanGrayCache.has(pageIdx)) return scanGrayCache.get(pageIdx);
+      const pageObj = pageBases[pageIdx];
+      if (!pageObj) return Promise.resolve(null);
+      const url = iiifUrlForPage(pageObj, 640);
+      if (!url) return Promise.resolve(null);
+      const prom = new Promise((resolve) => {
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.decoding = 'async';
+        img.onload = () => {
+          try {
+            const natW = img.naturalWidth || 0;
+            const natH = img.naturalHeight || 0;
+            if (natW < 32 || natH < 32) {
+              resolve(null);
+              return;
+            }
+            const maxW = 640;
+            const scale = natW > maxW ? maxW / natW : 1;
+            const w = Math.max(32, Math.round(natW * scale));
+            const h = Math.max(32, Math.round(natH * scale));
+            const cv = document.createElement('canvas');
+            cv.width = w;
+            cv.height = h;
+            const ctx = cv.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0, w, h);
+            const rgba = ctx.getImageData(0, 0, w, h).data;
+            const gray = new Uint8ClampedArray(w * h);
+            for (let i = 0, j = 0; i < gray.length; i++, j += 4) {
+              gray[i] = (rgba[j] * 77 + rgba[j + 1] * 150 + rgba[j + 2] * 29) >> 8;
+            }
+            resolve({ gray, width: w, height: h, naturalWidth: natW, naturalHeight: natH });
+          } catch (_) {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = url;
+      });
+      scanGrayCache.set(pageIdx, prom);
+      if (scanGrayCache.size > 24) {
+        scanGrayCache.delete(scanGrayCache.keys().next().value);
+      }
+      return prom;
+    };
+
+    const getReferenceOcrPageForAlignment = async (canvas) => {
+      if (!builtinOcrProvider) return null;
+      const num = Number(canvas);
+      if (refOcrPageCache.has(num)) return refOcrPageCache.get(num);
+      const run = (async () => {
+        if (!refOcrBookPromise) {
+          refOcrBookPromise = builtinOcrProvider.loadBook().catch(() => null);
+        }
+        const refBook = await refOcrBookPromise;
+        if (!refBook || !refBook.pagesByCanvas) return null;
+        const pageInfo = refBook.pagesByCanvas.get(num);
+        if (!pageInfo || pageInfo.lines <= 0) return null;
+        const refPage = await builtinOcrProvider.loadPage(num, pageInfo.id).catch(() => null);
+        if (
+          !refPage ||
+          !(refPage.width > 0) ||
+          !(refPage.height > 0) ||
+          !Array.isArray(refPage.lines) ||
+          !refPage.lines.some((l) => l && l.bbox)
+        ) {
+          return null;
+        }
+        return refPage;
+      })();
+      refOcrPageCache.set(num, run);
+      if (refOcrPageCache.size > 48) {
+        refOcrPageCache.delete(refOcrPageCache.keys().next().value);
+      }
+      return run;
+    };
+
+    const getScanInfoForAlignment = async (canvas, opts) => {
+      const idx = Number(canvas) - 1;
+      const pageObj = idx >= 0 && idx < pageBases.length ? pageBases[idx] : null;
+      let scanWidth = 0;
+      let scanHeight = 0;
+      if (displayedIdx === idx && zoomImg && zoomImg.complete && zoomImg.naturalWidth > 0) {
+        scanWidth = zoomImg.naturalWidth;
+        scanHeight = zoomImg.naturalHeight;
+      } else if (pageObj && typeof pageObj === 'object' && pageObj.width > 0 && pageObj.height > 0) {
+        scanWidth = Number(pageObj.width);
+        scanHeight = Number(pageObj.height);
+      }
+      let scanBands = null;
+      if (opts && opts.needBands && MarkdownOcr) {
+        const grayData = await loadScanGrayForPage(idx);
+        if (grayData) {
+          if (!scanWidth || !scanHeight) {
+            scanWidth = grayData.naturalWidth || grayData.width;
+            scanHeight = grayData.naturalHeight || grayData.height;
+          }
+          scanBands = MarkdownOcr.detectScanTextBandsFromGray(
+            grayData.gray,
+            grayData.width,
+            grayData.height,
+            { excludeRects: opts.excludeRects || [] }
+          );
+        }
+      }
+      if (!scanWidth || !scanHeight) {
+        scanWidth = 1000;
+        scanHeight = aspectH || 1414;
+      }
+      return { scanWidth, scanHeight, scanBands };
+    };
+
+    const onScanImageReadyForCustomOcr = (idx, imgEl) => {
+      if (
+        destroyed ||
+        !customMdProvider ||
+        activeOcrProvider !== customMdProvider ||
+        !ocrPaneOpen ||
+        ocrPageCanvas !== idx + 1 ||
+        !ocrPageData ||
+        !imgEl ||
+        !(imgEl.naturalWidth > 0)
+      ) {
+        return;
+      }
+      const needUpgrade =
+        ocrPageData.alignMode === 'proportional' ||
+        Math.abs((ocrPageData.height / Math.max(1, ocrPageData.width)) - imgEl.naturalHeight / imgEl.naturalWidth) >
+          0.025;
+      if (!needUpgrade) return;
+      customMdProvider.invalidateAlignment(idx + 1);
+      const canvas = idx + 1;
+      const mySeq = ++ocrLoadSeq;
+      customMdProvider.loadPage(canvas).then(
+        (data) => {
+          if (destroyed || mySeq !== ocrLoadSeq || activeOcrProvider !== customMdProvider || ocrPageCanvas !== canvas) {
+            return;
+          }
+          if (data && data.lines && data.lines.length > 0) {
+            renderOcrPage(data, canvas, { preserveSelection: true, preserveScroll: true });
+          }
+        },
+        () => {}
+      );
+    };
+
+    const renderOcrCustomLoader = () => {
+      endOcrLoading();
+      hideCharPopover();
+      clearOcrLineState();
+      setOcrAlignPads(0, 0);
+      ocrPageData = null;
+      ocrPageRawData = null;
+      ocrPageFilterStats = null;
+      syncOcrFilterBar();
+      ocrPageCanvas = activeIdx + 1;
+      ocrCopyBtn.disabled = true;
+      syncOcrSourceControl();
+      syncOcrScriptControl();
+      syncOcrFontControl();
+      const statusHtml = customMdLoading
+        ? '<p class="doc-ocr-custom-status">Loading Markdown OCR…</p>'
+        : customMdError
+          ? `<p class="doc-ocr-custom-err" role="alert">${escapeHtml(customMdError)}</p>`
+          : '';
+      const rawBtnHtml =
+        builtinOcrProvider && msAutoOcrSuppressed
+          ? `<p class="doc-ocr-note-actions"><button type="button" class="doc-tool-btn" data-ocr-action="show-raw-ms">View hidden auto-OCR</button></p>`
+          : '';
+      ocrLinesEl.innerHTML = `
+        <div class="doc-ocr-custom-empty">
+          <p class="doc-ocr-note-lead">Load alternate OCR (.md)</p>
+          <p class="doc-ocr-custom-desc">Choose a local Markdown file, drop one onto this pane, or paste a URL (including GitHub file links). Lines are aligned to the scan automatically.</p>
+          <div class="doc-ocr-dropzone" data-ocr-action="pick-md-file" role="button" tabindex="0">
+            ${ICO_MD_FILE}
+            <span>Choose a .md file or drop it here</span>
+          </div>
+          <form class="doc-ocr-url-form" data-ocr-url-form="inline">
+            <input type="url" class="doc-ocr-url-input" placeholder="https://…/book.md" value="${escapeHtml(customMdLastUrl)}" aria-label="Markdown OCR URL" />
+            <button type="submit" class="doc-tool-btn doc-ocr-url-submit"${customMdLoading ? ' disabled' : ''}>${customMdLoading ? 'Loading…' : 'Load'}</button>
+          </form>
+          ${statusHtml}
+          ${rawBtnHtml}
+        </div>
+      `;
+      ocrScrollEl.scrollTop = 0;
+      renderAnnotations();
+    };
+
+    const activateOcrProvider = (nextProvider, opts) => {
+      const cfg = opts || {};
+      if (nextProvider && nextProvider.isCustomMarkdown) {
+        ocrBookFullTextCache.delete(nextProvider.id);
+      }
+      activeOcrProvider = nextProvider || null;
+      ocrCorpusItem = activeOcrProvider ? activeOcrProvider.id : '';
+      ocrBook = null;
+      ocrBookLoading = false;
+      ocrBookError = null;
+      ocrPageData = null;
+      ocrPageRawData = null;
+      ocrPageFilterStats = null;
+      ocrPageCanvas = 0;
+      ocrShowRaw = false;
+      clearOcrLineState();
+      if (ocrSearchQuery) {
+        ocrSearchResult = { matches: [], totalHits: 0 };
+        ocrSearchState = 'idle';
+      }
+      if (activeOcrProvider) {
+        updateModalOcrSourceCell(itemId, {
+          providerLabel: activeOcrProvider.sourceLabel,
+          corpusId: activeOcrProvider.sourceLabel === 'Gpura Corpus' ? ocrCorpusItem : '',
+        });
+      }
+      syncThumbOcrBadges();
+      syncOcrToggle();
+      if (cfg.openPane && !ocrPaneOpen) {
+        setOcrPaneOpen(true, false);
+      } else if (ocrPaneOpen) {
+        syncOcrPage();
+      }
+      if (ocrSearchQuery && activeOcrProvider) {
+        runOcrBookSearch(ocrSearchQuery, { jumpIfOffMatch: false });
+      }
+      if (viewerMounted && !destroyed) syncLiveViewerUrl({ push: false });
+      if (ocrSrcPopEl && !ocrSrcPopEl.classList.contains('is-hidden')) {
+        renderOcrSrcPopover();
+      }
+    };
+
+    const loadCustomMarkdownFromText = (rawText, meta) => {
+      if (!MarkdownOcr) return;
+      const m = meta || {};
+      const parsed = MarkdownOcr.parseMarkdownOcr(rawText, {
+        fileName: m.fileName || '',
+        matchSlug: itemSlug || '',
+        matchTitle: itemTitle || '',
+      });
+      const firstBook = parsed.books && parsed.books[parsed.defaultBookIdx || 0];
+      if (!firstBook || firstBook.totalLineCount === 0) {
+        customMdError = 'That Markdown file contains no readable text lines.';
+        if (!activeOcrProvider && ocrPaneOpen) renderOcrCustomLoader();
+        renderOcrSrcPopover();
+        return;
+      }
+      customMdError = '';
+      customMdLoading = false;
+      const curCanvas = activeIdx + 1;
+      customMdProvider = MarkdownOcr.createMarkdownOcrProvider(parsed, {
+        kind: m.kind || 'file',
+        fileName: m.fileName || '',
+        url: m.url || '',
+        pageOffset: Number.isFinite(Number(m.pageOffset)) ? Math.round(Number(m.pageOffset)) : 0,
+        singlePageCanvas: curCanvas,
+        getReferenceOcrPage: getReferenceOcrPageForAlignment,
+        getScanInfo: getScanInfoForAlignment,
+      });
+      msAutoOcrSuppressed = false;
+      setOcrSrcMenuOpen(false);
+      activateOcrProvider(customMdProvider, { openPane: m.openPane !== false });
+      const b = customMdProvider.getActiveBook();
+      const pgSummary = b.isSinglePage
+        ? `page ${curCanvas}`
+        : `${b.nonEmptyPageCount} ${b.nonEmptyPageCount === 1 ? 'page' : 'pages'}`;
+      if (!m.silent) {
+        showViewerToast(`Loaded ${customMdProvider.shortLabel} (${pgSummary})`);
+      }
+    };
+
+    const loadCustomMarkdownFromFile = (file) => {
+      if (!file || !MarkdownOcr) return;
+      customMdLoading = true;
+      customMdError = '';
+      if (!activeOcrProvider && ocrPaneOpen) renderOcrCustomLoader();
+      renderOcrSrcPopover();
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (destroyed) return;
+        customMdLoading = false;
+        loadCustomMarkdownFromText(String(reader.result || ''), {
+          kind: 'file',
+          fileName: file.name || 'custom.md',
+          openPane: true,
+        });
+      };
+      reader.onerror = () => {
+        if (destroyed) return;
+        customMdLoading = false;
+        customMdError = `Could not read local file "${file.name || 'file'}".`;
+        if (!activeOcrProvider && ocrPaneOpen) renderOcrCustomLoader();
+        renderOcrSrcPopover();
+      };
+      reader.readAsText(file, 'utf-8');
+    };
+
+    const loadCustomMarkdownFromUrl = async (rawUrl, opts) => {
+      if (!MarkdownOcr) return;
+      const cfg = opts || {};
+      const norm = MarkdownOcr.normalizeMarkdownUrl(rawUrl);
+      customMdLastUrl = String(rawUrl || '').trim();
+      if (norm.error) {
+        customMdError = norm.error;
+        if (!activeOcrProvider && ocrPaneOpen) renderOcrCustomLoader();
+        renderOcrSrcPopover();
+        return;
+      }
+      customMdLoading = true;
+      customMdError = '';
+      if (!activeOcrProvider && ocrPaneOpen) renderOcrCustomLoader();
+      renderOcrSrcPopover();
+      try {
+        const resp = await fetch(norm.url, { mode: 'cors' });
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status} ${resp.statusText || ''}`.trim());
+        }
+        const text = await resp.text();
+        if (destroyed) return;
+        customMdLoading = false;
+        loadCustomMarkdownFromText(text, {
+          kind: 'url',
+          fileName: norm.label,
+          url: norm.url,
+          pageOffset: cfg.pageOffset || 0,
+          openPane: cfg.openPane !== false,
+          silent: Boolean(cfg.silent),
+        });
+      } catch (err) {
+        if (destroyed) return;
+        customMdLoading = false;
+        const msg = (err && err.message) || 'Network error';
+        customMdError = /failed to fetch|networkerror|load failed/i.test(msg)
+          ? 'Could not fetch URL (check CORS access or use a raw GitHub link).'
+          : `Could not load URL (${msg}).`;
+        if (cfg.openPane && !ocrPaneOpen) setOcrPaneOpen(true, false);
+        if (!activeOcrProvider && ocrPaneOpen) renderOcrCustomLoader();
+        renderOcrSrcPopover();
+      }
+    };
+
+    const removeCustomMarkdown = () => {
+      customMdProvider = null;
+      customMdError = '';
+      customMdLoading = false;
+      setOcrSrcMenuOpen(false);
+      if (builtinOcrProvider && !msAutoOcrSuppressed) {
+        activateOcrProvider(builtinOcrProvider, { openPane: ocrPaneOpen });
+      } else {
+        activateOcrProvider(null, { openPane: ocrPaneOpen });
+        if (ocrPaneOpen) renderOcrCustomLoader();
+      }
+      showViewerToast('Alternate OCR removed');
+    };
+
+    renderOcrSrcPopover = () => {
+      if (!ocrSrcPopEl) return;
+      const hasBuiltin = Boolean(builtinOcrProvider);
+      const hasCustom = Boolean(customMdProvider);
+      const isCustomActive = Boolean(hasCustom && activeOcrProvider === customMdProvider);
+      const parts = [];
+
+      if (hasBuiltin || hasCustom) {
+        parts.push('<div class="doc-ocr-src-sec-title">Active source</div>');
+        parts.push('<div role="radiogroup" aria-label="OCR text source">');
+        if (hasBuiltin) {
+          const on = !isCustomActive && !msAutoOcrSuppressed;
+          parts.push(
+            `<button type="button" class="doc-more-item${on ? ' is-active' : ''}" role="radio" aria-checked="${on}" data-ocr-src-pick="builtin">${escapeHtml(builtinOcrProvider.sourceLabel || 'Built-in OCR')}</button>`
+          );
+        }
+        if (hasCustom) {
+          parts.push(`
+            <div class="doc-ocr-src-custom-row">
+              <button type="button" class="doc-more-item${isCustomActive ? ' is-active' : ''}" role="radio" aria-checked="${isCustomActive}" data-ocr-src-pick="custom" title="${escapeHtml(customMdProvider.sourceLabel)}">${escapeHtml(customMdProvider.shortLabel)}</button>
+              <button type="button" class="doc-ocr-src-rm" data-ocr-src-action="remove" title="Remove alternate .md OCR" aria-label="Remove alternate .md OCR">×</button>
+            </div>
+          `);
+        }
+        parts.push('</div>');
+      }
+
+      if (isCustomActive) {
+        const books = customMdProvider.books || [];
+        if (books.length > 1) {
+          const selIdx = customMdProvider.getActiveBookIdx();
+          const optsHtml = books
+            .map(
+              (b, idx) =>
+                `<option value="${idx}"${idx === selIdx ? ' selected' : ''}>${escapeHtml(b.title)} (${b.nonEmptyPageCount} pp.)</option>`
+            )
+            .join('');
+          parts.push(`
+            <div class="doc-script-sep" role="separator"></div>
+            <label class="doc-ocr-src-field">
+              <span>Book in file</span>
+              <select class="doc-ocr-src-select" data-ocr-src-action="book">${optsHtml}</select>
+            </label>
+          `);
+        }
+        parts.push('<div class="doc-script-sep" role="separator"></div>');
+        if (customMdProvider.isSinglePage()) {
+          const pinned = customMdProvider.getSinglePageCanvas();
+          const cur = activeIdx + 1;
+          parts.push(`
+            <div class="doc-ocr-src-offset">
+              <span class="doc-ocr-src-meta">Single-page text on p. ${pinned}</span>
+              ${
+                pinned !== cur
+                  ? `<button type="button" class="doc-tool-btn doc-ocr-src-mini" data-ocr-src-action="pin-here">Move to p. ${cur}</button>`
+                  : ''
+              }
+            </div>
+          `);
+        } else {
+          const off = customMdProvider.getPageOffset();
+          const offStr = off > 0 ? `+${off}` : String(off);
+          const cur = activeIdx + 1;
+          parts.push(`
+            <div class="doc-ocr-src-offset">
+              <span class="doc-ocr-src-meta">Page offset</span>
+              <span class="doc-ocr-src-step">
+                <button type="button" class="doc-tool-btn doc-ocr-src-step-btn" data-ocr-src-action="off-dec" title="Shift Markdown pages 1 earlier">−</button>
+                <span class="doc-ocr-src-off-val">${escapeHtml(offStr)}</span>
+                <button type="button" class="doc-tool-btn doc-ocr-src-step-btn" data-ocr-src-action="off-inc" title="Shift Markdown pages 1 later">+</button>
+                <button type="button" class="doc-tool-btn doc-ocr-src-mini" data-ocr-src-action="off-here" title="Align Markdown Page 1 with current scan page (p. ${cur})">${off === cur - 1 && cur > 1 ? 'Reset 0' : `p.1 → ${cur}`}</button>
+              </span>
+            </div>
+          `);
+        }
+        if (ocrPageData && ocrPageData.alignMode) {
+          parts.push(
+            `<div class="doc-ocr-src-align-note">${escapeHtml(formatCustomAlignStatus(ocrPageData))}</div>`
+          );
+        }
+      }
+
+      if (parts.length) {
+        parts.push('<div class="doc-script-sep" role="separator"></div>');
+      }
+      parts.push(`
+        <div class="doc-ocr-src-sec-title">${hasCustom ? 'Load another .md file' : 'Load alternate OCR (.md)'}</div>
+        <button type="button" class="doc-more-item doc-ocr-src-file-btn" data-ocr-src-action="pick-file">
+          ${ICO_MD_FILE}<span>Choose local .md file…</span>
+        </button>
+        <form class="doc-ocr-url-form doc-ocr-src-url-form" data-ocr-url-form="pop">
+          <input type="url" class="doc-ocr-url-input" placeholder="https://…/book.md" value="${escapeHtml(customMdLastUrl)}" aria-label="Markdown OCR URL" />
+          <button type="submit" class="doc-tool-btn doc-ocr-url-submit"${customMdLoading ? ' disabled' : ''}>${customMdLoading ? '…' : 'Load'}</button>
+        </form>
+        <div class="doc-ocr-src-hint">Supports GitHub file URLs or drag-and-drop onto the OCR pane.</div>
+        ${customMdError ? `<div class="doc-ocr-custom-err" role="alert">${escapeHtml(customMdError)}</div>` : ''}
+      `);
+      ocrSrcPopEl.innerHTML = parts.join('');
+    };
+
     // Brings the pane in line with the page being viewed (called on every page change)
     const syncOcrPage = () => {
       syncOcrToggle();
-      if (!ocrPaneOpen || mode !== 'iiif' || !activeOcrProvider) return;
+      if (!ocrPaneOpen || mode !== 'iiif') return;
+      if (!activeOcrProvider || (msAutoOcrSuppressed && activeOcrProvider !== customMdProvider)) {
+        renderOcrCustomLoader();
+        return;
+      }
       const canvas = activeIdx + 1;
       const mySeq = ++ocrLoadSeq;
       syncOcrNav(canvas);
@@ -16369,10 +17034,11 @@
     };
 
     const setOcrPaneOpen = (open, persist) => {
-      if (persist) {
+      const hasActiveOcr = Boolean(ocrCorpusItem) && !msAutoOcrSuppressed;
+      if (persist && hasActiveOcr) {
         safeWriteStorage(STORAGE_KEY_OCR_PANE, open ? '1' : '0');
       }
-      const next = Boolean(open) && Boolean(ocrCorpusItem) && mode === 'iiif';
+      const next = Boolean(open) && mode === 'iiif' && (Boolean(ocrCorpusItem) || Boolean(MarkdownOcr));
       if (next !== ocrPaneOpen) {
         // Keep the same spot of the page centred while the scan area changes width
         const vp = pendingViewport ? null : getViewportCenterNorm();
@@ -16467,34 +17133,57 @@
 
     const initOcrTextPane = () => {
       if (!hasIiif) return;
-      if (activeOcrProvider) {
-        ocrCorpusItem = activeOcrProvider.id;
-        msAutoOcrSuppressed = Boolean(
-          suppressAutoOcr && isAutoOcrProvider() && !deepLinkHasOcrAnns && !initialOcrHighlight
-        );
-        updateModalOcrSourceCell(itemId, {
-          providerLabel: msAutoOcrSuppressed
-            ? `${activeOcrProvider.sourceLabel} (hidden by default)`
-            : activeOcrProvider.sourceLabel,
-          corpusId: activeOcrProvider.sourceLabel === 'Gpura Corpus' ? ocrCorpusItem : '',
+      if (deepLinkOcrMdUrl && MarkdownOcr) {
+        loadCustomMarkdownFromUrl(deepLinkOcrMdUrl, {
+          pageOffset: deepLinkOcrMdOffset,
+          openPane: true,
+          silent: true,
         });
+      }
+      if (builtinOcrProvider) {
+        if (!customMdProvider) {
+          activeOcrProvider = builtinOcrProvider;
+          ocrCorpusItem = activeOcrProvider.id;
+        }
+        msAutoOcrSuppressed = Boolean(
+          suppressAutoOcr &&
+            builtinOcrProvider.trustTier === 'auto' &&
+            !deepLinkHasOcrAnns &&
+            !initialOcrHighlight &&
+            !deepLinkOcrMdUrl
+        );
+        if (!customMdProvider) {
+          updateModalOcrSourceCell(itemId, {
+            providerLabel: msAutoOcrSuppressed
+              ? `${builtinOcrProvider.sourceLabel} (hidden by default)`
+              : builtinOcrProvider.sourceLabel,
+            corpusId: builtinOcrProvider.sourceLabel === 'Gpura Corpus' ? ocrCorpusItem : '',
+          });
+        }
         syncOcrToggle();
         // Auto-load book index in background for Wikisource/BSB; only auto-open
         // when trust tier, search-hit highlight, or saved preference requests it.
-        if (!msAutoOcrSuppressed && (activeOcrProvider.defaultExpanded || deepLinkHasOcrAnns || ocrPaneWanted())) {
+        if (
+          !customMdProvider &&
+          !deepLinkOcrMdUrl &&
+          !msAutoOcrSuppressed &&
+          (builtinOcrProvider.defaultExpanded || deepLinkHasOcrAnns || ocrPaneWanted())
+        ) {
           ensureOcrBook();
           syncOcrForMode();
         }
-        if (!msAutoOcrSuppressed && initialOcrHighlight) applyInitialOcrHighlight();
+        if (!customMdProvider && !deepLinkOcrMdUrl && !msAutoOcrSuppressed && initialOcrHighlight) {
+          applyInitialOcrHighlight();
+        }
         return;
       }
+      syncOcrToggle();
       if (!isGpuraItem || !itemSlug) return;
       const adopt = () => {
         if (destroyed) return;
         const corpusId = lookupOcrCorpusItem(itemSlug);
         if (!corpusId) return;
-        ocrCorpusItem = corpusId;
-        activeOcrProvider = {
+        const gpuraProvider = {
           id: corpusId,
           sourceLabel: 'Gpura Corpus',
           trustTier: 'curated',
@@ -16504,6 +17193,32 @@
           loadPage: (_canvas, pageId) => loadOcrPage(corpusId, pageId),
           loadFullText: (book) => loadOcrBookFullText(corpusId, book),
         };
+        builtinOcrProvider = gpuraProvider;
+        refOcrBookPromise = null;
+        refOcrPageCache.clear();
+        if (customMdProvider && activeOcrProvider === customMdProvider) {
+          // Built-in Gpura Corpus arrived while custom .md is active: upgrade alignment to Tier 1 boxes
+          customMdProvider.invalidateAlignment();
+          if (ocrPaneOpen && ocrPageCanvas > 0) {
+            const curC = ocrPageCanvas;
+            const mySeq = ++ocrLoadSeq;
+            customMdProvider.loadPage(curC).then(
+              (data) => {
+                if (destroyed || mySeq !== ocrLoadSeq || activeOcrProvider !== customMdProvider || ocrPageCanvas !== curC) {
+                  return;
+                }
+                if (data && data.lines && data.lines.length > 0) {
+                  renderOcrPage(data, curC, { preserveSelection: true, preserveScroll: true });
+                }
+              },
+              () => {}
+            );
+          }
+          syncOcrSourceControl();
+          return;
+        }
+        ocrCorpusItem = corpusId;
+        activeOcrProvider = gpuraProvider;
         ensureOcrBook();
         updateModalOcrSourceCell(itemId, {
           providerLabel: activeOcrProvider.sourceLabel,
@@ -16518,6 +17233,99 @@
       }
       loadOcrCorpusIndex().then(adopt, () => {});
     };
+
+    if (ocrSrcBtn && ocrSrcPopEl) {
+      ocrSrcBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setOcrSrcMenuOpen(ocrSrcPopEl.classList.contains('is-hidden'));
+      });
+      ocrSrcPopEl.addEventListener('click', (e) => {
+        const pick = e.target.closest('[data-ocr-src-pick]');
+        if (pick) {
+          const which = pick.dataset.ocrSrcPick;
+          if (which === 'builtin' && builtinOcrProvider) {
+            msAutoOcrSuppressed = false;
+            setOcrSrcMenuOpen(false);
+            activateOcrProvider(builtinOcrProvider, { openPane: true });
+          } else if (which === 'custom' && customMdProvider) {
+            setOcrSrcMenuOpen(false);
+            activateOcrProvider(customMdProvider, { openPane: true });
+          }
+          return;
+        }
+        const actBtn = e.target.closest('[data-ocr-src-action]');
+        if (!actBtn) return;
+        const act = actBtn.dataset.ocrSrcAction;
+        if (act === 'pick-file' && ocrFileInputEl) {
+          ocrFileInputEl.value = '';
+          ocrFileInputEl.click();
+        } else if (act === 'remove') {
+          removeCustomMarkdown();
+        } else if (act === 'off-dec' && customMdProvider) {
+          customMdProvider.setPageOffset(customMdProvider.getPageOffset() - 1);
+          activateOcrProvider(customMdProvider, { openPane: true });
+        } else if (act === 'off-inc' && customMdProvider) {
+          customMdProvider.setPageOffset(customMdProvider.getPageOffset() + 1);
+          activateOcrProvider(customMdProvider, { openPane: true });
+        } else if (act === 'off-here' && customMdProvider) {
+          const cur = activeIdx + 1;
+          const targetOff = customMdProvider.getPageOffset() === cur - 1 && cur > 1 ? 0 : cur - 1;
+          customMdProvider.setPageOffset(targetOff);
+          activateOcrProvider(customMdProvider, { openPane: true });
+        } else if (act === 'pin-here' && customMdProvider) {
+          customMdProvider.setSinglePageCanvas(activeIdx + 1);
+          activateOcrProvider(customMdProvider, { openPane: true });
+        }
+      });
+      ocrSrcPopEl.addEventListener('change', (e) => {
+        const sel = e.target.closest('[data-ocr-src-action="book"]');
+        if (sel && customMdProvider) {
+          customMdProvider.setActiveBookIdx(parseInt(sel.value, 10) || 0);
+          activateOcrProvider(customMdProvider, { openPane: true });
+        }
+      });
+      ocrSrcPopEl.addEventListener('submit', (e) => {
+        const form = e.target.closest('[data-ocr-url-form]');
+        if (!form) return;
+        e.preventDefault();
+        const inp = form.querySelector('.doc-ocr-url-input');
+        loadCustomMarkdownFromUrl(inp ? inp.value : '', { openPane: true });
+      });
+    }
+    if (ocrFileInputEl) {
+      ocrFileInputEl.addEventListener('change', () => {
+        const file = ocrFileInputEl.files && ocrFileInputEl.files[0];
+        if (file) loadCustomMarkdownFromFile(file);
+      });
+    }
+    if (ocrPaneEl) {
+      let ocrDragDepth = 0;
+      const isFileDrag = (e) =>
+        Boolean(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+      ocrPaneEl.addEventListener('dragenter', (e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        ocrDragDepth += 1;
+        ocrPaneEl.classList.add('is-drag-over');
+      });
+      ocrPaneEl.addEventListener('dragover', (e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      });
+      ocrPaneEl.addEventListener('dragleave', () => {
+        if (ocrDragDepth > 0) ocrDragDepth -= 1;
+        if (ocrDragDepth === 0) ocrPaneEl.classList.remove('is-drag-over');
+      });
+      ocrPaneEl.addEventListener('drop', (e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        ocrDragDepth = 0;
+        ocrPaneEl.classList.remove('is-drag-over');
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) loadCustomMarkdownFromFile(file);
+      });
+    }
 
     ocrToggleBtn.addEventListener('click', () => setOcrPaneOpen(!ocrPaneOpen, true));
     ocrCopyBtn.addEventListener('click', async () => {
@@ -16852,8 +17660,13 @@
       };
       ocrSearchInputEl.addEventListener('focus', () => {
         if (ocrSearchMozhi && ocrSearchMozhi.isEnabled()) ocrSearchMozhi.ensureLoaded();
-        // Pre-warm book TEI cache on focus so first search feels instantaneous
-        if (ocrCorpusItem && !ocrBookFullTextCache.has(ocrCorpusItem)) {
+        // Pre-warm Gpura Corpus TEI cache on focus so first search feels instantaneous
+        if (
+          activeOcrProvider &&
+          activeOcrProvider.sourceLabel === 'Gpura Corpus' &&
+          ocrCorpusItem &&
+          !ocrBookFullTextCache.has(ocrCorpusItem)
+        ) {
           loadOcrBookFullText(ocrCorpusItem, ocrBook).catch(() => {});
         }
       });
@@ -16869,6 +17682,7 @@
           onBeforeOpen: () => {
             setMoreMenuOpen(false);
             setScriptMenuOpen(false);
+            setOcrSrcMenuOpen(false);
             if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) siteFontPickerCtrl.close(false);
           },
           onDraftUpdate: (val) => {
@@ -16956,6 +17770,12 @@
             preserveSelection: true,
             preserveScroll: true,
           });
+        } else if (actionBtn.dataset.ocrAction === 'pick-md-file' && ocrFileInputEl) {
+          ocrFileInputEl.value = '';
+          ocrFileInputEl.click();
+        } else if (actionBtn.dataset.ocrAction === 'show-raw-ms' && builtinOcrProvider) {
+          msAutoOcrSuppressed = false;
+          activateOcrProvider(builtinOcrProvider, { openPane: true });
         }
         return;
       }
@@ -16965,15 +17785,38 @@
       if (window.getSelection && String(window.getSelection())) return;
       selectOcrLine(lineEl.dataset.line, 'text');
     });
+    ocrBodyEl.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && e.target.closest && e.target.closest('[data-ocr-action="pick-md-file"]')) {
+        e.preventDefault();
+        if (ocrFileInputEl) {
+          ocrFileInputEl.value = '';
+          ocrFileInputEl.click();
+        }
+      }
+    });
+    ocrBodyEl.addEventListener('submit', (e) => {
+      const form = e.target.closest('[data-ocr-url-form]');
+      if (!form) return;
+      e.preventDefault();
+      const inp = form.querySelector('.doc-ocr-url-input');
+      loadCustomMarkdownFromUrl(inp ? inp.value : '', { openPane: true });
+    });
     if (ocrFilterBarEl) {
       ocrFilterBarEl.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-ocr-action="toggle-raw"]');
-        if (!btn || !ocrPageRawData) return;
-        ocrShowRaw = !ocrShowRaw;
-        renderOcrPage(ocrPageRawData, ocrPageCanvas, {
-          preserveSelection: true,
-          preserveScroll: true,
-        });
+        const btn = e.target.closest('[data-ocr-action]');
+        if (!btn) return;
+        if (btn.dataset.ocrAction === 'open-src') {
+          e.stopPropagation();
+          setOcrSrcMenuOpen(true);
+          return;
+        }
+        if (btn.dataset.ocrAction === 'toggle-raw' && ocrPageRawData) {
+          ocrShowRaw = !ocrShowRaw;
+          renderOcrPage(ocrPageRawData, ocrPageCanvas, {
+            preserveSelection: true,
+            preserveScroll: true,
+          });
+        }
       });
     }
     ocrBodyEl.addEventListener('mouseover', (e) => {
@@ -17066,6 +17909,7 @@
         if (destroyed) return;
         setMoreMenuOpen(false);
         setScriptMenuOpen(false);
+        setOcrSrcMenuOpen(false);
         setAdjustPanelOpen(false);
         if (ocrSeqAc && ocrSeqAc.isOpen()) ocrSeqAc.close(false, { silentDismiss: true });
       },
@@ -17160,6 +18004,21 @@
         pendingDeepOcrLineIdx = Number.isInteger(dl.ocrLineIdx) ? dl.ocrLineIdx : -1;
         pendingDeepOcrSel = dl.ocrSel ? { ...dl.ocrSel } : null;
         activeDeepLink = dl;
+        if (dl.ocrMdUrl && MarkdownOcr) {
+          const sameCustom =
+            customMdProvider &&
+            customMdProvider.kind === 'url' &&
+            customMdProvider.url === MarkdownOcr.normalizeMarkdownUrl(dl.ocrMdUrl).url;
+          if (!sameCustom) {
+            loadCustomMarkdownFromUrl(dl.ocrMdUrl, {
+              pageOffset: dl.ocrMdOffset || 0,
+              openPane: true,
+              silent: true,
+            });
+          } else if (activeOcrProvider !== customMdProvider) {
+            activateOcrProvider(customMdProvider, { openPane: true });
+          }
+        }
 
         if (nextMode !== mode) {
           activeIdx = targetIdx;
@@ -17213,6 +18072,10 @@
         }
         if (ocrScriptPopEl && !ocrScriptPopEl.classList.contains('is-hidden')) {
           setScriptMenuOpen(false);
+          return true;
+        }
+        if (ocrSrcPopEl && !ocrSrcPopEl.classList.contains('is-hidden')) {
+          setOcrSrcMenuOpen(false);
           return true;
         }
         if (siteFontPickerCtrl && siteFontPickerCtrl.isOpen()) {
@@ -17480,7 +18343,8 @@
     const providerLabel = String((opts && opts.providerLabel) || '').trim();
     const html = entries
       .map(([key, n]) => {
-        const isGenericProviderKey = key === 'ia-ocr' || key === 'wikisource' || key === 'hocr';
+        const isGenericProviderKey =
+          key === 'ia-ocr' || key === 'wikisource' || key === 'hocr' || key === 'custom-md';
         const label =
           (isGenericProviderKey && providerLabel) ||
           OCR_SOURCE_SHORT_LABELS[key] ||
