@@ -1751,7 +1751,11 @@
 
     const matchRatio = matchedCount / M;
     const avgSim = matchedCount > 0 ? totalSim / matchedCount : 0;
-    if (matchedCount === 0 || (M >= 4 && matchRatio < 0.25 && avgSim < 0.35)) {
+    if (
+      matchedCount === 0 ||
+      (M >= 4 && (matchRatio < 0.25 || matchedCount < 2)) ||
+      (M >= 4 && matchRatio < 0.45 && avgSim < 0.35)
+    ) {
       return null;
     }
 
