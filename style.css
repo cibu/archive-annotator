@@ -72,9 +72,9 @@
   --ocr-latin-font: Georgia;
   --ui-title-latin-font: 'Fraunces', Georgia;
   --ui-body-latin-font: Georgia;
-  --ocr-font-family: var(--ocr-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), Georgia, 'Times New Roman', serif;
-  --font-title: var(--ui-title-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), serif;
-  --font-body: var(--ui-body-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), 'Times New Roman', serif;
+  --ocr-font-family: var(--ocr-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), 'Noto Sans Syriac', 'Noto Serif Hebrew', Georgia, 'Times New Roman', serif;
+  --font-title: var(--ui-title-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), 'Noto Sans Syriac', 'Noto Serif Hebrew', serif;
+  --font-body: var(--ui-body-latin-font), var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), 'Noto Sans Syriac', 'Noto Serif Hebrew', 'Times New Roman', serif;
   --font-mono: 'Inconsolata', var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* 3-tier semantic radii: 3px controls, 6px cards/modals/popovers, 999px filter pills */
@@ -5793,7 +5793,9 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 .ocr-line {
   display: block;
   margin: 0 -6px;
-  padding: 0 6px 0 calc(6px + 1.1em);
+  padding-block: 0;
+  padding-inline-start: calc(6px + 1.1em);
+  padding-inline-end: 6px;
   text-indent: -1.1em;
   border-radius: 3px;
   cursor: pointer;

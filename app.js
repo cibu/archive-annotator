@@ -150,6 +150,7 @@
     ur: 'var(--soft)',
     he: 'var(--chart-4)',
     fr: 'var(--chart-6)',
+    nl: 'var(--chart-3)',
     syr: 'var(--teal-d)',
     kok: 'var(--chart-5)',
     si: 'var(--chart-6)',
@@ -16313,7 +16314,7 @@
             showInterlinear ? ' has-translit' : ''
           }${line.uncertain ? ' is-uncertain' : ''}${
             ranges && ranges.length ? ' has-search-hit' : ''
-          }" data-line="${escapeHtml(line.id)}"${
+          }" dir="auto" data-line="${escapeHtml(line.id)}"${
             line.src ? ` data-ocr-src="${escapeHtml(line.src)}"` : ''
           }${tableAttr} title="${escapeHtml(tip)}">${formatOcrLineHtml(
             line,

@@ -52,7 +52,7 @@
   const RF = 'reformed';
 
   const INDIC_FALLBACK_TAIL =
-    "var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), Georgia, 'Times New Roman', serif";
+    "var(--ml-font-family), var(--kn-font-family), var(--ta-font-family), var(--deva-font-family), var(--te-font-family), 'Noto Sans Syriac', 'Noto Serif Hebrew', Georgia, 'Times New Roman', serif";
 
   const SCRIPTS = Object.freeze({
     ml: Object.freeze({
