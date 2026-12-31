@@ -67,13 +67,15 @@
     grantha: 'Grantha',
     kole: 'Kolezhuthu',
     brahmi: 'Brahmi',
+    syr: 'Syriac',
+    garshuni: 'Garshuni Malayalam',
     other: 'Other',
   };
 
   const HIST_SCRIPT_RULES = [
     [
       'vatt',
-      /\b(?:vatteluttu|vattezhuthu|vattelutu)\b|വട്ടെഴുത്ത|வட்டெழுத்த|\btravancore\s+archaeological\s+series\b|\btravancore\s+state\s+inscriptions\b|south[\s-]+indian\s+pal[aæe]+ograph/i,
+      /\b(?:vatteluttu|vattezhuthu|vattelutu|vattezhuttu)\b|വട്ടെഴുത്ത|வட்டெழுத்த|\btravancore\s+archaeological\s+series\b|\btravancore\s+state\s+inscriptions\b|south[\s-]+indian\s+pal[aæe]+ograph/i,
     ],
     [
       'grantha',
@@ -83,6 +85,14 @@
     [
       'brahmi',
       /\b(?:tamil[-\s]?brahmi|brahmi\s+(?:script|inscriptions?))\b|ബ്രാഹ്മി(?=$|\s|ലിപി|[.,;!?])|south[\s-]+indian\s+pal[aæe]+ograph/i,
+    ],
+    [
+      'garshuni',
+      /\b(?:garshuni|karshoni|karshuni|karshon|suriyani\s+malayalam)\b|ഗർഷുനി|കാർഷോണി|കർഷോണി|സുറിയാനി\s+മലയാളം/i,
+    ],
+    [
+      'syr',
+      /[\u0700-\u074F]|\b(?:syriac|suriyani|estrangelo|serto|east\s+syriac|garshuni|karshoni|karshuni|karshon)\b|സുറിയാനി/i,
     ],
   ];
 
@@ -831,8 +841,15 @@
     tueb: 4,
     bsb: 5,
     eap: 6,
-    iiif: 7,
-    pdf: 8,
+    vatlib: 7,
+    cudl: 8,
+    srite: 9,
+    onb: 10,
+    hei: 11,
+    erara: 12,
+    rijks: 13,
+    iiif: 14,
+    pdf: 15,
   };
 
   // Archives the catalog sync found unreachable (e.g. `tueb` while UB Tübingen
@@ -896,6 +913,10 @@
     'hei',
     'erara',
     'tueb',
+    'vatlib',
+    'cudl',
+    'srite',
+    'rijks',
   ]);
 
   const SCAN_QUALITY_DEFS = [
@@ -1104,12 +1125,18 @@
   }
 
   function hasCuratedOcr(item) {
-    return Boolean(item && item.ocr && (item.source === 'ws' || item.source === 'gpura'));
+    return Boolean(
+      item && item.ocr && (item.source === 'ws' || item.source === 'gpura' || item.source === 'srite')
+    );
   }
 
   function isOcrSuppressedForItem(item) {
     return Boolean(
-      item && item.type === 'manuscript' && item.source !== 'ws' && item.source !== 'gpura'
+      item &&
+        item.type === 'manuscript' &&
+        item.source !== 'ws' &&
+        item.source !== 'gpura' &&
+        item.source !== 'srite'
     );
   }
 
@@ -1875,10 +1902,12 @@
     // Script filters (run before language matchers so "Tamil script", "Vatteluttu",
     // "Kolezhuthu", "Grantha script", etc. map to scripts rather than languages/keywords)
     const scriptMatchers = [
-      { code: 'vatt', pat: /(?:vatteluttu|vattezhuthu|vattelutu|വട്ടെഴുത്ത്|വട്ടെഴുത്തു|வட்டெழுத்து)(?:\s+script)?/gi },
+      { code: 'vatt', pat: /(?:vatteluttu|vattezhuthu|vattelutu|vattezhuttu|വട്ടെഴുത്ത്|വട്ടെഴുത്തു|வட்டெழுத்து)(?:\s+script)?/gi },
       { code: 'kole', pat: /(?:kolezhuthu|koleluttu|കോലെഴുത്ത്|കോലെഴുത്തു)(?:\s+script)?/gi },
       { code: 'grantha', pat: /(?:tamil[-\s]?grantha(?:\s+script)?|grantha\s+script|ഗ്രന്ഥലിപി|கிரந்த(?:\s+எழுத்து)?)/gi },
       { code: 'brahmi', pat: /(?:tamil[-\s]?brahmi(?:\s+script)?|brahmi\s+script|ബ്രാഹ്മി(?:\s+ലിപി)?(?=$|\s|[.,;!?]))/gi },
+      { code: 'garshuni', pat: /(?:garshuni(?:\s+malayalam)?|karshoni(?:\s+malayalam)?|karshuni(?:\s+malayalam)?|gharsoni(?:\s+malayalam)?|suriyani\s+malayalam|ഗർഷുനി(?:\s+മലയാളം)?|കാർഷോണി(?:\s+മലയാളം)?|കർഷോണി(?:\s+മലയാളം)?|സുറിയാനി\s+മലയാളം)(?:\s+script)?/gi },
+      { code: 'syr', pat: /(?:syriac\s+script|suriyani\s+script|estrangelo(?:\s+script)?|serto(?:\s+script)?|east\s+syriac(?:\s+script)?|സുറിയാനി\s+ലിപി)/gi },
       { code: 'deva', pat: /(?:devanagari|ദേവനാഗരി)(?:\s+script)?/gi },
       { code: 'ml', pat: /(?:malayalam\s+script|മലയാളം?\s+ലിപി)/gi },
       { code: 'ta', pat: /(?:tamil\s+script|തമിഴ്\s+ലിപി)/gi },
@@ -1997,6 +2026,7 @@
       { code: 'ia-auto', pat: /(?:(?:archive\.org|internet\s+archive|ia)\s+(?:auto[-\s]?ocr|ocr)|auto[-\s]?ocr)/gi },
       { code: 'ws', pat: /(?:wikisource\s+(?:proofread\s+)?ocr|proofread\s+ocr)/gi },
       { code: 'bsb', pat: /(?:bsb(?:\s+munich)?\s+(?:hocr|ocr)|mdz\s+hocr)/gi },
+      { code: 'srite', pat: /(?:srite(?:\s+(?:edition|transcription|ocr))?)/gi },
       { code: 'ai', pat: /(?:vision\s+llm(?:\s+(?:fallback|ocr))?)/gi },
       { code: 'reviewed', pat: /(?:ai[-\s]?reviewed(?:\s+ocr)?)/gi },
     ];
@@ -2030,9 +2060,9 @@
       { code: 'de', pat: /\b(?:german|ജർമ്മൻ)\b/gi },
       { code: 'pt', pat: /\b(?:portuguese|പോർച്ചുഗീസ്)\b/gi },
       { code: 'ur', pat: /\b(?:urdu|ഉർദു)\b/gi },
-      { code: 'he', pat: /\b(?:hebrew|ഹീബ്രു)\b/gi },
+      { code: 'he', pat: /(?:(?<=^|[\s-])(?:hebrew|ഹീബ്രു)(?=$|\s|[.,;!?]))/gi },
       { code: 'fr', pat: /\b(?:french|ഫ്രഞ്ച്)\b/gi },
-      { code: 'syr', pat: /\b(?:syriac|സുറിയാനി)\b/gi },
+      { code: 'syr', pat: /(?:(?<=^|[\s-])(?:syriac|suriyani|സുറിയാനി)(?=$|\s|[.,;!?]))/gi },
       { code: 'kok', pat: /\b(?:konkani|കൊങ്കണി)\b/gi },
       { code: 'si', pat: /\b(?:sinhala|sinhalese|സിംഹള)\b/gi },
       { code: 'bn', pat: /\b(?:bengali|ബംഗാളി)\b/gi },
@@ -2544,7 +2574,7 @@
   // OCR Source & Technology Classification (2-axis: Origin x Technology)
   // -------------------------------------------------------------------------
 
-  const OCR_SOURCE_ORIGIN_KEYS = new Set(['gpura-corpus', 'ia-auto', 'ws', 'bsb']);
+  const OCR_SOURCE_ORIGIN_KEYS = new Set(['gpura-corpus', 'ia-auto', 'ws', 'bsb', 'srite']);
   const OCR_SOURCE_TECH_KEYS = new Set(['tesseract', 'abbyy', 'gpura', 'sarvam', 'ai', 'reviewed', 'gcv']);
 
   const OCR_SOURCE_DEFS = [
@@ -2577,6 +2607,14 @@
       label: 'BSB Munich hOCR',
       desc: 'Bavarian State Library per-page hOCR',
       color: 'var(--chart-6)',
+      group: 'origin',
+      groupLabel: 'By source',
+    },
+    {
+      key: 'srite',
+      label: 'SRITE Edition',
+      desc: 'Scholarly transcription & translation from SRITE (CEU / FWF)',
+      color: 'var(--teal-d)',
       group: 'origin',
       groupLabel: 'By source',
     },
@@ -2665,6 +2703,7 @@
     else if (src === 'ia') add('ia-auto');
     else if (src === 'ws') add('ws');
     else if (src === 'bsb') add('bsb');
+    else if (src === 'srite') add('srite');
 
     const engs = copy.ocr && Array.isArray(copy.ocr.e) ? copy.ocr.e : [];
     for (let i = 0; i < engs.length; i++) {
@@ -2799,8 +2838,15 @@
       return { host, label: 'Bavarian State Library (BSB)' };
     }
     if (host.includes('onb.ac.at')) return { host, label: 'Austrian National Library (ÖNB)' };
-    if (host.includes('e-rara.ch')) return { host, label: 'e-rara' };
+    if (host.includes('uni-heidelberg.de')) return { host, label: 'Heidelberg University Library' };
+    if (host.includes('e-rara.ch') || host.includes('e-manuscripta.ch')) return { host, label: 'e-rara' };
     if (host.includes('uni-tuebingen.de')) return { host, label: 'Tübingen OpenDigi' };
+    if (host.includes('vatlib.it')) return { host, label: 'Vatican Apostolic Library' };
+    if (host.includes('cudl.lib.cam.ac.uk') || host.includes('lib.cam.ac.uk')) return { host, label: 'Cambridge Digital Library' };
+    if (host.includes('srite.at')) return { host, label: 'SRITE Archive' };
+    if (host.includes('rijksmuseum.nl') || host.includes('googleusercontent.com') || host.includes('ggpht.com')) {
+      return { host, label: 'Rijksmuseum' };
+    }
     return { host, label: host };
   }
 

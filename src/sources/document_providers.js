@@ -546,12 +546,182 @@
   }
 
   /**
+   * Resolves a SRITE Kerala Epigraphy & Syriac Archive item (`srite:syriac:<id>`
+   * or `srite:hebrew:<id>`) via its CORS-enabled Tainacan WordPress REST API.
+   * Returns high-resolution photographs plus built-in scholarly transcriptions
+   * and English/Malayalam translations in the side-by-side OCR pane.
+   */
+  async function resolveSrite(item) {
+    const sid = String(item.sourceId || '').trim();
+    const m = sid.match(/^(syriac|hebrew):(\d+)$/i);
+    if (!m) {
+      throw new Error(`Unsupported SRITE identifier: ${sid}`);
+    }
+    const sub = m[1].toLowerCase();
+    const numId = m[2];
+    const baseApi = `https://${sub}.srite.at/wp-json/tainacan/v2/items/${encodeURIComponent(numId)}`;
+    const [detail, rawAtts] = await Promise.all([
+      fetchJsonPolite(baseApi, { timeoutMs: 15000 }),
+      fetchJsonPolite(`${baseApi}/attachments?perpage=50`, { timeoutMs: 15000 }),
+    ]);
+
+    const meta = (detail && detail.metadata && typeof detail.metadata === 'object') ? detail.metadata : {};
+    const getMeta = (...keys) => {
+      for (let i = 0; i < keys.length; i++) {
+        const entry = meta[keys[i]];
+        const val = entry && typeof entry.value_as_string === 'string' ? entry.value_as_string.trim() : '';
+        if (val) return val;
+      }
+      return '';
+    };
+
+    const atts = Array.isArray(rawAtts) ? rawAtts : [];
+    const pages = [];
+    for (let i = 0; i < atts.length; i++) {
+      const a = atts[i];
+      if (!a || typeof a !== 'object') continue;
+      const mime = String(a.mime_type || '').toLowerCase();
+      const url = String(a.url || '').trim();
+      if (!url || (mime && !mime.startsWith('image/'))) continue;
+      const thumbUrl =
+        (a.media_details && a.media_details.sizes && a.media_details.sizes.medium && a.media_details.sizes.medium.source_url) ||
+        url;
+      const w = Number(a.media_details && a.media_details.width) || 0;
+      const h = Number(a.media_details && a.media_details.height) || 0;
+      pages.push({
+        base: '',
+        staticUrl: url,
+        thumbUrl,
+        width: w,
+        height: h,
+        label: String(a.title || `Photo ${pages.length + 1}`).trim(),
+        ocrUrl: '',
+        ocrFormat: '',
+      });
+    }
+
+    const metaCells = [];
+    const pushMeta = (label, val) => {
+      if (val) metaCells.push({ label, value: val });
+    };
+    pushMeta('Place', getMeta('place'));
+    pushMeta('Provenance', getMeta('provenance', 'archive'));
+    pushMeta('Date', getMeta('date', 'date-2'));
+    pushMeta('Hebrew Date', getMeta('hebrew-date'));
+    pushMeta('Language', getMeta('language'));
+    pushMeta('Script', getMeta('script'));
+    pushMeta('Literature', getMeta('literature', 'literature-2'));
+    pushMeta('Credits', getMeta('credits'));
+    pushMeta('Project', 'SRITE Project (Central European University / FWF, Open Access)');
+
+    const textSections = [];
+    const origText = getMeta('original-text', 'text-with-translation');
+    const mlTrans = getMeta('malayalam-translation');
+    const enTrans = getMeta('translation', 'translation-2');
+    const colophon = getMeta('colophon');
+    if (origText) textSections.push(origText);
+    if (mlTrans) textSections.push(`Malayalam translation:\n${mlTrans}`);
+    if (enTrans) textSections.push(`English translation:\n${enTrans}`);
+    if (colophon) textSections.push(`Colophon:\n${colophon}`);
+    const combinedText = textSections.join('\n\n').trim();
+
+    const title = String((detail && detail.title) || item.displayTitle || sid).trim();
+    const authorRaw = getMeta('author');
+    const authors =
+      authorRaw && !/^unknown$/i.test(authorRaw)
+        ? [authorRaw]
+        : Array.isArray(item.authors) && item.authors.length
+          ? item.authors
+          : ['SRITE Project (István Perczel & team)'];
+    const year = item.year || extractYearNum(getMeta('date', 'date-2')) || null;
+    const itemUrl = (detail && detail.url) || Sources.getArchiveLink(item).url;
+
+    return {
+      source: 'srite',
+      title,
+      year,
+      authors,
+      abstract: getMeta('description-2', 'description'),
+      metaCells,
+      pages,
+      toc: [],
+      iiifManifest: '',
+      pdfFile: null,
+      ocrMeta: combinedText
+        ? {
+            kind: 'inline',
+            id: `srite:${sid}`,
+            sourceLabel: 'SRITE Edition & Translation',
+            srcTag: 'srite-text',
+            sharedText: combinedText,
+            totalPages: Math.max(1, pages.length),
+            defaultExpanded: true,
+          }
+        : null,
+      thumbnail: (pages[0] && (pages[0].thumbUrl || pages[0].staticUrl)) || item.thumbLarge || '',
+      itemUrl,
+      externalLinks: [],
+      errors: [],
+    };
+  }
+
+  /**
+   * Resolves a Rijksmuseum Amsterdam open CC0 historical engraving or view
+   * (`rijks:<handleId>`) backed by its CORS-enabled high-resolution image asset.
+   */
+  async function resolveRijksmuseum(item) {
+    const rawUrl = String(item.manifestUrl || item.thumbLarge || '').trim();
+    if (!rawUrl) {
+      throw new Error('This Rijksmuseum record has no open high-resolution image URL.');
+    }
+    const isGoogleLh = /^https?:\/\/lh\d+\.(?:googleusercontent\.com|ggpht\.com)\//i.test(rawUrl);
+    const googleImgBase = isGoogleLh ? rawUrl.replace(/=[^=/]+$/, '') : '';
+    const fullUrl = googleImgBase ? `${googleImgBase}=s0` : rawUrl;
+    const thumbUrl = googleImgBase ? `${googleImgBase}=w320` : rawUrl;
+    const link = Sources.getArchiveLink(item);
+    return {
+      source: 'rijks',
+      title: item.displayTitle || item.title || item.sourceId,
+      year: item.year || null,
+      authors: Array.isArray(item.authors) ? item.authors : [],
+      abstract: item.altTitle || '',
+      metaCells: [
+        { label: 'Collection', value: 'Rijksmuseum Amsterdam (CC0 Public Domain)' },
+        { label: 'Identifier', value: item.sourceId },
+      ],
+      pages: [
+        {
+          base: '',
+          staticUrl: fullUrl,
+          thumbUrl,
+          googleImgBase,
+          width: 0,
+          height: 0,
+          label: item.displayTitle || 'Plate 1',
+          ocrUrl: '',
+          ocrFormat: '',
+        },
+      ],
+      toc: [],
+      iiifManifest: '',
+      pdfFile: null,
+      ocrMeta: null,
+      thumbnail: thumbUrl,
+      itemUrl: link.url,
+      externalLinks: [],
+      errors: [],
+    };
+  }
+
+  /**
    * Primary dispatcher for all non-Granthappura sources.
    */
   async function resolveExternalDocument(item) {
     if (!item || !item.source || item.source === 'gpura') return null;
     if (item.source === 'ia') return resolveInternetArchive(item);
     if (item.source === 'ws' || item.source === 'commons') return resolveWikisource(item);
+    if (item.source === 'srite') return resolveSrite(item);
+    if (item.source === 'rijks') return resolveRijksmuseum(item);
     if (item.source === 'pdf') return resolveDirectPdf(item);
     return resolveIiifBackedArchive(item);
   }

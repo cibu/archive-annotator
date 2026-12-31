@@ -417,7 +417,17 @@
     }
     const base = typeof pageObj === 'string' ? pageObj : pageObj.base || '';
     const staticUrl = typeof pageObj === 'object' ? pageObj.staticUrl || '' : '';
-    if (!base) return staticUrl;
+    if (!base) {
+      if (typeof pageObj === 'object' && pageObj.googleImgBase) {
+        if (targetW === 'max') return `${pageObj.googleImgBase}=s0`;
+        const w = Math.max(160, Math.min(isMobile ? MOBILE_MAX_FETCH_WIDTH : 4000, Number(targetW) || 1100));
+        return `${pageObj.googleImgBase}=w${w}`;
+      }
+      if (typeof pageObj === 'object' && pageObj.thumbUrl && targetW !== 'max' && Number(targetW) > 0 && Number(targetW) <= 420) {
+        return pageObj.thumbUrl;
+      }
+      return staticUrl;
+    }
 
     const nativeW = typeof pageObj === 'object' ? Number(pageObj.width || 0) : 0;
     const maxToken = (typeof pageObj === 'object' && pageObj.maxToken) || 'max';

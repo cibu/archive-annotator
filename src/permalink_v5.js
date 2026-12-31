@@ -58,6 +58,8 @@
   const V6_TAG_STATELESS = 13;
   const V6_TAG_GPURA = 14;
   const V6_TAG_EXT = 15;
+  // Inside V6_TAG_STATELESS (isTpl=0), kind 0..11 map to V5_KIND_TO_SOURCE; kind 15 carries "source:sourceId".
+  const V6_STATELESS_PREFIX_KIND = 15;
 
   // 64 strictly increasing zoom stops across 50%..2000% (<=3.7% max step error).
   const ZOOM_V6_TABLE = [
@@ -1214,9 +1216,10 @@
         writeCompactCatalogId(w, cid);
       } else {
         const srcMeta = S.SOURCE_REGISTRY[parsedKey.source];
-        if (!srcMeta || typeof srcMeta.v5Kind !== 'number') return '';
+        if (!srcMeta) return '';
+        const hasV5Kind = typeof srcMeta.v5Kind === 'number';
         const sid = parsedKey.sourceId;
-        const tpl = matchV6Template(parsedKey.source, sid);
+        const tpl = hasV5Kind ? matchV6Template(parsedKey.source, sid) : null;
         writeV6Tag(V6_TAG_STATELESS);
         if (tpl) {
           w.write(1, 1); // structured template
@@ -1228,13 +1231,14 @@
             for (let i = 0; i < tpl.nums.length; i++) writeCompactNonNeg(w, tpl.nums[i]);
           }
         } else {
-          w.write(0, 1); // general sourceId
-          w.write(srcMeta.v5Kind, 4);
-          if (isBase40String(sid)) {
+          const payloadStr = hasV5Kind ? sid : canonicalKey;
+          w.write(0, 1); // general sourceId (or source:sourceId when kind === 15)
+          w.write(hasV5Kind ? srcMeta.v5Kind : V6_STATELESS_PREFIX_KIND, 4);
+          if (isBase40String(payloadStr)) {
             w.write(1, 1); // Base40
-            writeBase40String(w, sid);
+            writeBase40String(w, payloadStr);
           } else {
-            const idBytes = new TextEncoder().encode(sid);
+            const idBytes = new TextEncoder().encode(payloadStr);
             if (!idBytes.length || idBytes.length > MAX_SOURCE_ID_BYTES) return '';
             w.write(0, 1); // raw UTF-8
             if (idBytes.length <= 127) {
@@ -1490,12 +1494,16 @@
         itemId = S.makeItemKey(source, sourceId);
       } else {
         const kind = r.read(4);
-        source = S.V5_KIND_TO_SOURCE[kind];
-        if (!source) return null;
+        const isPrefixed = kind === V6_STATELESS_PREFIX_KIND;
+        if (!isPrefixed) {
+          source = S.V5_KIND_TO_SOURCE[kind];
+          if (!source) return null;
+        }
+        let rawPayload = '';
         const isB40 = r.read(1) === 1;
         if (isB40) {
-          sourceId = readBase40String(r);
-          if (!sourceId) return null;
+          rawPayload = readBase40String(r);
+          if (!rawPayload) return null;
         } else {
           const idLen = r.read(1) === 0 ? r.read(7) : r.read(10);
           if (!idLen || idLen > MAX_SOURCE_ID_BYTES) return null;
@@ -1503,11 +1511,19 @@
           for (let i = 0; i < idLen; i++) idBytes[i] = r.read(8);
           if (r.hasFailed()) return null;
           try {
-            sourceId = new TextDecoder('utf-8', { fatal: true }).decode(idBytes).trim();
+            rawPayload = new TextDecoder('utf-8', { fatal: true }).decode(idBytes).trim();
           } catch (_) {
             return null;
           }
-          if (!sourceId) return null;
+          if (!rawPayload) return null;
+        }
+        if (isPrefixed) {
+          const parsedPref = S.parseItemKey(rawPayload);
+          if (!parsedPref || parsedPref.source === 'gpura') return null;
+          source = parsedPref.source;
+          sourceId = parsedPref.sourceId;
+        } else {
+          sourceId = rawPayload;
         }
         itemId = S.makeItemKey(source, sourceId);
       }

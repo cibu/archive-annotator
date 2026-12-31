@@ -2148,6 +2148,75 @@ check('Viewer wires custom Markdown OCR script, popover, table rows, and &ocr= U
   assert.ok(css.includes('.ocr-table-row') && css.includes('.doc-ocr-src-pop'), 'CSS must style table rows and source popover');
 });
 
+check('New open archives (vatlib, cudl, srite, rijks): registry, URL parsing, v6 stateless & catalog permalinks, inline OCR', async () => {
+  // 1. URL canonicalization & manifest links
+  const vat = Sources.parseExternalUrl('https://digi.vatlib.it/view/MSS_Borg.ind.21');
+  assert.equal(vat.ok, true);
+  assert.equal(vat.source, 'vatlib');
+  assert.equal(vat.sourceId, 'Borg.ind.21');
+  assert.equal(vat.manifestUrl, 'https://digi.vatlib.it/iiif/MSS_Borg.ind.21/manifest.json');
+
+  const cudl = Sources.parseExternalUrl('https://cudl.lib.cam.ac.uk/view/MS-OO-00001-00001');
+  assert.equal(cudl.ok, true);
+  assert.equal(cudl.source, 'cudl');
+  assert.equal(cudl.sourceId, 'MS-OO-00001-00001');
+  assert.equal(cudl.manifestUrl, 'https://cudl.lib.cam.ac.uk/iiif/MS-OO-00001-00001');
+
+  const sriteUrl = Sources.parseExternalUrl('https://syriac.srite.at/wp-json/tainacan/v2/items/462');
+  assert.equal(sriteUrl.ok, true);
+  assert.equal(sriteUrl.source, 'srite');
+  assert.equal(sriteUrl.sourceId, 'syriac:462');
+  assert.equal(Sources.getArchiveLink({ source: 'srite', sourceId: 'hebrew:14781' }).label, 'hebrew.srite.at');
+  assert.equal(Sources.getArchiveLink({ source: 'rijks', sourceId: 'RM0001.COLLECT.231905' }).label, 'rijksmuseum.nl');
+
+  // 2. v6 stateless permalink round-trip for sources with v5Kind: null (kind=15 escape)
+  for (const [src, sid] of [
+    ['vatlib', 'Borg.ind.21'],
+    ['cudl', 'MS-OO-00001-00001'],
+    ['srite', 'syriac:462'],
+    ['rijks', 'RM0001.COLLECT.231905'],
+  ]) {
+    const tok = PermV5.encodeV6Permalink(
+      { source: src, sourceId: sid, page: 3, rotation: 90, stateless: true },
+      { sources: Sources }
+    );
+    assert.ok(tok.startsWith('~'), `${src} stateless v6 token emitted`);
+    const dec = PermV5.decodeV6Permalink(tok, Sources);
+    assert.equal(dec.source, src);
+    assert.equal(dec.sourceId, sid);
+    assert.equal(dec.page, 3);
+    assert.equal(dec.rotation, 90);
+  }
+
+  // 3. Inline OCR provider (SRITE scholarly editions & translations)
+  const inlineProv = Ocr.createExternalOcrProvider({
+    kind: 'inline',
+    id: 'srite:syriac:462',
+    sourceLabel: 'SRITE Edition & Translation',
+    srcTag: 'srite-text',
+    sharedText: 'ܒܫܢܬ ܐܦܢܘ\n\nEnglish translation:\nIn the year 1856 of Christ',
+    totalPages: 4,
+    defaultExpanded: true,
+  });
+  assert.equal(inlineProv.trustTier, 'proofread');
+  const book = await inlineProv.loadBook();
+  assert.deepEqual(book.textCanvases, [1, 2, 3, 4]);
+  const pg2 = await inlineProv.loadPage(2);
+  assert.equal(pg2.lines.length, 3);
+  assert.equal(pg2.lines[0].src, 'srite-text');
+  const full = await inlineProv.loadFullText(book);
+  assert.equal(full.length, 1);
+  assert.ok(full[0].text.includes('1856'));
+
+  // 4. Google lh3 image width sizing & thumbUrl fallback in buildPageImageUrl
+  const rijksPg = { base: '', staticUrl: 'https://lh3.ggpht.com/abc=s0', googleImgBase: 'https://lh3.ggpht.com/abc' };
+  assert.equal(Iiif.buildPageImageUrl(rijksPg, 320), 'https://lh3.ggpht.com/abc=w320');
+  assert.equal(Iiif.buildPageImageUrl(rijksPg, 'max'), 'https://lh3.ggpht.com/abc=s0');
+  const sritePg = { base: '', staticUrl: 'https://syriac.srite.at/full.jpg', thumbUrl: 'https://syriac.srite.at/med.jpg' };
+  assert.equal(Iiif.buildPageImageUrl(sritePg, 240), 'https://syriac.srite.at/med.jpg');
+  assert.equal(Iiif.buildPageImageUrl(sritePg, 1200), 'https://syriac.srite.at/full.jpg');
+});
+
 Promise.all(pendingChecks).then(
   () => console.log(`PASS: ${passed}/${passed} multi-archive module assertions passed.`),
   (err) => {

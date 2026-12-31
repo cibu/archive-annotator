@@ -2075,7 +2075,12 @@
 
   function updateHeaderStatus(syncNote) {
     const uniqueCount = P.coalesceEditionCopies(ITEMS).length;
-    const scopeStr = '10 open archives';
+    const activeSources = new Set();
+    for (let i = 0; i < ITEMS.length; i++) {
+      const s = ITEMS[i] && ITEMS[i].source;
+      if (s && s !== 'iiif' && s !== 'pdf') activeSources.add(s);
+    }
+    const scopeStr = `${activeSources.size || 10} open archives`;
     if (syncNote) {
       elMetaLine.textContent = `${scopeStr} · ${syncNote}`;
       elMetaLine.classList.add('is-syncing');
@@ -4387,6 +4392,8 @@
     grantha: 'var(--chart-8)',
     kole: 'var(--chart-9)',
     brahmi: 'var(--chart-10)',
+    syr: 'var(--teal-d)',
+    garshuni: 'var(--chart-7)',
     other: 'var(--mute)',
   };
 
@@ -4402,6 +4409,10 @@
     hei: 'var(--chart-9)',
     erara: 'var(--chart-10)',
     tueb: 'var(--green)',
+    vatlib: 'var(--chart-4)',
+    cudl: 'var(--chart-5)',
+    srite: 'var(--chart-3)',
+    rijks: 'var(--chart-2)',
     iiif: 'var(--soft)',
     pdf: 'var(--mute)',
   };
@@ -4431,10 +4442,12 @@
     grantha: 'Grantha',
     kole: 'Kolezhuthu',
     brahmi: 'Brahmi',
+    syr: 'Syriac',
+    garshuni: 'Garshuni Malayalam',
     other: 'Other',
   };
 
-  const HIST_SCRIPT_KEYS = new Set(['vatt', 'grantha', 'kole', 'brahmi']);
+  const HIST_SCRIPT_KEYS = new Set(['vatt', 'grantha', 'kole', 'brahmi', 'syr', 'garshuni']);
 
   function detectTitleScriptKey(title) {
     return P.detectTitleScriptKey ? P.detectTitleScriptKey(title) : 'other';
@@ -6045,7 +6058,7 @@
 
   function isItemFullTextSearchable(it) {
     if (!it) return false;
-    if (it.source === 'ws') return true;
+    if (it.source === 'ws' || it.source === 'srite') return true;
     if (it.source === 'ia') return !(P.isOcrSuppressedForItem && P.isOcrSuppressedForItem(it));
     if (it.source === 'gpura' && it.slug && ocrIndexReady && lookupOcrCorpusItem(it.slug)) {
       return true;
@@ -8102,6 +8115,7 @@
     'ia-ocr': 'Internet Archive (auto-OCR)',
     wikisource: 'Wikisource (proofread)',
     hocr: 'Archive hOCR',
+    'srite-text': 'SRITE scholarly edition & translation',
     'custom-md': 'Alternate OCR (.md)',
   };
   // Corpus region type -> text style in the pane (anything else reads as a paragraph)

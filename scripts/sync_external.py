@@ -61,6 +61,7 @@ import re
 import socket
 import ssl
 import sys
+import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -91,8 +92,8 @@ TUEBINGEN_STATUS_URL = (
 MAX_EXTERNAL_ROWS = 12000
 
 PREFIX_YEAR_RE = re.compile(r"^\s*(1[5-9]\d{2}|20[0-2]\d)\s*(?:[-–—:.\s]|$)")
-YEAR_RE = re.compile(r"\b(1[4-9]\d{2}|20[0-2]\d)\b")
-CENTURY_RE = re.compile(r"\b(1[4-9]|20)(?:th|st|nd|rd)\s*centur", re.I)
+YEAR_RE = re.compile(r"\b(1[1-9]\d{2}|20[0-2]\d)\b")
+CENTURY_RE = re.compile(r"\b(1[1-9]|20)(?:th|st|nd|rd)\s*centur", re.I)
 MALAYALAM_RE = re.compile(r"[\u0D00-\u0D7F]")
 TAMIL_RE = re.compile(r"[\u0B80-\u0BFF]")
 DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
@@ -158,8 +159,14 @@ LANG_MAP = {
     "ara": "ar",
     "arabic": "ar",
     "ar": "ar",
+    "heb": "he",
+    "hebrew": "he",
+    "he": "he",
     "syr": "syr",
+    "syc": "syr",
     "syriac": "syr",
+    "classical syriac": "syr",
+    "suriyani": "syr",
     "mul": "en",
 }
 
@@ -1675,7 +1682,7 @@ def extract_year(raw) -> int | None:
   m = YEAR_RE.search(txt)
   if m:
     y = int(m.group(1))
-    if 1450 <= y <= 2026:
+    if 1100 <= y <= 2026:
       return y
   mc = CENTURY_RE.search(txt)
   if mc:
@@ -1880,7 +1887,7 @@ def normalize_existing_ia_record(it: dict) -> bool:
 
 HIST_SCRIPT_PATTERNS = [
     ("vatt", re.compile(
-        r"\b(?:vatteluttu|vattezhuthu|vattelutu)\b|വട്ടെഴുത്ത|வட்டெழுத்த|"
+        r"\b(?:vatteluttu|vattezhuthu|vattelutu|vattezhuttu)\b|വട്ടെഴുത്ത|வட்டெழுத்த|"
         r"\btravancore\s+archaeological\s+series\b|\btravancore\s+state\s+inscriptions\b|"
         r"south[\s-]+indian\s+pal[aæe]+ograph",
         re.I,
@@ -1894,13 +1901,16 @@ HIST_SCRIPT_PATTERNS = [
     )),
     ("kole", re.compile(r"\bkolezhuthu\b|\bkoleluttu\b|കോലെഴുത്ത", re.I)),
     ("brahmi", re.compile(r"\b(?:tamil[-\s]?brahmi|brahmi\s+(?:script|inscriptions?))\b|ബ്രാഹ്മി(?=$|\s|ലിപി|[.,;!?])|south[\s-]+indian\s+pal[aæe]+ograph", re.I)),
+    ("garshuni", re.compile(r"\b(?:garshuni|karshoni|karshuni|karshon|suriyani\s+malayalam)\b|ഗർഷുനി|കാർഷോണി|കർഷോണി|സുറിയാനി\s+മലയാളം", re.I)),
+    ("syr", re.compile(r"[\u0700-\u074F]|\b(?:syriac|suriyani|estrangelo|serto|east\s+syriac|garshuni|karshoni|karshuni|karshon)\b|സുറിയാനി", re.I)),
 ]
 
 
 def infer_historical_scripts(it: dict) -> list[str]:
   """Preserves curated `scripts` tags and infers historical South Indian scripts from metadata."""
   existing = list(it.get("scripts") or [])
-  blob = f"{it.get('title') or ''} {it.get('altTitle') or ''} {it.get('sourceId') or ''}"
+  sid_part = "" if it.get("source") == "srite" else str(it.get("sourceId") or "")
+  blob = f"{it.get('title') or ''} {it.get('altTitle') or ''} {sid_part}"
   for code, rx in HIST_SCRIPT_PATTERNS:
     if code not in existing and rx.search(blob):
       existing.append(code)
@@ -2219,6 +2229,18 @@ def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int 
           False,
           False,
       ),
+      (
+          "ia-suriyani-garshuni",
+          '((suriyani OR garshuni OR karshoni OR karshuni OR "syro-malabar" OR malankara)'
+          " OR (syriac AND (malabar OR malayalam OR kerala OR travancore OR cochin OR mannanam OR pampakuda OR puthenpally OR verapoly OR diamper OR angamaly OR cranganore OR kottayam OR \"st. thomas\" OR \"saint thomas\")))"
+          " AND date:[1500 TO 1930]" + base_excl,
+          3,
+          200,
+          "pre1931",
+          1930,
+          False,
+          False,
+      ),
   ]
 
   items: list[dict] = []
@@ -2299,6 +2321,24 @@ def harvest_internet_archive(seen_ids: set[str], gpura_keys: set[tuple[str, int 
           if year and year > 1930 and not GOV_PUB_RE.search(f"{title} {extra_ctx}"):
             continue
 
+        if tag == "ia-suriyani-garshuni":
+          # Guard against Levantine/Arabic Garshuni and modern books mentioning 19th-c. events
+          if re.search(r"-(?:19[4-9]\d|20[0-2]\d)\b", ident):
+            continue
+          has_kerala_syr = (
+              bool(MALAYALAM_RE.search(f"{title} {extra_ctx}"))
+              or bool(KERALA_STRONG_RE.search(f"{title} {extra_ctx}"))
+              or bool(re.search(
+                  r"\b(?:suriyani|malankara|syro[-\s]?malabar|mannanam|pampakuda|puthenpally|"
+                  r"verapoly|diamper|angamaly|cranganore|kottayam|st\.?\s*thomas|saint\s+thomas|"
+                  r"kadavil|chalakuzhy|ramban|yakobaya|mar\s+thoma|garshuni\s+malayalam|"
+                  r"karshoni|indian\s+christians?|hebrew\s+pentateuch.*indian)\b",
+                  f"{title} {extra_ctx}",
+                  re.I,
+              ))
+          )
+          if not has_kerala_syr:
+            continue
         if is_false_positive_kerala(title, authors, extra_ctx):
           continue
         if check_malay:
@@ -3486,7 +3526,11 @@ def harvest_erara_swiss(seen_ids: set[str], gpura_keys: set[tuple[str, int | Non
       ("www.e-rara.ch", "", "book"),
       ("www.e-manuscripta.ch", "em:", "manuscript"),
   ]
-  terms = ("Malabar", "Malayalam", "Travancore", "Cochin", "Calicut", "Gundert", "Tranquebar", "Hortus Malabaricus")
+  terms = (
+      "Malabar", "Malayalam", "Travancore", "Cochin", "Calicut",
+      "Gundert", "Tranquebar", "Hortus Malabaricus",
+      "Syriac Malabar", "Diamper", "Paulinus", "Cranganore", "Angamaly",
+  )
   cands: dict[str, dict] = {}
 
   for host, prefix, media_type in hosts:
@@ -3585,6 +3629,711 @@ def harvest_erara_swiss(seen_ids: set[str], gpura_keys: set[tuple[str, int | Non
       seen_ids.add(f"erara:{rec['sourceId']}")
       items.append(rec)
   print(f"  [erara] +{len(items)} verified Swiss IIIF books & manuscripts (from {len(cands)} SRU hits)")
+  return items
+
+
+# Scholar-verified Vatican Apostolic Library (DigiVatLib) Kerala, Malayalam,
+# Suriyani, and Garshuni Malayalam manuscripts (live-verified via CORS IIIF v2).
+VATICAN_KERALA_CURATED = [
+    {
+        "sid": "Vat.sir.22",
+        "title": "Cranganore Pauline Lectionary (Vat.sir.22, 1301 CE)",
+        "altTitle": "East Syriac Pauline Lectionary copied in Shingala (Cranganore / Kodungallur), Malabar, under Mar Jacob and Patriarch Mar Yahballaha III",
+        "year": 1301,
+        "lang": "syr",
+        "langs": ["syr"],
+        "scripts": ["syr"],
+        "authors": ["Deacon Zachariah (Cranganore, Malabar)"],
+    },
+    {
+        "sid": "Vat.sir.66",
+        "title": "East Syriac Liturgy of Addai and Mari (Vat.sir.66)",
+        "altTitle": "Syriac liturgical manuscript of the Malabar East Syriac tradition",
+        "year": 1529,
+        "lang": "syr",
+        "langs": ["syr"],
+        "scripts": ["syr"],
+        "authors": [],
+    },
+    {
+        "sid": "Vat.sir.85",
+        "title": "Angamaly East Syriac Office of the Feasts (Vat.sir.85, 1562 CE)",
+        "altTitle": "East Syriac festal liturgical office copied in Angamaly, Malabar, 1562 CE",
+        "year": 1562,
+        "lang": "syr",
+        "langs": ["syr"],
+        "scripts": ["syr"],
+        "authors": [],
+    },
+    {
+        "sid": "Borg.ind.3",
+        "title": "Synods of the St. Thomas Christians of Malabar (Borg.ind.3)",
+        "altTitle": "Acts and canons of the Synods of Angamaly and Diamper (1583 to 1603) in Garshuni Malayalam and Syriac",
+        "year": 1599,
+        "lang": "ml",
+        "langs": ["ml", "syr"],
+        "scripts": ["garshuni", "syr"],
+        "authors": [],
+    },
+    {
+        "sid": "Borg.ind.18",
+        "title": "Tukasa d'Mar'itha Thomaitha d'Hendo: Statutes of Bishop Francisco Roz (Borg.ind.18, 1606)",
+        "altTitle": "Ordinances of the Diocese of St. Thomas in Malabar (Cranganore, 1606) in Garshuni Malayalam and Syriac",
+        "year": 1606,
+        "lang": "ml",
+        "langs": ["ml", "syr"],
+        "scripts": ["garshuni", "syr"],
+        "authors": ["Francisco Roz"],
+    },
+    {
+        "sid": "Borg.ind.20",
+        "title": "Synodus Odiamperitana Malabaria: Synod of Diamper (Borg.ind.20)",
+        "altTitle": "Records of the Synod of Diamper (Udayamperoor, 1599) in Malabar, Garshuni Malayalam and Syriac",
+        "year": 1599,
+        "lang": "ml",
+        "langs": ["ml", "syr", "la"],
+        "scripts": ["garshuni", "syr"],
+        "authors": [],
+    },
+    {
+        "sid": "Borg.ind.21",
+        "title": "Acts of the Synods of Angamaly (1583) and Diamper (1599) in Garshuni Malayalam (Borg.ind.21)",
+        "altTitle": "Garshuni Malayalam and Syriac manuscript of the Malabar Church synods (1583 to 1603)",
+        "year": 1599,
+        "lang": "ml",
+        "langs": ["ml", "syr"],
+        "scripts": ["garshuni", "syr"],
+        "authors": [],
+    },
+    {
+        "sid": "Vat.ind.18",
+        "title": "Canons of the Synod of Diamper, Diocese of Cochin (Vat.ind.18)",
+        "altTitle": "Malabar synodal canons (1583 to 1603) written under Bishop Francisco Roz in Garshuni Malayalam and Syriac",
+        "year": 1599,
+        "lang": "ml",
+        "langs": ["ml", "syr"],
+        "scripts": ["garshuni", "syr"],
+        "authors": ["Francisco Roz"],
+    },
+    {
+        "sid": "Borg.ind.1",
+        "title": "Dictionarium Linguae Vulgaris Malabaricae (Borg.ind.1)",
+        "altTitle": "Early Malayalam and Malabar vernacular dictionary from the Borgia Indian collection",
+        "year": 1750,
+        "lang": "ml",
+        "langs": ["ml", "la", "pt"],
+        "scripts": [],
+        "authors": [],
+    },
+    {
+        "sid": "Borg.ind.2",
+        "title": "Grammatica Linguae Vulgaris Malabaricae (Borg.ind.2)",
+        "altTitle": "Malayalam grammar in Portuguese attributed to Bishop Angelo Francis of Malabar",
+        "year": 1710,
+        "lang": "ml",
+        "langs": ["ml", "pt"],
+        "scripts": [],
+        "authors": ["Angelo Francis"],
+    },
+    {
+        "sid": "Borg.ind.10",
+        "title": "Vocabulario da Lingoa Malabar (Borg.ind.10)",
+        "altTitle": "Dictionarium Malabarico-Lusitanum by Johann Ernst Hanxleden (Arnos Padiri) and Antonio Pimentel",
+        "year": 1730,
+        "lang": "ml",
+        "langs": ["ml", "pt"],
+        "scripts": [],
+        "authors": ["Johann Ernst Hanxleden", "Antonio Pimentel"],
+    },
+    {
+        "sid": "Borg.ind.12",
+        "title": "Vocabulario Tamulico com a Significaçam Portugueza, Ambalacassa (Borg.ind.12, 1679)",
+        "altTitle": "Tamil-Portuguese dictionary printed at Ambazhakad (Ambalacassa), Malabar, 1679, with Balthasar da Costa Arte Tamulica",
+        "year": 1679,
+        "lang": "ta",
+        "langs": ["ta", "pt"],
+        "scripts": [],
+        "authors": ["Antão de Proença", "Balthasar da Costa"],
+    },
+    {
+        "sid": "Borg.ind.22",
+        "title": "Catechismus Malabaricus Doctrinae Christianae (Borg.ind.22, 1767)",
+        "altTitle": "Malayalam Christian catechism associated with Bishop Angelo Francis of Malabar",
+        "year": 1767,
+        "lang": "ml",
+        "langs": ["ml", "la"],
+        "scripts": [],
+        "authors": ["Angelo Francis"],
+    },
+    {
+        "sid": "Borg.ind.25",
+        "title": "Grammatica Malabarico-Lusitana et Dictionariolum (Borg.ind.25)",
+        "altTitle": "18th-century Malayalam-Portuguese grammar and short dictionary from the Borgia Indian collection",
+        "year": 1750,
+        "lang": "ml",
+        "langs": ["ml", "pt"],
+        "scripts": [],
+        "authors": [],
+    },
+    {
+        "sid": "Borg.ind.26",
+        "title": "Catechismo Malabarico (Borg.ind.26)",
+        "altTitle": "Early Malayalam Christian catechism from the Malabar mission in the Borgia Indian collection",
+        "year": 1750,
+        "lang": "ml",
+        "langs": ["ml", "pt"],
+        "scripts": [],
+        "authors": [],
+    },
+    {
+        "sid": "Borg.sir.81",
+        "title": "Synodicon Orientale: East Syriac Canon Law Codex (Borg.sir.81)",
+        "altTitle": "East Syriac canonical collection of the Church of the East (Borgia Syriac collection)",
+        "year": 1869,
+        "lang": "syr",
+        "langs": ["syr"],
+        "scripts": ["syr"],
+        "authors": [],
+    },
+    {
+        "sid": "Borg.sir.82",
+        "title": "Synodicon Orientale: East Syriac Councils and Canons (Borg.sir.82)",
+        "altTitle": "East Syriac synodal canons of the Church of the East (Borgia Syriac collection)",
+        "year": 1869,
+        "lang": "syr",
+        "langs": ["syr"],
+        "scripts": ["syr"],
+        "authors": [],
+    },
+]
+
+
+def harvest_vatican_digivatlib(seen_ids: set[str]) -> list[dict]:
+  """Verifies curated Vatican Apostolic Library (DigiVatLib) Kerala/Syriac/Garshuni IIIF manuscripts."""
+  def verify_vat(spec: dict) -> dict | None:
+    sid = spec["sid"]
+    if f"vatlib:{sid}" in seen_ids:
+      return None
+    try:
+      mf = fetch_json(f"https://digi.vatlib.it/iiif/MSS_{urllib.parse.quote(sid)}/manifest.json", timeout=18)
+      pp, thumb, _ = _extract_iiif_summary(mf)
+      if pp <= 0:
+        return None
+      rec = {
+          "source": "vatlib",
+          "sourceId": sid,
+          "title": spec["title"],
+          "altTitle": spec["altTitle"],
+          "year": spec["year"],
+          "type": "manuscript",
+          "lang": spec["lang"],
+          "langs": list(spec["langs"]),
+          "authors": list(spec["authors"]),
+          "pageCount": pp,
+          "thumb": thumb,
+          "pdBasis": "pre1901" if (spec["year"] is not None and spec["year"] <= 1900) else "allowlist",
+      }
+      if spec.get("scripts"):
+        rec["scripts"] = list(spec["scripts"])
+      return rec
+    except Exception as exc:
+      print(f"  [vatlib] warn {sid}: {exc}", file=sys.stderr)
+      return None
+
+  items: list[dict] = []
+  with ThreadPoolExecutor(max_workers=6) as ex:
+    for rec in ex.map(verify_vat, VATICAN_KERALA_CURATED):
+      if rec and f"vatlib:{rec['sourceId']}" not in seen_ids:
+        seen_ids.add(f"vatlib:{rec['sourceId']}")
+        items.append(rec)
+  print(f"  [vatlib] +{len(items)} verified Vatican Library IIIF manuscripts")
+  return items
+
+
+# Verified digitized (>0 canvases) Cambridge University Digital Library (CUDL)
+# Kerala, Buchanan Syriac & Cochin Hebrew, Grantha/Malayalam palm-leaf, and
+# historic Travancore / South India photo albums.
+CUDL_KERALA_CURATED = [
+    {
+        "slug": "MS-OO-00001-00001",
+        "title": "The Buchanan Bible (Cambridge MS Oo.1.1-2)",
+        "altTitle": "12th-century Estrangelo Syriac pandect presented by Mar Dionysius I at Kandanad, Kerala, to Claudius Buchanan in 1806",
+        "year": 1190,
+        "type": "manuscript",
+        "lang": "syr",
+        "langs": ["syr"],
+        "scripts": ["syr"],
+        "authors": ["Claudius Buchanan (collector)"],
+    },
+    {
+        "slug": "MS-OO-00001-00016-00001",
+        "title": "Cochin Hebrew Translation of the New Testament (Cambridge MS Oo.1.16.1-2)",
+        "altTitle": "Hebrew New Testament manuscript acquired from the Malabar Jews of Kochi (Cochin), Kerala, by Claudius Buchanan in 1806",
+        "year": 1750,
+        "type": "manuscript",
+        "lang": "he",
+        "langs": ["he"],
+        "scripts": [],
+        "authors": ["Claudius Buchanan (collector)"],
+    },
+    {
+        "slug": "MS-OO-00001-00032",
+        "title": "Cochin Hebrew Translation of the New Testament (Cambridge MS Oo.1.32)",
+        "altTitle": "Hebrew manuscript of the New Testament from the Malabar Jewish community of Kochi (Cochin), acquired by Claudius Buchanan in 1806",
+        "year": 1750,
+        "type": "manuscript",
+        "lang": "he",
+        "langs": ["he"],
+        "scripts": [],
+        "authors": ["Claudius Buchanan (collector)"],
+    },
+    {
+        "slug": "MS-ADD-02092",
+        "title": "Aitareyopaniṣadbhāṣya (Cambridge MS Add.2092)",
+        "altTitle": "Śaṅkara's commentary on the Aitareya Upaniṣad, South Indian palm-leaf manuscript (1593-94 CE)",
+        "year": 1594,
+        "type": "manuscript",
+        "lang": "sa",
+        "langs": ["sa"],
+        "scripts": [],
+        "authors": ["Śaṅkara"],
+    },
+    {
+        "slug": "MS-ADD-01262",
+        "title": "Irupattunālāyirappaṭi, Vol. 1 (Cambridge MS Add.1262)",
+        "altTitle": "Periyavācāṉpiḷḷai's Vaiṣṇava Maṇipravāḷam commentary in Grantha and Tamil scripts on palm leaf",
+        "year": 1850,
+        "type": "manuscript",
+        "lang": "ta",
+        "langs": ["ta", "sa"],
+        "scripts": ["grantha", "ta"],
+        "authors": ["Periyavācāṉpiḷḷai"],
+    },
+    {
+        "slug": "MS-ADD-01263",
+        "title": "Irupattunālāyirappaṭi, Vol. 2 (Cambridge MS Add.1263)",
+        "altTitle": "Periyavācāṉpiḷḷai's Vaiṣṇava Maṇipravāḷam commentary in Grantha and Tamil scripts on palm leaf",
+        "year": 1850,
+        "type": "manuscript",
+        "lang": "ta",
+        "langs": ["ta", "sa"],
+        "scripts": ["grantha", "ta"],
+        "authors": ["Periyavācāṉpiḷḷai"],
+    },
+    {
+        "slug": "MS-ADD-01264",
+        "title": "Irupattunālāyirappaṭi, Vol. 3 (Cambridge MS Add.1264)",
+        "altTitle": "Periyavācāṉpiḷḷai's Vaiṣṇava Maṇipravāḷam commentary in Grantha and Tamil scripts on palm leaf",
+        "year": 1850,
+        "type": "manuscript",
+        "lang": "ta",
+        "langs": ["ta", "sa"],
+        "scripts": ["grantha", "ta"],
+        "authors": ["Periyavācāṉpiḷḷai"],
+    },
+    {
+        "slug": "MS-ADD-01265",
+        "title": "Irupattunālāyirappaṭi, Vol. 4 (Cambridge MS Add.1265)",
+        "altTitle": "Periyavācāṉpiḷḷai's Vaiṣṇava Maṇipravāḷam commentary in Grantha and Tamil scripts on palm leaf",
+        "year": 1850,
+        "type": "manuscript",
+        "lang": "ta",
+        "langs": ["ta", "sa"],
+        "scripts": ["grantha", "ta"],
+        "authors": ["Periyavācāṉpiḷḷai"],
+    },
+    {
+        "slug": "PH-Y-00303-E",
+        "title": "Photograph Collection of John Abercromby Alexander: Travancore & Ceylon (RCS Y303E)",
+        "altTitle": "Royal Commonwealth Society historical photograph album covering Travancore and South India",
+        "year": 1895,
+        "type": "image",
+        "lang": "en",
+        "langs": ["en"],
+        "scripts": [],
+        "authors": ["John Abercromby Alexander"],
+    },
+    {
+        "slug": "PH-RCS-FISHER-00002",
+        "title": "Fisher Volume II: Ceylon, South India and Burma (RCS/Fisher 2, 1907)",
+        "altTitle": "Royal Commonwealth Society historical photographs of South India, Madras, Nilgiris, and Tanjore",
+        "year": 1907,
+        "type": "image",
+        "lang": "en",
+        "langs": ["en"],
+        "scripts": [],
+        "authors": ["Arthur Hadrian Allcroft Fisher"],
+    },
+    {
+        "slug": "PH-Y-03022-EE",
+        "title": "Panorama of Ootacamund (Udagamandalam) by A.T.W. Penn (RCS Y3022EE)",
+        "altTitle": "Historical Nilgiris panorama from the Royal Commonwealth Society collection",
+        "year": 1885,
+        "type": "image",
+        "lang": "en",
+        "langs": ["en"],
+        "scripts": [],
+        "authors": ["Albert Thomas Watson Penn"],
+    },
+    {
+        "slug": "PH-Y-03022-FF",
+        "title": "Views in Ootacamund and the Nilgiris (RCS Y3022FF)",
+        "altTitle": "Historical photographs of Ootacamund and the Nilgiris from the Royal Commonwealth Society collection",
+        "year": 1885,
+        "type": "image",
+        "lang": "en",
+        "langs": ["en"],
+        "scripts": [],
+        "authors": ["Albert Thomas Watson Penn"],
+    },
+]
+
+
+def harvest_cambridge_cudl(seen_ids: set[str]) -> list[dict]:
+  """Gently verifies curated Cambridge University Digital Library (CUDL) Kerala/Syriac/Grantha IIIF items."""
+  items: list[dict] = []
+  for spec in CUDL_KERALA_CURATED:
+    slug = spec["slug"]
+    if f"cudl:{slug}" in seen_ids:
+      continue
+    time.sleep(0.3)
+    try:
+      mf = fetch_json(f"https://cudl.lib.cam.ac.uk/iiif/{urllib.parse.quote(slug)}", timeout=18)
+      pp, thumb, _ = _extract_iiif_summary(mf)
+      if pp <= 0:
+        continue
+      rec = {
+          "source": "cudl",
+          "sourceId": slug,
+          "title": spec["title"],
+          "altTitle": spec["altTitle"],
+          "year": spec["year"],
+          "type": spec["type"],
+          "lang": spec["lang"],
+          "langs": list(spec["langs"]),
+          "authors": list(spec["authors"]),
+          "pageCount": pp,
+          "thumb": thumb,
+          "pdBasis": "pre1901" if (spec["year"] is not None and spec["year"] <= 1900) else "pre1931",
+      }
+      if spec.get("scripts"):
+        rec["scripts"] = list(spec["scripts"])
+      seen_ids.add(f"cudl:{slug}")
+      items.append(rec)
+    except Exception as exc:
+      print(f"  [cudl] warn {slug}: {exc}", file=sys.stderr)
+  print(f"  [cudl] +{len(items)} verified Cambridge CUDL IIIF items")
+  return items
+
+
+def harvest_srite_kerala(seen_ids: set[str]) -> list[dict]:
+  """Harvests open-access Kerala Syriac, Vattezhuttu, and Hebrew epigraphy from István Perczel's SRITE portals."""
+  portals = [
+      ("syriac", "https://syriac.srite.at"),
+      ("hebrew", "https://hebrew.srite.at"),
+  ]
+  raw_entries: list[tuple[str, str, dict]] = []
+  for sub, base_url in portals:
+    page = 1
+    while True:
+      try:
+        data = fetch_json(f"{base_url}/wp-json/tainacan/v2/items?perpage=50&paged={page}", timeout=20)
+      except Exception as exc:
+        print(f"  [srite] warn {sub} p{page}: {exc}", file=sys.stderr)
+        break
+      batch = data.get("items") if isinstance(data, dict) else []
+      if not batch:
+        break
+      for raw in batch:
+        if isinstance(raw, dict) and raw.get("id"):
+          raw_entries.append((sub, base_url, raw))
+      if len(batch) < 50:
+        break
+      page += 1
+
+  def enrich_srite(entry: tuple[str, str, dict]) -> dict | None:
+    sub, base_url, raw = entry
+    num_id = str(raw.get("id") or "").strip()
+    sid = f"{sub}:{num_id}"
+    if not num_id or f"srite:{sid}" in seen_ids:
+      return None
+    try:
+      atts = fetch_json(f"{base_url}/wp-json/tainacan/v2/items/{num_id}/attachments?perpage=50", timeout=15)
+    except Exception:
+      return None
+    imgs = [
+        a for a in (atts if isinstance(atts, list) else [])
+        if isinstance(a, dict) and a.get("url") and str(a.get("mime_type") or "image/").startswith("image/")
+    ]
+    if not imgs:
+      return None
+
+    meta = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+
+    def get_m(*keys: str) -> str:
+      for k in keys:
+        v = meta.get(k)
+        if isinstance(v, dict) and isinstance(v.get("value_as_string"), str) and v["value_as_string"].strip():
+          return v["value_as_string"].strip()
+      return ""
+
+    raw_title = clean_title_text(str(raw.get("title") or sid))
+    place = get_m("place")
+    date_str = get_m("date", "date-2")
+    year = extract_year(date_str) or extract_year(raw_title)
+    if sub == "hebrew" and place and place.lower() not in raw_title.lower():
+      short_place = place.split(",")[0].strip()
+      if short_place and not short_place.lower().startswith("copy"):
+        title = f"{raw_title} ({short_place} Hebrew Inscription)"
+      else:
+        title = f"{raw_title} (Kerala Hebrew Inscription)"
+    else:
+      title = raw_title
+
+    alt_parts = [p for p in (place, get_m("provenance"), get_m("hebrew-date")) if p]
+    alt_title = " · ".join(alt_parts[:3])
+
+    lang_raw = get_m("language")
+    if sub == "hebrew":
+      lang, langs = "he", ["he", "en"]
+    else:
+      lang, langs = normalize_lang(lang_raw, title)
+      if "en" not in langs:
+        langs.append("en")
+
+    scripts: list[str] = []
+    script_raw = get_m("script").lower()
+    if "vattezhut" in script_raw or "vattelut" in script_raw:
+      scripts.append("vatt")
+    if any(k in script_raw for k in ("serto", "estrangelo", "syriac")) or lang == "syr":
+      scripts.append("syr")
+    if "garshuni" in script_raw or "karsh" in script_raw:
+      scripts.append("garshuni")
+
+    thumb = ""
+    first_img = imgs[0]
+    sizes = (first_img.get("media_details") or {}).get("sizes") or {}
+    if isinstance(sizes.get("medium"), dict) and sizes["medium"].get("source_url"):
+      thumb = str(sizes["medium"]["source_url"])
+    else:
+      thumb = str(first_img.get("url") or "")
+
+    has_text = bool(get_m("original-text", "text-with-translation", "translation", "translation-2", "malayalam-translation"))
+    author_raw = get_m("author")
+    if author_raw and author_raw.lower() != "unknown":
+      short_author = author_raw.split(",")[0].strip() if len(author_raw) > 75 else author_raw
+      authors = [short_author]
+    else:
+      authors = (
+          ["SRITE Project (István Perczel, Carsten Wilke & team)"]
+          if sub == "hebrew"
+          else ["SRITE Project (István Perczel & team)"]
+      )
+    rec = {
+        "source": "srite",
+        "sourceId": sid,
+        "title": title,
+        "altTitle": alt_title,
+        "year": year,
+        "type": "manuscript" if sub == "syriac" else "image",
+        "lang": lang,
+        "langs": langs,
+        "authors": authors,
+        "pageCount": len(imgs),
+        "thumb": thumb,
+        "itemUrl": str(raw.get("url") or ""),
+        "pdBasis": "allowlist",
+    }
+    if scripts:
+      rec["scripts"] = scripts
+    if has_text:
+      ocr_langs = [c for c in langs if c in ("ml", "syr", "he", "en")]
+      rec["ocr"] = {
+          "c": len(imgs),
+          "p": len(imgs),
+          "s": ocr_langs or ["en"],
+          "e": ["srite"],
+      }
+    return rec
+
+  items: list[dict] = []
+  with ThreadPoolExecutor(max_workers=8) as ex:
+    for rec in ex.map(enrich_srite, raw_entries):
+      if rec and f"srite:{rec['sourceId']}" not in seen_ids:
+        seen_ids.add(f"srite:{rec['sourceId']}")
+        items.append(rec)
+  print(f"  [srite] +{len(items)} verified SRITE Kerala epigraphy items (from {len(raw_entries)} API entries)")
+  return items
+
+
+def harvest_rijksmuseum_malabar(seen_ids: set[str]) -> list[dict]:
+  """Harvests CC0 Dutch VOC Malabar/Cochin/Cranganore/Calicut/Quilon/Travancore prints from Rijksmuseum via Europeana."""
+  params = urllib.parse.urlencode({
+      "wskey": "api2demo",
+      "query": (
+          '(Malabar OR Cranganore OR Kranganoor OR Calicut OR Cananor OR Cannanore '
+          'OR Quilon OR Travancore OR ("Cochin" AND (Malabar OR India OR Indie OR VOC OR Verovering OR Fort OR kust))) '
+          'AND DATA_PROVIDER:"Rijksmuseum"'
+      ),
+      "reusability": "open",
+      "rows": "100",
+  })
+  try:
+    data = fetch_json(f"https://api.europeana.eu/record/v2/search.json?{params}", timeout=20)
+  except Exception as exc:
+    print(f"  [rijks] warn Europeana query failed: {exc}", file=sys.stderr)
+    return []
+
+  items: list[dict] = []
+  kerala_rijks_re = re.compile(
+      r"\b(?:malabar|cochin|cranganor|kranganoor|calicut|cananor|cannanore|quilon|travancore|samorin|zamorin)\b",
+      re.I,
+  )
+  reject_rijks_re = re.compile(
+      r"\b(?:charles[\s-]?nicolas|ziekenhuis|parijs|paris|cochin[-\s]?china|prentmaker.*cochin|"
+      r"portret\s+van.*cochin|mardijk|bombay|lapwing|vogel|bird|flore|herbarium)\b",
+      re.I,
+  )
+  for it in (data.get("items") or []):
+    title = clean_title_text((it.get("title") or [""])[0])
+    if not title or not kerala_rijks_re.search(title) or reject_rijks_re.search(title):
+      continue
+    shown_at = str((it.get("edmIsShownAt") or [""])[0] or "").strip()
+    img_url = str((it.get("edmIsShownBy") or [""])[0] or "").strip()
+    if not shown_at or not img_url:
+      continue
+    m_hdl = re.search(r"(RM0001\.COLLECT\.\d+)", shown_at, re.I)
+    if not m_hdl:
+      continue
+    sid = m_hdl.group(1)
+    if f"rijks:{sid}" in seen_ids:
+      continue
+    year = extract_year(it.get("year")) or extract_year(title)
+    if year is not None and year > 1930:
+      continue
+    authors = [str(x).strip() for x in (it.get("dcCreator") or []) if str(x).strip()][:3]
+    thumb = re.sub(r"=[^=/]+$", "=w320", img_url) if "googleusercontent.com" in img_url or "ggpht.com" in img_url else img_url
+    seen_ids.add(f"rijks:{sid}")
+    items.append({
+        "source": "rijks",
+        "sourceId": sid,
+        "title": title,
+        "year": year,
+        "type": "image",
+        "lang": "nl",
+        "langs": ["nl"],
+        "authors": authors,
+        "pageCount": 1,
+        "thumb": thumb,
+        "manifestUrl": img_url,
+        "itemUrl": shown_at,
+        "pdBasis": "pre1901" if (year is not None and year <= 1900) else "allowlist",
+    })
+  print(f"  [rijks] +{len(items)} verified CC0 Rijksmuseum VOC Malabar historical views")
+  return items
+
+
+def harvest_ia_suriyani_only(seen_ids: set[str], gpura_keys: set[tuple[str, int | None]]) -> list[dict]:
+  """Targeted IA harvest for pre-1931 Kerala Suriyani and Garshuni Malayalam items (used in incremental merge)."""
+  base_excl = " AND mediatype:texts AND NOT collection:inlibrary AND NOT collection:printdisabled AND NOT collection:kerala-archives"
+  blocked_cols = {"inlibrary", "printdisabled", "kerala-archives"}
+  q = (
+      '((suriyani OR garshuni OR karshoni OR karshuni OR "syro-malabar" OR malankara)'
+      ' OR (syriac AND (malabar OR malayalam OR kerala OR travancore OR cochin OR mannanam OR pampakuda OR puthenpally OR verapoly OR diamper OR angamaly OR cranganore OR kottayam OR "st. thomas" OR "saint thomas")))'
+      " AND date:[1500 TO 1930]" + base_excl
+  )
+  items: list[dict] = []
+  for page in range(1, 4):
+    qs = urllib.parse.urlencode(
+        {
+            "q": q,
+            "fl[]": [
+                "identifier", "title", "date", "creator", "language", "imagecount",
+                "collection", "subject", "description", "format", "ocr",
+                "ocr_parameters", "ocr_detected_script", "ocr_detected_lang",
+            ],
+            "rows": 200,
+            "page": page,
+            "sort[]": "date asc",
+            "output": "json",
+        },
+        doseq=True,
+    )
+    try:
+      res = fetch_json(f"https://archive.org/advancedsearch.php?{qs}", timeout=25)
+    except Exception as exc:
+      print(f"  [ia-suriyani] warn p{page}: {exc}", file=sys.stderr)
+      break
+    resp = res.get("response") or {}
+    docs = resp.get("docs") or []
+    if not docs:
+      break
+    for d in docs:
+      ident = str(d.get("identifier") or "").strip()
+      if not ident or f"ia:{ident}" in seen_ids or f"ia:{ident}" in RETIRED_DUPLICATE_IDS:
+        continue
+      if re.search(r"-(?:19[4-9]\d|20[0-2]\d)\b", ident):
+        continue
+      cols = {str(c).lower() for c in (d.get("collection") or [])}
+      if cols & blocked_cols:
+        continue
+      raw_ic = str(d.get("imagecount") or "").strip()
+      if raw_ic == "0":
+        continue
+      page_count = int(raw_ic) if raw_ic.isdigit() else None
+      raw_title = d.get("title")
+      title = clean_title_text(raw_title[0] if isinstance(raw_title, list) and raw_title else (raw_title or ident))
+      raw_creator = d.get("creator")
+      authors = (
+          [str(x).strip() for x in raw_creator if str(x).strip()]
+          if isinstance(raw_creator, list)
+          else ([str(raw_creator).strip()] if raw_creator else [])
+      )
+      subj_str = " ".join(str(x) for x in (d.get("subject") or [])) if isinstance(d.get("subject"), list) else str(d.get("subject") or "")
+      desc_str = " ".join(str(x) for x in (d.get("description") or [])) if isinstance(d.get("description"), list) else str(d.get("description") or "")
+      extra_ctx = f"{ident} {subj_str} {desc_str[:300]}"
+      year = extract_year(d.get("date")) or extract_year(title)
+      if year is None or year > 1930:
+        continue
+      has_kerala_syr = (
+          bool(MALAYALAM_RE.search(f"{title} {extra_ctx}"))
+          or bool(KERALA_STRONG_RE.search(f"{title} {extra_ctx}"))
+          or bool(re.search(
+              r"\b(?:suriyani|malankara|syro[-\s]?malabar|mannanam|pampakuda|puthenpally|"
+              r"verapoly|diamper|angamaly|cranganore|kottayam|christians?\s+of\s+st\.?\s*thomas|"
+              r"st\.?\s*thomas\s+christians?|kadavil|chalakuzhy|ramban|yakobaya|mar\s+thoma|"
+              r"garshuni\s+malayalam|karshoni|hebrew\s+pentateuch.*indian)\b",
+              f"{title} {extra_ctx}",
+              re.I,
+          ))
+      )
+      if not has_kerala_syr or is_false_positive_kerala(title, authors, extra_ctx):
+        continue
+      dk = norm_dedup_key(title)
+      if (dk, year) in gpura_keys:
+        continue
+      lang, langs = normalize_lang(d.get("language"), title)
+      seen_ids.add(f"ia:{ident}")
+      rec = {
+          "source": "ia",
+          "sourceId": ident,
+          "title": title,
+          "year": year,
+          "type": "book",
+          "lang": lang,
+          "langs": langs,
+          "authors": authors[:4],
+          "pageCount": page_count,
+          "thumb": f"https://archive.org/services/img/{urllib.parse.quote(ident)}",
+          "pdBasis": "pre1901" if year <= 1900 else "pre1931",
+      }
+      ia_ocr = extract_ia_ocr_meta(d, langs, page_count)
+      if ia_ocr:
+        rec["ocr"] = ia_ocr
+      items.append(rec)
+    if page * 200 >= int(resp.get("numFound") or 0):
+      break
+  print(f"  [ia-suriyani] +{len(items)} verified pre-1931 Kerala Suriyani/Garshuni IA items")
   return items
 
 
@@ -3825,13 +4574,18 @@ def main() -> None:
   backfill_seeds = "--backfill-seeds" in sys.argv
   backfill_filter = ""
   enabled_sources: set[str] | None = None
+  merge_sources: set[str] | None = None
   for arg in sys.argv[1:]:
     if arg.startswith("--sources="):
       enabled_sources = {x.strip().lower() for x in arg.split("=", 1)[1].split(",") if x.strip()}
+    elif arg.startswith("--merge-sources="):
+      merge_sources = {x.strip().lower() for x in arg.split("=", 1)[1].split(",") if x.strip()}
     elif arg.startswith("--backfill-filter="):
       backfill_filter = arg.split("=", 1)[1].strip().lower()
 
   def want(src: str) -> bool:
+    if merge_sources is not None:
+      return src in merge_sources
     return enabled_sources is None or src in enabled_sources
 
   all_items: list[dict] = []
@@ -3851,26 +4605,33 @@ def main() -> None:
   seed_count = len(all_items)
   print(f"  [seed] +{seed_count} curated flagship records")
 
-  if (apply_seeds_only or apply_native_only or backfill_ia or backfill_seeds) and os.path.exists(OUTPUT_PATH):
+  if (apply_seeds_only or apply_native_only or backfill_ia or backfill_seeds or merge_sources is not None) and os.path.exists(OUTPUT_PATH):
     with open(OUTPUT_PATH, encoding="utf-8") as f:
       existing = json.load(f)
     cleaned_titles = 0
+    refresh_drop = {s for s in (merge_sources or set()) if s not in ("ia-suriyani",)}
     for it in existing.get("items", []):
       key = f"{it['source']}:{it['sourceId']}"
       if key in seen_ids or key in RETIRED_DUPLICATE_IDS:
         continue
+      if merge_sources is not None and it["source"] in refresh_drop:
+        continue
       seen_ids.add(key)
-      it.pop("scripts", None)
+      if it.get("source") not in ("vatlib", "cudl", "srite"):
+        it.pop("scripts", None)
       if normalize_existing_ia_record(it):
         cleaned_titles += 1
       all_items.append(it)
     print(f"  [existing] kept {len(all_items) - seed_count} harvested records (cleaned_titles={cleaned_titles})")
-  else:
+
+  if merge_sources is not None or not (apply_seeds_only or apply_native_only or backfill_ia or backfill_seeds):
     gpura_keys = load_gpura_dedup_keys()
     print(f"Loaded {len(gpura_keys)} Granthappura dedup keys.")
     ws_commons_files: set[str] = set()
     if want("ia"):
       all_items.extend(harvest_internet_archive(seen_ids, gpura_keys))
+    elif merge_sources is not None and "ia-suriyani" in merge_sources:
+      all_items.extend(harvest_ia_suriyani_only(seen_ids, gpura_keys))
     if want("ws"):
       all_items.extend(harvest_wikisource(seen_ids, gpura_keys, ws_commons_files))
     if want("commons"):
@@ -3883,10 +4644,18 @@ def main() -> None:
       all_items.extend(harvest_bsb_mdz(seen_ids, gpura_keys))
     if want("onb"):
       all_items.extend(harvest_onb_austria(seen_ids, gpura_keys))
-    if enabled_sources is not None and "hei" in enabled_sources:
+    if want("hei"):
       all_items.extend(harvest_heidelberg(seen_ids, gpura_keys))
     if want("erara"):
       all_items.extend(harvest_erara_swiss(seen_ids, gpura_keys))
+    if want("vatlib"):
+      all_items.extend(harvest_vatican_digivatlib(seen_ids))
+    if want("cudl"):
+      all_items.extend(harvest_cambridge_cudl(seen_ids))
+    if want("srite"):
+      all_items.extend(harvest_srite_kerala(seen_ids))
+    if want("rijks"):
+      all_items.extend(harvest_rijksmuseum_malabar(seen_ids))
 
   # 3. Enforce strict dual-PD CI gate, apply native-script titles & hard cap
   validated = [
@@ -3976,7 +4745,7 @@ def main() -> None:
     if it.get("ocr") is None:
       it.pop("ocr", None)
 
-  gpura_ocr = existing_gpura_ocr if (apply_seeds_only or apply_native_only or backfill_ia or backfill_seeds) and existing_gpura_ocr else (fetch_gpura_ocr_summary() or existing_gpura_ocr)
+  gpura_ocr = existing_gpura_ocr if (apply_seeds_only or apply_native_only or backfill_ia or backfill_seeds or merge_sources is not None) and existing_gpura_ocr else (fetch_gpura_ocr_summary() or existing_gpura_ocr)
 
   retired_cids = assign_catalog_short_ids(validated)
 

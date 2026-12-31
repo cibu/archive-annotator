@@ -138,6 +138,42 @@
       prefetchConcurrency: 1,
       supportsSuggest: false,
     },
+    vatlib: {
+      code: 'vatlib',
+      v5Kind: null,
+      name: 'Vatican Apostolic Library (DigiVatLib)',
+      shortHost: 'digi.vatlib.it',
+      homeUrl: 'https://digi.vatlib.it',
+      prefetchConcurrency: 1,
+      supportsSuggest: false,
+    },
+    cudl: {
+      code: 'cudl',
+      v5Kind: null,
+      name: 'Cambridge University Digital Library',
+      shortHost: 'cudl.lib.cam.ac.uk',
+      homeUrl: 'https://cudl.lib.cam.ac.uk',
+      prefetchConcurrency: 1,
+      supportsSuggest: false,
+    },
+    srite: {
+      code: 'srite',
+      v5Kind: null,
+      name: 'SRITE Kerala Epigraphy & Syriac Archive',
+      shortHost: 'srite.at',
+      homeUrl: 'https://srite.at',
+      prefetchConcurrency: 1,
+      supportsSuggest: false,
+    },
+    rijks: {
+      code: 'rijks',
+      v5Kind: null,
+      name: 'Rijksmuseum Amsterdam',
+      shortHost: 'rijksmuseum.nl',
+      homeUrl: 'https://www.rijksmuseum.nl',
+      prefetchConcurrency: 1,
+      supportsSuggest: false,
+    },
   };
 
   const V5_KIND_TO_SOURCE = {};
@@ -299,6 +335,30 @@
       const url = item.itemUrl || `https://www.${host}/id/${encodeURIComponent(rawId)}`;
       return { url, label: host, name: isManu ? 'Swiss Manuscripts (e-manuscripta)' : meta.name };
     }
+    if (source === 'vatlib') {
+      const cleanSid = sid.replace(/^MSS_/i, '');
+      const url = item.itemUrl || `https://digi.vatlib.it/view/MSS_${encodeURIComponent(cleanSid)}`;
+      return { url, label: 'digi.vatlib.it', name: meta.name };
+    }
+    if (source === 'cudl') {
+      const url = item.itemUrl || `https://cudl.lib.cam.ac.uk/view/${encodeURIComponent(sid)}`;
+      return { url, label: 'cudl.lib.cam.ac.uk', name: meta.name };
+    }
+    if (source === 'srite') {
+      const m = sid.match(/^(syriac|hebrew):(\d+)$/i);
+      const sub = m ? m[1].toLowerCase() : 'syriac';
+      const numId = m ? m[2] : sid;
+      const url = item.itemUrl || `https://${sub}.srite.at/?p=${encodeURIComponent(numId)}`;
+      return {
+        url,
+        label: `${sub}.srite.at`,
+        name: sub === 'hebrew' ? 'SRITE Kerala Hebrew Epigraphy' : 'SRITE Kerala Syriac Archive',
+      };
+    }
+    if (source === 'rijks') {
+      const url = item.itemUrl || `https://hdl.handle.net/10934/${encodeURIComponent(sid)}`;
+      return { url, label: 'rijksmuseum.nl', name: meta.name };
+    }
     const url = item.itemUrl || sid;
     const host = safeHostname(url) || meta.shortHost;
     return { url, label: host, name: host || meta.name };
@@ -336,6 +396,13 @@
       const rawId = isManu ? sid.slice(3) : sid;
       const host = isManu ? 'www.e-manuscripta.ch' : 'www.e-rara.ch';
       return `https://${host}/i3f/v20/${encodeURIComponent(rawId)}/manifest`;
+    }
+    if (source === 'vatlib') {
+      const cleanSid = sid.replace(/^MSS_/i, '');
+      return `https://digi.vatlib.it/iiif/MSS_${encodeURIComponent(cleanSid)}/manifest.json`;
+    }
+    if (source === 'cudl') {
+      return `https://cudl.lib.cam.ac.uk/iiif/${encodeURIComponent(sid)}`;
     }
     if (source === 'iiif') return sid;
     return '';
@@ -762,18 +829,52 @@
         };
       }
     }
-    if (host === 'cudl.lib.cam.ac.uk') {
-      const m = path.match(/^\/view\/([A-Za-z0-9._-]+)/i);
+    if (host === 'digi.vatlib.it' || host === 'opac.vatlib.it') {
+      const m = path.match(/^\/(?:view\/MSS_|iiif\/MSS_|mss\/detail\/)([A-Za-z0-9._-]+)(?:\/manifest\.json)?\/?$/i);
       if (m && m[1]) {
-        const manifestUrl = `https://cudl.lib.cam.ac.uk/iiif/${m[1]}`;
+        const sid = m[1].replace(/^MSS_/i, '');
         return {
           ok: true,
-          source: 'iiif',
-          sourceId: manifestUrl,
-          key: `iiif:${manifestUrl}`,
-          itemUrl: trimmed,
+          source: 'vatlib',
+          sourceId: sid,
+          key: `vatlib:${sid}`,
+          itemUrl: `https://digi.vatlib.it/view/MSS_${encodeURIComponent(sid)}`,
+          manifestUrl: getDefaultManifestUrl('vatlib', sid),
+          label: 'digi.vatlib.it',
+        };
+      }
+    }
+    if (host === 'cudl.lib.cam.ac.uk') {
+      const m = path.match(/^\/(?:view|iiif)\/([A-Za-z0-9._-]+)/i);
+      if (m && m[1]) {
+        const sid = m[1];
+        const manifestUrl = getDefaultManifestUrl('cudl', sid);
+        return {
+          ok: true,
+          source: 'cudl',
+          sourceId: sid,
+          key: `cudl:${sid}`,
+          itemUrl: `https://cudl.lib.cam.ac.uk/view/${encodeURIComponent(sid)}`,
           manifestUrl,
           label: 'cudl.lib.cam.ac.uk',
+        };
+      }
+    }
+    if (host === 'syriac.srite.at' || host === 'hebrew.srite.at') {
+      const sub = host.split('.')[0];
+      const mApi = path.match(/^\/wp-json\/tainacan\/v2\/items\/(\d+)/i);
+      const qId = u.searchParams.get('p');
+      const numId = (mApi && mApi[1]) || (qId && /^\d+$/.test(qId) ? qId : '');
+      if (numId) {
+        const sid = `${sub}:${numId}`;
+        return {
+          ok: true,
+          source: 'srite',
+          sourceId: sid,
+          key: `srite:${sid}`,
+          itemUrl: trimmed,
+          manifestUrl: '',
+          label: host,
         };
       }
     }

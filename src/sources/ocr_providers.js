@@ -900,6 +900,69 @@
       };
     }
 
+    // 4. Inline scholarly editions & translations (e.g., SRITE Kerala Syriac,
+    //    Vattezhuttu, and Cochin Hebrew inscriptions delivered alongside photos).
+    if (ocrMeta.kind === 'inline') {
+      const label = ocrMeta.sourceLabel || 'Scholarly Transcription';
+      const srcTag = ocrMeta.srcTag || 'srite-text';
+      const sharedText = String(ocrMeta.sharedText || '').trim();
+      const totalPages = Math.max(1, Number(ocrMeta.totalPages) || 1);
+      const rawPages = Array.isArray(ocrMeta.pages) ? ocrMeta.pages : [];
+      const textByCanvas = new Map();
+      for (let i = 0; i < rawPages.length; i++) {
+        const entry = rawPages[i];
+        if (!entry) continue;
+        const c = Number(entry.canvas) || i + 1;
+        const txt = String(entry.text || '').trim();
+        if (txt) textByCanvas.set(c, txt);
+      }
+      if (!textByCanvas.size && sharedText) {
+        for (let c = 1; c <= totalPages; c++) textByCanvas.set(c, sharedText);
+      }
+      const pagesByCanvas = new Map();
+      const textCanvases = [];
+      textByCanvas.forEach((txt, c) => {
+        const lc = txt.split('\n').filter((s) => s.trim()).length;
+        pagesByCanvas.set(c, { id: `inline_p${c}`, lines: lc });
+        textCanvases.push(c);
+      });
+      textCanvases.sort((a, b) => a - b);
+
+      return {
+        id: ocrMeta.id || 'inline:doc',
+        sourceLabel: label,
+        trustTier: 'proofread',
+        defaultExpanded: ocrMeta.defaultExpanded !== false,
+        supportsExactSeq: true,
+        async loadBook() {
+          return {
+            pagesByCanvas,
+            textCanvases,
+            textCanvasSet: new Set(textCanvases),
+            sourceLabel: label,
+            trustTier: 'proofread',
+          };
+        },
+        async loadPage(canvas) {
+          const txt = textByCanvas.get(canvas) || sharedText || '';
+          return plainTextToOcrPage(txt, `inline_p${canvas}`, srcTag, false);
+        },
+        async loadFullText() {
+          if (sharedText && !rawPages.length) {
+            const rec = makeSearchableOcrPage(1, sharedText.split('\n'));
+            return rec.text ? [rec] : [];
+          }
+          const out = [];
+          textByCanvas.forEach((txt, c) => {
+            const rec = makeSearchableOcrPage(c, txt.split('\n'));
+            if (rec.text) out.push(rec);
+          });
+          out.sort((a, b) => a.canvas - b.canvas);
+          return out;
+        },
+      };
+    }
+
     return null;
   }
 

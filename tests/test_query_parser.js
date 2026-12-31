@@ -2039,6 +2039,22 @@ assert.equal(blankF.seriesLabel, '');
     P.encodeDocPermalink({ itemId: 833, mode: 'iiif', page: 1, annotations: [{ page: 1, type: 'b', x1: 10, y1: 10, x2: 200, y2: 200, color: 'p' }] })
   );
   assert.equal(v4Clamped.annotations[0].color, 'r');
+
+  // Syriac / Suriyani & Garshuni Malayalam script/language detection and SRITE OCR source classification
+  assert.deepEqual(P.parseWithGrammar('garshuni manuscripts').scripts, ['garshuni']);
+  assert.deepEqual(P.parseWithGrammar('karshoni').scripts, ['garshuni']);
+  assert.deepEqual(P.parseWithGrammar('gharsoni malayalam').scripts, ['garshuni']);
+  assert.deepEqual(P.parseWithGrammar('suriyani script').scripts, ['syr']);
+  assert.deepEqual(P.parseWithGrammar('suriyani books').languages, ['syr']);
+  assert.deepEqual(P.parseWithGrammar('സുറിയാനി').languages, ['syr']);
+  assert.deepEqual(P.parseWithGrammar('non-syriac').excludeLanguages, ['syr']);
+  const garshuniItem = { title: 'Acts of Diamper in Garshuni Malayalam (Borg.ind.21)', altTitle: '' };
+  const detectedSc = P.detectItemScriptKeys(garshuniItem);
+  assert.ok(detectedSc.includes('garshuni') && detectedSc.includes('syr'));
+  const sriteItem = { source: 'srite', type: 'manuscript', ocr: { c: 6, p: 6, s: ['ml', 'en'], e: ['srite'] } };
+  assert.equal(P.isOcrSuppressedForItem(sriteItem), false);
+  assert.equal(P.hasCuratedOcr(sriteItem), true);
+  assert.ok(P.classifyCopyOcrSources(sriteItem).includes('srite'));
 }
 
 console.log(`All ${cases.length + 459} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, Unicode, sequence-search, and annotation-color assertions passed!`);
