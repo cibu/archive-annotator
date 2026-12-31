@@ -251,8 +251,8 @@
       ),
       mkDirect(
         'other-strict-manjari',
-        'Strict Manjari',
-        'Strict Manjari',
+        'Manjari Strict',
+        'Manjari Strict',
         G_OPEN,
         'Strict Unicode',
         RF,

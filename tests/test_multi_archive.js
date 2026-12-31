@@ -1307,7 +1307,7 @@ check('FontPicker catalog, script tab routing, URL helpers, and persistence', as
   const sulekha2022 = mlFonts.find((f) => f.id === 'other-sulekha-2022');
   const sulekha1971 = mlFonts.find((f) => f.id === 'other-sulekha-1971');
   const strictManjari = mlFonts.find((f) => f.id === 'other-strict-manjari');
-  assert.ok(strictManjari && strictManjari.name === 'Strict Manjari' && strictManjari.cssFamily === 'Strict Manjari');
+  assert.ok(strictManjari && strictManjari.name === 'Manjari Strict' && strictManjari.cssFamily === 'Manjari Strict');
   assert.equal(strictManjari.faces.length, 3);
   assert.equal(
     strictManjari.faces[0].url,
