@@ -1306,6 +1306,17 @@ check('FontPicker catalog, script tab routing, URL helpers, and persistence', as
   );
   const sulekha2022 = mlFonts.find((f) => f.id === 'other-sulekha-2022');
   const sulekha1971 = mlFonts.find((f) => f.id === 'other-sulekha-1971');
+  const strictManjari = mlFonts.find((f) => f.id === 'other-strict-manjari');
+  assert.ok(strictManjari && strictManjari.name === 'Strict Manjari' && strictManjari.cssFamily === 'Strict Manjari');
+  assert.equal(strictManjari.faces.length, 3);
+  assert.equal(
+    strictManjari.faces[0].url,
+    'https://cibu.github.io/archive-annotator/fonts/StrictManjari-Regular.woff2'
+  );
+  strictManjari.faces.forEach((face) => {
+    const file = face.url.split('/').pop();
+    assert.ok(fs.existsSync(path.join(__dirname, '..', 'fonts', file)), `missing staged font asset fonts/${file}`);
+  });
   assert.ok(sulekha2022 && sulekha1971, 'Sulekha 2022 and 1971 must be in Malayalam catalog');
   assert.equal(sulekha2022.faces[0].url, 'https://cibu.github.io/sulekha/fonts/Sulekha2022.woff2');
   assert.equal(sulekha1971.faces[0].url, 'https://cibu.github.io/sulekha/fonts/Sulekha1971.woff2');
@@ -2005,6 +2016,36 @@ check('MarkdownOcr detects single-column and 2-column ink bands and masks non-te
   assert.equal(res2.single.length, 10);
   assert.ok(Array.isArray(res2.twoCol) && res2.twoCol.length === 20, `expected 20 two-column bands, got ${res2.twoCol && res2.twoCol.length}`);
   assert.ok(res2.twoCol[0][0] < 100 && res2.twoCol[10][0] > 200, 'left column precedes right column');
+
+  // Skewed (+1.5 deg) yellowed scan with reverse-side bleed-through between lines
+  const SW = 500;
+  const SH = 620;
+  const skewed = new Uint8ClampedArray(SW * SH).fill(205);
+  // Add faint bleed-through streaks (~25 gray levels darker than paper) between lines
+  for (let y = 30; y < 560; y += 9) {
+    for (let x = 40; x < 460; x++) {
+      if ((x + y) % 4 === 0) skewed[y * SW + x] = 180;
+    }
+  }
+  const slope = Math.tan((1.5 * Math.PI) / 180);
+  for (let i = 0; i < 14; i++) {
+    const baseY = 48 + i * 32;
+    for (let x = 44; x < 456; x++) {
+      const yShift = Math.round((x - SW / 2) * slope);
+      for (let dy = 0; dy < 18; dy++) {
+        const yy = baseY - yShift + dy;
+        if (yy >= 0 && yy < SH && (x + dy) % 3 !== 0) {
+          skewed[yy * SW + x] = 48;
+        }
+      }
+    }
+  }
+  const resSkew = MarkdownOcr.detectScanTextBandsFromGray(skewed, SW, SH);
+  assert.ok(Math.abs(resSkew.skewDeg - 1.5) <= 0.35, `expected ~1.5 deg skew, got ${resSkew.skewDeg}`);
+  assert.equal(resSkew.single.length, 14, `expected 14 separated skewed lines, got ${resSkew.single.length}`);
+  resSkew.single.forEach((b) => {
+    assert.ok(b[2] >= 360 && b[3] <= 36, `each skewed line must stay full-width single-line, got ${JSON.stringify(b)}`);
+  });
 });
 
 check('MarkdownOcr aligns pages across Tier 1 (OCR boxes), Tier 2 (scan bands), and Tier 3 (proportional)', async () => {

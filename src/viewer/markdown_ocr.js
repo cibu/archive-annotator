@@ -837,21 +837,51 @@
 
   /**
    * Detects visual text-line bands `[x, y, w, h]` from a grayscale scan pixel buffer.
-   * Uses coarse local-paper estimation (robust to yellowed/vignetted historical scans),
-   * masks out dark scanner borders and optional normalized `excludeRects` (`[x0, y0, x1, y1]`
-   * in `0..1`), and returns both `single` (full-width row bands) and optional `twoCol`
-   * (column-ordered bands when a consistent vertical white gutter splits the page).
+   * Uses contrast-adaptive local-paper estimation (robust to yellowed paper and reverse-side
+   * bleed-through), coarse-to-fine skew estimation (-3.5 to +3.5 deg), 1D autocorrelation
+   * line-pitch estimation, pitch-guided valley splitting for touching lines, and optional
+   * 2-column gutter detection.
    */
   function detectScanTextBandsFromGray(gray, width, height, opts) {
     const w = Number(width) || 0;
     const h = Number(height) || 0;
     if (!gray || w < 32 || h < 32 || gray.length < w * h) {
-      return { width: w, height: h, single: [], twoCol: null };
+      return { width: w, height: h, single: [], twoCol: null, skewDeg: 0, pitch: 0 };
     }
 
-    // 1. Coarse local paper background (80th percentile per cell on a ~10x14 grid)
-    const gxN = Math.max(4, Math.min(12, Math.round(w / 60)));
-    const gyN = Math.max(4, Math.min(16, Math.round(h / 60)));
+    // 1. Global interior ink/paper contrast stats (rejects reverse-side bleed-through)
+    const gHist = new Uint32Array(256);
+    let gCnt = 0;
+    const gX0 = Math.floor(w * 0.06);
+    const gX1 = Math.ceil(w * 0.94);
+    const gY0 = Math.floor(h * 0.06);
+    const gY1 = Math.ceil(h * 0.94);
+    const gStepY = Math.max(1, Math.floor((gY1 - gY0) / 140));
+    const gStepX = Math.max(1, Math.floor((gX1 - gX0) / 140));
+    for (let y = gY0; y < gY1; y += gStepY) {
+      const off = y * w;
+      for (let x = gX0; x < gX1; x += gStepX) {
+        gHist[gray[off + x]]++;
+        gCnt++;
+      }
+    }
+    const percentileFromHist = (histArr, total, frac, fallback) => {
+      if (!total) return fallback;
+      const target = Math.floor(total * frac);
+      let acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += histArr[v];
+        if (acc >= target) return v;
+      }
+      return fallback;
+    };
+    const p05Global = percentileFromHist(gHist, gCnt, 0.05, 55);
+    const p82Global = percentileFromHist(gHist, gCnt, 0.82, 220);
+    const globalDelta = Math.max(34, Math.min(68, Math.round((p82Global - p05Global) * 0.44)));
+
+    // 2. Coarse local paper background (82nd percentile per cell on an ~8x12 grid)
+    const gxN = Math.max(4, Math.min(10, Math.round(w / 72)));
+    const gyN = Math.max(4, Math.min(14, Math.round(h / 72)));
     const cellW = w / gxN;
     const cellH = h / gyN;
     const cellBg = new Uint8Array(gxN * gyN);
@@ -874,21 +904,12 @@
             cnt++;
           }
         }
-        const target = Math.floor(cnt * 0.8);
-        let acc = 0;
-        let p80 = 220;
-        for (let v = 0; v < 256; v++) {
-          acc += hist[v];
-          if (acc >= target) {
-            p80 = v;
-            break;
-          }
-        }
-        cellBg[cy * gxN + cx] = Math.max(115, p80);
+        const p82 = percentileFromHist(hist, cnt, 0.82, 220);
+        cellBg[cy * gxN + cx] = Math.max(115, p82);
       }
     }
 
-    // 2. Build binary ink mask (1 = ink, 0 = paper/excluded)
+    // 3. Build binary ink mask (1 = foreground ink, 0 = paper / bleed-through / excluded)
     const ink = new Uint8Array(w * h);
     const excludePx = [];
     const rawEx = (opts && opts.excludeRects) || [];
@@ -911,8 +932,8 @@
         const cx = Math.min(gxN - 1, Math.floor(x / cellW));
         const bg = cellBg[cy * gxN + cx];
         const px = gray[rowOff + x];
-        const delta = Math.max(24, Math.min(54, Math.round(bg * 0.22)));
-        if (px < 215 && bg - px >= delta) {
+        const delta = Math.max(34, Math.min(68, Math.max(Math.round(globalDelta * 0.85), Math.round(bg * 0.24))));
+        if (px < 212 && bg - px >= delta) {
           ink[rowOff + x] = 1;
         }
       }
@@ -926,7 +947,7 @@
       }
     }
 
-    // Trim continuous dark scanner edge frames (within outer 5% on each side)
+    // Trim continuous dark scanner edge frames (within outer 5.5% on each side)
     const maxEdgeX = Math.floor(w * 0.055);
     const maxEdgeY = Math.floor(h * 0.045);
     let leftMargin = 0;
@@ -972,32 +993,152 @@
     const clipY0 = Math.max(Math.floor(h * 0.01), topMargin + (topMargin > 0 ? 3 : 0));
     const clipY1 = Math.min(Math.ceil(h * 0.99), bottomMargin - (bottomMargin < h ? 3 : 0));
     if (clipX1 - clipX0 < 20 || clipY1 - clipY0 < 20) {
-      return { width: w, height: h, single: [], twoCol: null };
+      return { width: w, height: h, single: [], twoCol: null, skewDeg: 0, pitch: 0 };
     }
 
-    const extractBandsInXRange = (rx0, rx1, ry0, ry1) => {
-      const spanW = rx1 - rx0;
+    const computeDeskewedProj = (rx0, rx1, ry0, ry1, deg, stepX, stepY) => {
       const spanH = ry1 - ry0;
-      if (spanW < 16 || spanH < 16) return [];
+      const sx = stepX || 1;
+      const sy = stepY || 1;
+      const proj = new Float32Array(spanH);
+      const slope = Math.tan((deg * Math.PI) / 180);
+      const cx = (rx0 + rx1) * 0.5;
+      const spanW = rx1 - rx0;
+      const shifts = new Int16Array(Math.ceil(spanW / sx));
+      for (let i = 0, x = rx0; x < rx1; x += sx, i++) {
+        shifts[i] = Math.round((x - cx) * slope);
+      }
+      for (let dy = 0; dy < spanH; dy += sy) {
+        const rowOff = (ry0 + dy) * w;
+        for (let i = 0, x = rx0; x < rx1; x += sx, i++) {
+          if (ink[rowOff + x]) {
+            const targetY = dy + shifts[i];
+            if (targetY >= 0 && targetY < spanH) proj[targetY] += 1;
+          }
+        }
+      }
+      return proj;
+    };
 
-      const rowCounts = new Float32Array(spanH);
-      for (let dy = 0; dy < spanH; dy++) {
-        const off = (ry0 + dy) * w;
-        let cnt = 0;
-        for (let x = rx0; x < rx1; x++) cnt += ink[off + x];
-        // Ignore pure horizontal decorative border rules covering >86% of width in a 1-2px strip
-        rowCounts[dy] = cnt;
+    const scoreProjectionSharpness = (proj) => {
+      const n = proj.length;
+      if (n < 4) return 0;
+      let sum = 0;
+      let diffSq = 0;
+      for (let i = 0; i < n; i++) {
+        sum += proj[i];
+        if (i > 0) {
+          const d = proj[i] - proj[i - 1];
+          diffSq += d * d;
+        }
+      }
+      const mean = sum / n;
+      let vSum = 0;
+      for (let i = 0; i < n; i++) {
+        const d = proj[i] - mean;
+        vSum += d * d;
+      }
+      return diffSq + 0.5 * (vSum / n);
+    };
+
+    const estimateLinePitch = (smooth) => {
+      const n = smooth.length;
+      const minLag = Math.max(8, Math.round(n * 0.013));
+      const maxLag = Math.min(Math.floor(n / 3), Math.max(minLag + 8, Math.round(n * 0.14)));
+      if (maxLag <= minLag + 2) return { pitch: 0, confident: false };
+
+      let mean = 0;
+      for (let i = 0; i < n; i++) mean += smooth[i];
+      mean /= n;
+      const centered = new Float32Array(n);
+      let ac0 = 0;
+      for (let i = 0; i < n; i++) {
+        const c = smooth[i] - mean;
+        centered[i] = c;
+        ac0 += c * c;
+      }
+      if (ac0 <= 1) return { pitch: 0, confident: false };
+
+      const len = maxLag - minLag + 1;
+      const ac = new Float32Array(len);
+      for (let k = 0; k < len; k++) {
+        const lag = minLag + k;
+        let dot = 0;
+        for (let i = 0; i < n - lag; i++) dot += centered[i] * centered[i + lag];
+        ac[k] = dot / ac0;
       }
 
-      // Smooth lightly with [0.25, 0.5, 0.25]
+      // Find first strong local maximum after an initial trough (or negative dip)
+      let seenTrough = ac[0] <= 0.1;
+      let bestLag = 0;
+      let bestVal = -1;
+      for (let k = 1; k < len - 1; k++) {
+        if (!seenTrough && (ac[k] < 0 || (ac[k] < ac[k - 1] && ac[k] <= ac[k + 1]))) {
+          seenTrough = true;
+        }
+        if (seenTrough && ac[k] > ac[k - 1] && ac[k] >= ac[k + 1]) {
+          if (ac[k] > bestVal) {
+            bestVal = ac[k];
+            bestLag = minLag + k;
+          }
+          if (ac[k] >= 0.22) break;
+        }
+      }
+      if (bestLag > 0 && bestVal >= 0.16) {
+        return { pitch: bestLag, confident: true };
+      }
+      return { pitch: 0, confident: false };
+    };
+
+    const extractBandsInXRange = (rx0, rx1, ry0, ry1, forcedSkewDeg) => {
+      const spanW = rx1 - rx0;
+      const spanH = ry1 - ry0;
+      if (spanW < 16 || spanH < 16) return { bands: [], skewDeg: 0, pitch: 0 };
+
+      // 4a. Coarse-to-fine skew search (-3.5 to +3.5 deg)
+      let bestDeg = 0;
+      if (typeof forcedSkewDeg === 'number' && Number.isFinite(forcedSkewDeg)) {
+        bestDeg = forcedSkewDeg;
+      } else {
+        const stepX = spanW > 240 ? 3 : spanW > 120 ? 2 : 1;
+        let bestSc = -1;
+        for (let d = -3.5; d <= 3.51; d += 0.5) {
+          const sc = scoreProjectionSharpness(computeDeskewedProj(rx0, rx1, ry0, ry1, d, stepX, 1));
+          if (sc > bestSc) {
+            bestSc = sc;
+            bestDeg = d;
+          }
+        }
+        const fineStart = Math.max(-3.75, bestDeg - 0.5);
+        const fineEnd = Math.min(3.75, bestDeg + 0.5);
+        for (let d = fineStart; d <= fineEnd + 0.001; d += 0.125) {
+          const sc = scoreProjectionSharpness(computeDeskewedProj(rx0, rx1, ry0, ry1, d, stepX, 1));
+          if (sc > bestSc) {
+            bestSc = sc;
+            bestDeg = d;
+          }
+        }
+      }
+
+      // 4b. Full-resolution deskewed projection & light smoothing
+      const rowCounts = computeDeskewedProj(rx0, rx1, ry0, ry1, bestDeg, 1, 1);
       const smooth = new Float32Array(spanH);
       for (let dy = 0; dy < spanH; dy++) {
         const prev = dy > 0 ? rowCounts[dy - 1] : rowCounts[dy];
         const next = dy + 1 < spanH ? rowCounts[dy + 1] : rowCounts[dy];
-        smooth[dy] = prev * 0.25 + rowCounts[dy] * 0.5 + next * 0.25;
+        smooth[dy] = prev * 0.2 + rowCounts[dy] * 0.6 + next * 0.2;
       }
 
-      const rowThresh = Math.max(2, spanW * 0.009);
+      // 4c. Adaptive row threshold + autocorrelation line pitch
+      const nonZero = [];
+      for (let dy = 0; dy < spanH; dy++) {
+        if (smooth[dy] >= 3) nonZero.push(smooth[dy]);
+      }
+      if (!nonZero.length) return { bands: [], skewDeg: bestDeg, pitch: 0 };
+      nonZero.sort((a, b) => a - b);
+      const peakRef = nonZero[Math.min(nonZero.length - 1, Math.floor(nonZero.length * 0.9))];
+      const rowThresh = Math.max(3, Math.min(spanW * 0.03, peakRef * 0.08));
+
       const rawRuns = [];
       let inRun = false;
       let runStart = 0;
@@ -1013,52 +1154,69 @@
         }
       }
       if (inRun) rawRuns.push([runStart, spanH]);
+      if (!rawRuns.length) return { bands: [], skewDeg: bestDeg, pitch: 0 };
 
-      if (!rawRuns.length) return [];
-
-      // Compute median band height of non-speckle runs
-      const validHs = rawRuns
+      const pitchEst = estimateLinePitch(smooth);
+      const validRunHs = rawRuns
         .map((r) => r[1] - r[0])
-        .filter((bh) => bh >= Math.max(3, Math.round(h * 0.005)) && bh <= h * 0.12)
+        .filter((bh) => bh >= Math.max(4, Math.round(spanH * 0.006)) && bh <= spanH * 0.14)
         .sort((a, b) => a - b);
-      const medH = validHs.length
-        ? validHs[validHs.length >> 1]
-        : Math.max(6, Math.round(h * 0.022));
+      const medRunH = validRunHs.length
+        ? validRunHs[validRunHs.length >> 1]
+        : Math.max(10, Math.round(spanH * 0.025));
+      const estPitch = pitchEst.confident ? pitchEst.pitch : Math.max(8, Math.round(medRunH * 1.25));
 
-      // Split overly tall merged runs (touching ascenders/descenders) at deep local valleys
+      // 4d. Pitch-guided valley splitting (splits merged paragraphs of any height cleanly!)
       const splitRuns = [];
+      const splitTrigger = pitchEst.confident ? estPitch * 1.42 : medRunH * 1.95;
       for (let i = 0; i < rawRuns.length; i++) {
         const [a, b] = rawRuns[i];
-        const bh = b - a;
-        if (bh > medH * 1.95 && bh < h * 0.26 && medH >= 6) {
-          let cutStart = a;
-          const minStep = Math.max(4, Math.round(medH * 0.65));
-          for (let y = a + minStep; y <= b - minStep; y++) {
-            // Find local minimum
-            if (smooth[y] <= smooth[y - 1] && smooth[y] <= smooth[y + 1]) {
-              let leftPeak = 0;
-              for (let k = Math.max(cutStart, y - Math.round(medH)); k < y; k++) {
-                if (smooth[k] > leftPeak) leftPeak = smooth[k];
-              }
-              let rightPeak = 0;
-              for (let k = y + 1; k < Math.min(b, y + Math.round(medH)); k++) {
-                if (smooth[k] > rightPeak) rightPeak = smooth[k];
-              }
-              const localPeak = Math.min(leftPeak, rightPeak);
-              if (localPeak > 0 && smooth[y] <= localPeak * 0.36 && y - cutStart >= minStep) {
-                splitRuns.push([cutStart, y]);
-                cutStart = y + 1;
-                y += minStep - 1;
-              }
+        if (b - a <= splitTrigger || estPitch < 7) {
+          splitRuns.push([a, b]);
+          continue;
+        }
+        let cur = a;
+        const minTail = Math.max(4, Math.round(estPitch * 0.42));
+        while (b - cur > splitTrigger) {
+          const lo = Math.round(cur + estPitch * 0.62);
+          const hi = Math.min(b - minTail, Math.round(cur + estPitch * 1.42));
+          if (hi <= lo) break;
+          let bestIdx = lo;
+          let bestVal = smooth[lo];
+          for (let y = lo + 1; y <= hi; y++) {
+            if (smooth[y] < bestVal) {
+              bestVal = smooth[y];
+              bestIdx = y;
             }
           }
-          if (b - cutStart >= 2) splitRuns.push([cutStart, b]);
-        } else {
-          splitRuns.push([a, b]);
+          // When autocorrelation is weak (e.g. a large cover title), require a real valley dip
+          if (!pitchEst.confident) {
+            let lPeak = 0;
+            for (let k = cur; k < bestIdx; k++) if (smooth[k] > lPeak) lPeak = smooth[k];
+            let rPeak = 0;
+            for (let k = bestIdx + 1; k <= Math.min(b - 1, bestIdx + estPitch); k++) {
+              if (smooth[k] > rPeak) rPeak = smooth[k];
+            }
+            if (bestVal > Math.min(lPeak, rPeak) * 0.4) break;
+          }
+          // Trim trailing near-zero valley rows around the cut
+          let leftEnd = bestIdx;
+          while (leftEnd > cur + 3 && smooth[leftEnd - 1] <= bestVal * 1.15 && smooth[leftEnd - 1] <= peakRef * 0.14) {
+            leftEnd--;
+          }
+          splitRuns.push([cur, leftEnd]);
+          let nextStart = bestIdx + 1;
+          while (nextStart < b - 3 && smooth[nextStart] <= bestVal * 1.15 && smooth[nextStart] <= peakRef * 0.14) {
+            nextStart++;
+          }
+          cur = nextStart;
+        }
+        if (b - cur >= Math.max(3, Math.round(estPitch * 0.24))) {
+          splitRuns.push([cur, b]);
         }
       }
 
-      // Merge small floating diacritic/vowel-mark runs into nearest adjacent text band
+      // 4e. Merge tiny floating diacritic/vowel-mark fragments into closer adjacent line band
       const merged = [];
       for (let i = 0; i < splitRuns.length; i++) {
         const cur = splitRuns[i];
@@ -1067,8 +1225,12 @@
           const prev = merged[merged.length - 1];
           const prevH = prev[1] - prev[0];
           const gap = cur[0] - prev[1];
-          const smallFrag = curH < medH * 0.45 || prevH < medH * 0.45;
-          if (smallFrag && gap <= Math.max(2, Math.round(medH * 0.48)) && cur[1] - prev[0] <= medH * 1.75) {
+          const smallFrag = curH < estPitch * 0.36 || prevH < estPitch * 0.36;
+          if (
+            smallFrag &&
+            gap <= Math.max(2, Math.round(estPitch * 0.45)) &&
+            cur[1] - prev[0] <= estPitch * 1.38
+          ) {
             prev[1] = cur[1];
             continue;
           }
@@ -1076,72 +1238,121 @@
         merged.push([cur[0], cur[1]]);
       }
 
-      // Measure horizontal bounds & filter out speckles or giant unmasked picture blobs
+      // 4f. Measure deskewed horizontal bounds and trim isolated margin speckles
       const bands = [];
-      const minBandH = Math.max(3, Math.round(h * 0.004));
-      const maxBandH = Math.round(h * 0.18);
+      const slope = Math.tan((bestDeg * Math.PI) / 180);
+      const cx = (rx0 + rx1) * 0.5;
+      const minBandH = Math.max(3, Math.round(Math.min(h * 0.005, estPitch * 0.28)));
+      const maxBandH = Math.max(Math.round(estPitch * 2.4), Math.round(h * 0.18));
+
       for (let i = 0; i < merged.length; i++) {
-        const y0 = ry0 + merged[i][0];
-        const y1 = ry0 + merged[i][1];
-        const bh = y1 - y0;
+        const sy0 = merged[i][0];
+        const sy1 = merged[i][1];
+        const bh = sy1 - sy0;
         if (bh < minBandH || bh > maxBandH) continue;
 
         let totalInk = 0;
         const colCounts = new Uint16Array(spanW);
-        for (let y = y0; y < y1; y++) {
-          const off = y * w;
-          for (let dx = 0; dx < spanW; dx++) {
-            if (ink[off + rx0 + dx]) {
-              colCounts[dx]++;
-              totalInk++;
-            }
-          }
+        for (let dx = 0; dx < spanW; dx++) {
+          const x = rx0 + dx;
+          const shift = Math.round((x - cx) * slope);
+          const y0 = Math.max(ry0, ry0 + sy0 - shift);
+          const y1 = Math.min(ry1, ry0 + sy1 - shift);
+          let c = 0;
+          for (let y = y0; y < y1; y++) c += ink[y * w + x];
+          colCounts[dx] = c;
+          totalInk += c;
         }
         if (totalInk < Math.max(10, Math.round(bh * 1.4))) continue;
-        // Skip very solid horizontal rules / bars (>75% filled dark box)
+
+        // Skip very solid horizontal decorative rules/bars
         let activeCols = 0;
         for (let dx = 0; dx < spanW; dx++) if (colCounts[dx] > 0) activeCols++;
-        if (bh <= Math.max(4, medH * 0.35) && activeCols > spanW * 0.55 && totalInk / (activeCols * bh) > 0.65) {
+        if (
+          bh <= Math.max(4, estPitch * 0.3) &&
+          activeCols > spanW * 0.55 &&
+          totalInk / (activeCols * bh) > 0.65
+        ) {
           continue;
         }
 
-        // Trim isolated 1% edge speckles from horizontal bounds
+        // Trim isolated 1% edge dust
         const trimInk = Math.max(1, Math.floor(totalInk * 0.01));
         let acc = 0;
-        let x0 = rx0;
+        let dx0 = 0;
         for (let dx = 0; dx < spanW; dx++) {
           acc += colCounts[dx];
           if (acc >= trimInk) {
-            x0 = rx0 + dx;
+            dx0 = dx;
             break;
           }
         }
         acc = 0;
-        let x1 = rx1;
+        let dx1 = spanW;
         for (let dx = spanW - 1; dx >= 0; dx--) {
           acc += colCounts[dx];
           if (acc >= trimInk) {
-            x1 = rx0 + dx + 1;
+            dx1 = dx + 1;
             break;
           }
         }
+
+        // Also trim isolated tiny margin blotches separated by a wide white gap (> 1.6 * bh)
+        const gapMin = Math.max(10, Math.round(bh * 1.6));
+        const speckMax = Math.max(6, Math.floor(totalInk * 0.035));
+        let islandInk = 0;
+        let zeroRun = 0;
+        for (let dx = dx0; dx < Math.min(dx1, dx0 + Math.round(spanW * 0.18)); dx++) {
+          if (colCounts[dx] > 0) {
+            if (zeroRun >= gapMin && islandInk > 0 && islandInk <= speckMax) {
+              dx0 = dx;
+              break;
+            }
+            islandInk += colCounts[dx];
+            zeroRun = 0;
+          } else {
+            zeroRun++;
+          }
+        }
+        islandInk = 0;
+        zeroRun = 0;
+        for (let dx = dx1 - 1; dx >= Math.max(dx0, dx1 - Math.round(spanW * 0.18)); dx--) {
+          if (colCounts[dx] > 0) {
+            if (zeroRun >= gapMin && islandInk > 0 && islandInk <= speckMax) {
+              dx1 = dx + 1;
+              break;
+            }
+            islandInk += colCounts[dx];
+            zeroRun = 0;
+          } else {
+            zeroRun++;
+          }
+        }
+
+        const x0 = rx0 + dx0;
+        const x1 = rx0 + dx1;
         if (x1 - x0 < Math.max(6, bh * 0.4)) continue;
 
-        const padX = Math.max(2, Math.round(bh * 0.25));
-        const padY = Math.max(1, Math.round(bh * 0.14));
+        // Map deskewed vertical band back to page coordinates at the band's horizontal midpoint
+        const midShift = Math.round(((x0 + x1) * 0.5 - cx) * slope);
+        const padX = Math.max(2, Math.round(bh * 0.22));
+        const padY = Math.max(1, Math.round(bh * 0.12));
         const bx = Math.max(0, x0 - padX);
-        const by = Math.max(0, y0 - padY);
+        const by = Math.max(0, ry0 + sy0 - midShift - padY);
         const bx1 = Math.min(w, x1 + padX);
-        const by1 = Math.min(h, y1 + padY);
-        bands.push([bx, by, bx1 - bx, by1 - by]);
+        const by1 = Math.min(h, ry0 + sy1 - midShift + padY);
+        if (by1 > by && bx1 > bx) {
+          bands.push([bx, by, bx1 - bx, by1 - by]);
+        }
       }
 
-      return bands;
+      return { bands, skewDeg: bestDeg, pitch: estPitch };
     };
 
-    const single = extractBandsInXRange(clipX0, clipX1, clipY0, clipY1);
+    const singleRes = extractBandsInXRange(clipX0, clipX1, clipY0, clipY1);
+    const single = singleRes.bands;
 
-    // 3. Detect optional 2-column vertical gutter in the center 38%..62% band
+    // 5. Detect optional 2-column vertical gutter in the center 38%..62% band
     let twoCol = null;
     if (single.length >= 6) {
       const bodyY0 = Math.max(clipY0, Math.round(clipY0 + (clipY1 - clipY0) * 0.12));
@@ -1149,15 +1360,19 @@
       const bodySpanH = Math.max(1, bodyY1 - bodyY0);
       const gxStart = Math.round(clipX0 + (clipX1 - clipX0) * 0.38);
       const gxEnd = Math.round(clipX0 + (clipX1 - clipX0) * 0.62);
+      const slope = Math.tan((singleRes.skewDeg * Math.PI) / 180);
+      const cyMid = (bodyY0 + bodyY1) * 0.5;
 
-      // Find widest near-empty vertical strip inside [gxStart, gxEnd]
       let bestGutterStart = -1;
       let bestGutterLen = 0;
       let curStart = -1;
       const colEmptyThresh = Math.max(2, Math.round(bodySpanH * 0.012));
       for (let x = gxStart; x < gxEnd; x++) {
         let colInk = 0;
-        for (let y = bodyY0; y < bodyY1; y++) colInk += ink[y * w + x];
+        for (let y = bodyY0; y < bodyY1; y++) {
+          const sx = Math.round(x - (y - cyMid) * slope);
+          if (sx >= clipX0 && sx < clipX1) colInk += ink[y * w + sx];
+        }
         if (colInk <= colEmptyThresh) {
           if (curStart < 0) curStart = x;
         } else {
@@ -1173,18 +1388,24 @@
         bestGutterLen = gxEnd - curStart;
       }
 
-      if (bestGutterLen >= Math.max(6, Math.round((clipX1 - clipX0) * 0.02))) {
+      if (bestGutterLen >= Math.max(6, Math.round((clipX1 - clipX0) * 0.022))) {
         const splitX = Math.round(bestGutterStart + bestGutterLen / 2);
-        // Keep full-width header bands above bodyY0 if any, then left column, then right column
-        const leftBands = extractBandsInXRange(clipX0, splitX, clipY0, clipY1);
-        const rightBands = extractBandsInXRange(splitX, clipX1, clipY0, clipY1);
+        const leftBands = extractBandsInXRange(clipX0, splitX, clipY0, clipY1, singleRes.skewDeg).bands;
+        const rightBands = extractBandsInXRange(splitX, clipX1, clipY0, clipY1, singleRes.skewDeg).bands;
         if (leftBands.length >= 4 && rightBands.length >= 4) {
           twoCol = leftBands.concat(rightBands);
         }
       }
     }
 
-    return { width: w, height: h, single, twoCol };
+    return {
+      width: w,
+      height: h,
+      single,
+      twoCol,
+      skewDeg: Number(singleRes.skewDeg.toFixed(2)),
+      pitch: singleRes.pitch,
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -1572,6 +1793,29 @@
     const sy = H / scanBands.height;
     const bands = chosen.map((b) => clampBbox([b[0] * sx, b[1] * sy, b[2] * sx, b[3] * sy], W, H));
 
+    // Guard against severe under-segmentation (e.g. a noisy/ornamental scan where far fewer
+    // bands were separated than text lines): distribute lines inside the detected ink block
+    // rather than mapping lines onto oversized multi-line blobs.
+    if (M >= 6 && K < M * 0.48) {
+      const lefts = bands.map((b) => b[0]).sort((a, c) => a - c);
+      const rights = bands.map((b) => b[0] + b[2]).sort((a, c) => a - c);
+      const blockX0 = lefts[Math.floor(lefts.length * 0.15)];
+      const blockX1 = rights[Math.min(rights.length - 1, Math.floor(rights.length * 0.85))];
+      const blockY0 = Math.min(...bands.map((b) => b[1]));
+      const blockY1 = Math.max(...bands.map((b) => b[1] + b[3]));
+      if (blockX1 - blockX0 >= W * 0.25 && blockY1 - blockY0 >= H * 0.2) {
+        const boxes = alignProportionalInRect(mdPage, W, H, blockX0, blockY0, blockX1, blockY1);
+        return {
+          boxes,
+          matchedCount: M,
+          bandCount: K,
+          totalLines: M,
+          layout: 'block-fit',
+        };
+      }
+      return null;
+    }
+
     // Mark paragraph/region breaks on mdLines so DP rewards aligning them with larger Y gaps
     const isParaStart = new Uint8Array(M);
     let idxCursor = 0;
@@ -1585,7 +1829,9 @@
     const maxLen = Math.max(1, ...lens);
     const maxBandW = Math.max(1, ...bands.map((b) => b[2]));
 
-    // Median band gap to identify visual paragraph breaks
+    // Median band height and gap to identify visual paragraph breaks
+    const bandHs = bands.map((b) => b[3]).sort((a, c) => a - c);
+    const medBandH = Math.max(8, bandHs[bandHs.length >> 1]);
     const gaps = [];
     for (let j = 1; j < K; j++) {
       const g = bands[j][1] - (bands[j - 1][1] + bands[j - 1][3]);
@@ -1640,10 +1886,10 @@
             move = 1;
           }
         }
-        if (i > 1 && j > 0 && M > K) {
-          // 2 md lines sharing 1 tall band
+        if (i > 1 && j > 0 && M > K && bands[j - 1][3] >= medBandH * 1.35) {
+          // 2 md lines sharing 1 tall merged band
           const posScore = 1 - Math.min(1, Math.abs((i - 1) / M - (j - 0.5) / K) * 2.2);
-          const cand = dp[(i - 2) * stride + (j - 1)] + 0.55 * posScore - 0.12;
+          const cand = dp[(i - 2) * stride + (j - 1)] + 0.6 * posScore - 0.08;
           if (cand > best) {
             best = cand;
             move = 5;
@@ -1695,6 +1941,50 @@
     };
   }
 
+  function alignProportionalInRect(mdPage, W, H, leftX, topY, rightX, botY) {
+    const mdLines = mdPage.lines || [];
+    const M = mdLines.length;
+    if (!M) return [];
+    const maxLineW = Math.max(24, rightX - leftX);
+    const items = [];
+    let totalWeight = 0;
+    for (let r = 0; r < mdPage.regions.length; r++) {
+      const reg = mdPage.regions[r];
+      if (r > 0) totalWeight += 0.55;
+      const lineWeight = reg.type === 'heading' ? 1.35 : reg.type === 'table' ? 0.95 : 1.0;
+      for (let l = 0; l < reg.lines.length; l++) {
+        items.push({
+          regionGapBefore: r > 0 && l === 0 ? 0.55 : 0,
+          weight: lineWeight,
+          line: reg.lines[l],
+        });
+        totalWeight += lineWeight;
+      }
+    }
+    const availH = Math.max(40, botY - topY);
+    const maxUnitH = H * 0.042;
+    const unitH = Math.min(maxUnitH, availH / Math.max(1, totalWeight));
+    const maxLen = Math.max(
+      12,
+      ...mdLines.map((l) => String(l.text || '').replace(/\s+/g, ' ').trim().length)
+    );
+    const boxes = [];
+    let curY = topY;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      curY += it.regionGapBefore * unitH;
+      const bh = Math.max(8, it.weight * unitH * 0.8);
+      const textLen = Math.max(1, String(it.line.text || '').replace(/\s+/g, ' ').trim().length);
+      const widthRatio = it.line.isTableRow
+        ? 0.98
+        : Math.max(0.18, Math.min(1, textLen / maxLen));
+      const bw = Math.max(24, maxLineW * widthRatio);
+      boxes.push(clampBbox([leftX, curY, bw, bh], W, H));
+      curY += it.weight * unitH;
+    }
+    return boxes;
+  }
+
   /**
    * Tier 3: Layout-weighted proportional alignment across the printable page area.
    * Respects non-text exclusion zones (like cover diagrams) when inferred OCR page bounds
@@ -1702,13 +1992,12 @@
    */
   function alignProportional(mdPage, W, H, bookDims) {
     const mdLines = mdPage.lines || [];
-    const M = mdLines.length;
-    if (!M) return [];
+    if (!mdLines.length) return [];
 
     let topY = H * 0.07;
     let botY = H * 0.93;
     const leftX = W * 0.08;
-    const maxLineW = W * 0.84;
+    const rightX = W * 0.92;
 
     // Exclude huge bottom/top cover diagrams when we know the source bbox coordinate space
     const nts = mdPage.nonTextRegions || [];
@@ -1729,48 +2018,7 @@
       }
     }
 
-    // Build weighted vertical slots across regions
-    const items = [];
-    let totalWeight = 0;
-    for (let r = 0; r < mdPage.regions.length; r++) {
-      const reg = mdPage.regions[r];
-      if (r > 0) {
-        totalWeight += 0.55;
-      }
-      const lineWeight = reg.type === 'heading' ? 1.35 : reg.type === 'table' ? 0.95 : 1.0;
-      for (let l = 0; l < reg.lines.length; l++) {
-        items.push({
-          regionGapBefore: r > 0 && l === 0 ? 0.55 : 0,
-          weight: lineWeight,
-          line: reg.lines[l],
-        });
-        totalWeight += lineWeight;
-      }
-    }
-
-    const availH = Math.max(40, botY - topY);
-    const maxUnitH = H * 0.042; // Prevent sparse 2-line title pages from producing 300px tall boxes
-    const unitH = Math.min(maxUnitH, availH / Math.max(1, totalWeight));
-    const maxLen = Math.max(
-      12,
-      ...mdLines.map((l) => String(l.text || '').replace(/\s+/g, ' ').trim().length)
-    );
-
-    const boxes = [];
-    let curY = topY;
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      curY += it.regionGapBefore * unitH;
-      const bh = Math.max(8, it.weight * unitH * 0.8);
-      const textLen = Math.max(1, String(it.line.text || '').replace(/\s+/g, ' ').trim().length);
-      const widthRatio = it.line.isTableRow
-        ? 0.96
-        : Math.max(0.18, Math.min(1, textLen / maxLen));
-      const bw = Math.max(24, maxLineW * widthRatio);
-      boxes.push(clampBbox([leftX, curY, bw, bh], W, H));
-      curY += it.weight * unitH;
-    }
-    return boxes;
+    return alignProportionalInRect(mdPage, W, H, leftX, topY, rightX, botY);
   }
 
   /**

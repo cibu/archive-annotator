@@ -38,6 +38,8 @@
   const SULEKHA_JSDELIVR_BASE = 'https://cdn.jsdelivr.net/gh/cibu/sulekha@main/fonts/';
   const VARAMOZHI_PAGES = 'https://cibu.github.io/varamozhi/fonts/';
   const VARAMOZHI_JSDELIVR = 'https://cdn.jsdelivr.net/gh/cibu/varamozhi@main/fonts/';
+  const ANNOTATOR_FONTS_PAGES = 'https://cibu.github.io/archive-annotator/fonts/';
+  const ANNOTATOR_FONTS_JSDELIVR = 'https://cdn.jsdelivr.net/gh/cibu/archive-annotator@main/fonts/';
   const GF_BASE = 'https://fonts.googleapis.com/css2?family=';
 
   const G_OPEN = 'Open & Independent';
@@ -246,6 +248,21 @@
         '',
         [['400', 'normal', SULEKHA_BASE + 'Sulekha1971.woff2']],
         [SULEKHA_JSDELIVR_BASE + 'Sulekha1971.woff2', VARAMOZHI_PAGES + 'Sulekha1971.woff2']
+      ),
+      mkDirect(
+        'other-strict-manjari',
+        'Strict Manjari',
+        'Strict Manjari',
+        G_OPEN,
+        'Strict Unicode',
+        RF,
+        ANNOTATOR_FONTS_PAGES,
+        [
+          ['400', 'normal', 'StrictManjari-Regular.woff2'],
+          ['700', 'normal', 'StrictManjari-Bold.woff2'],
+          ['100', 'normal', 'StrictManjari-Thin.woff2'],
+        ],
+        [ANNOTATOR_FONTS_JSDELIVR + 'StrictManjari-Regular.woff2']
       ),
       mkDirect('other-bailey', 'Bailey', 0, G_OPEN, 'Revival Serif', TR, '', [['400', 'normal', BAILEY_CDN]], [BAILEY_RAW]),
       mkWeb('wf-noto-sans-malayalam', 'Noto Sans Malayalam', G_OPEN, 'Sans', 'ml', 'Noto+Sans+Malayalam:wght@100..900', false),
