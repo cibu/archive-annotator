@@ -4695,10 +4695,9 @@
       specs.push({
         facetKey: 'source',
         title: 'Sources',
-        widget: 'donut',
-        unitLabel: 'sources',
+        widget: 'mosaic',
         priority: hasSourceInteract ? 0 : 2.2,
-        hint: '',
+        hint: srcSorted.length > 4 ? `${srcSorted.length} sources` : '',
         total: srcPeerItems.length,
         entries: srcSorted.map(([sc, arr]) => ({
           key: sc,
@@ -5059,10 +5058,9 @@
       specs.push({
         facetKey: 'script',
         title: 'Scripts',
-        widget: 'donut',
-        unitLabel: 'scripts',
+        widget: 'mosaic',
         priority: hasScriptInteract ? 0 : 5,
-        hint: '',
+        hint: scriptSorted.length > 4 ? `${scriptSorted.length} scripts` : '',
         total: scriptSource.length,
         entries: scriptSorted.map(([scKey, arr]) => ({
           key: scKey,
@@ -5775,7 +5773,7 @@
 
   /**
    * Interactive Proportional Mosaic Ribbon + 2-Column 3-State Tiles
-   * (used for Media Types).
+   * (used for Media Types, Sources, and Scripts).
    */
   function renderFacetMosaicChart(container, spec, setSlotHint) {
     const entries = spec.entries;
@@ -5829,12 +5827,18 @@
       })
       .join('');
 
+    const prevGridScroll = readPreservedFacetScroll(container, '.mosaic-grid', spec.facetKey);
+    const denseCls = entries.length > 10 ? ' is-dense' : '';
+    container.dataset.lastFacetKey = spec.facetKey || '';
     container.innerHTML = `
-      <div class="mosaic-wrap">
+      <div class="mosaic-wrap${denseCls}">
         <div class="mosaic-ribbon" role="group" aria-label="${escapeHtml(spec.title)} proportions">${ribbonHtml}</div>
         <div class="mosaic-grid">${tilesHtml}</div>
       </div>
     `;
+    const newGrid = container.querySelector('.mosaic-grid');
+    if (newGrid && prevGridScroll > 0) newGrid.scrollTop = prevGridScroll;
+    bindScrollOverflowFade(newGrid, spec.facetKey);
 
     const segMap = new Map();
     container.querySelectorAll('.mosaic-seg').forEach((el) => segMap.set(el.dataset.key, el));

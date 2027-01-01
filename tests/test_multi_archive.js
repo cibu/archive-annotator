@@ -2157,7 +2157,12 @@ check('Viewer wires custom Markdown OCR script, popover, table rows, and &ocr= U
   );
   assert.ok(
     app.includes('facetScrollTopByKey') && app.includes('readPreservedFacetScroll'),
-    'app.js must preserve scrollTop across facet donut/bar re-renders'
+    'app.js must preserve scrollTop across facet donut/mosaic/bar re-renders'
+  );
+  assert.ok(
+    /facetKey:\s*'source'[\s\S]{0,120}widget:\s*'mosaic'/.test(app) &&
+      /facetKey:\s*'script'[\s\S]{0,120}widget:\s*'mosaic'/.test(app),
+    'Sources and Scripts facets must use the two-column mosaic widget'
   );
 });
 

@@ -1152,6 +1152,7 @@ a:hover {
 }
 
 .donut-legend.has-overflow,
+.mosaic-grid.has-overflow,
 .bar-chart-wrap.has-overflow {
   mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
   -webkit-mask-image: linear-gradient(to bottom, #000 84%, transparent 100%);
@@ -1240,13 +1241,32 @@ a:hover {
   color: var(--red);
 }
 
-/* Interactive Proportional Mosaic Ribbon + 2-Column 3-State Tiles (Media Types) */
+/* Interactive Proportional Mosaic Ribbon + 2-Column 3-State Tiles (Media Types, Sources, Scripts) */
 .mosaic-wrap {
   display: flex;
   flex-direction: column;
   gap: 8px;
   flex: 1;
   min-height: 0;
+}
+
+.mosaic-wrap.is-dense {
+  gap: 4px;
+}
+
+.mosaic-wrap.is-dense .mosaic-ribbon {
+  height: 6px;
+}
+
+.mosaic-wrap.is-dense .mosaic-grid {
+  gap: 1px 6px;
+  max-height: 108px;
+}
+
+.mosaic-wrap.is-dense .mosaic-tile {
+  padding: 0.5px 4px;
+  gap: 5px;
+  line-height: 1.22;
 }
 
 .mosaic-ribbon {
