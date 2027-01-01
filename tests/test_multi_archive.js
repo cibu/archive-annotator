@@ -2160,9 +2160,16 @@ check('Viewer wires custom Markdown OCR script, popover, table rows, and &ocr= U
     'app.js must preserve scrollTop across facet donut/mosaic/bar re-renders'
   );
   assert.ok(
-    /facetKey:\s*'source'[\s\S]{0,120}widget:\s*'mosaic'/.test(app) &&
-      /facetKey:\s*'script'[\s\S]{0,120}widget:\s*'mosaic'/.test(app),
-    'Sources and Scripts facets must use the two-column mosaic widget'
+    /facetKey:\s*'lang'[\s\S]{0,120}widget:\s*'mosaic'/.test(app) &&
+      /facetKey:\s*'source'[\s\S]{0,120}widget:\s*'mosaic'/.test(app) &&
+      /facetKey:\s*'script'[\s\S]{0,120}widget:\s*'mosaic'/.test(app) &&
+      /facetKey:\s*'pages'[\s\S]{0,120}widget:\s*'mosaic'/.test(app),
+    'Languages, Sources, Scripts, and Pages facets must use the two-column mosaic widget'
+  );
+  assert.ok(!/facetKey:\s*'author'/.test(app), 'Top Authors facet must be removed');
+  assert.ok(
+    app.includes('switchableSpecs') && app.includes('hidden disabled selected'),
+    'Facet pulldown menu must omit already-displayed criteria'
   );
 });
 

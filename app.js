@@ -2295,6 +2295,8 @@
     if (!Array.isArray(f.excludeOcrSources)) f.excludeOcrSources = [];
     if (!Array.isArray(f.quality)) f.quality = [];
     if (!Array.isArray(f.excludeQuality)) f.excludeQuality = [];
+    if (!Array.isArray(f.pageBuckets)) f.pageBuckets = [];
+    if (!Array.isArray(f.excludePageBuckets)) f.excludePageBuckets = [];
     if (typeof f.pagesMin !== 'number' || Number.isNaN(f.pagesMin)) f.pagesMin = null;
     if (typeof f.pagesMax !== 'number' || Number.isNaN(f.pagesMax)) f.pagesMax = null;
     if (!Array.isArray(f.excludeAuthors)) f.excludeAuthors = [];
@@ -2334,6 +2336,8 @@
         excludeOcrSources: f.excludeOcrSources,
         quality: f.quality,
         excludeQuality: f.excludeQuality,
+        pageBuckets: f.pageBuckets,
+        excludePageBuckets: f.excludePageBuckets,
         pagesMin: f.pagesMin,
         pagesMax: f.pagesMax,
         yearMin: f.yearMin,
@@ -2469,6 +2473,15 @@
     const xqualStr = f.excludeQuality.join(',');
     if (xqualStr !== base.excludeQuality.join(',')) {
       params.set('xqual', xqualStr || 'none');
+    }
+
+    const pbStr = f.pageBuckets.join(',');
+    if (pbStr !== base.pageBuckets.join(',')) {
+      params.set('pb', pbStr || 'all');
+    }
+    const xpbStr = f.excludePageBuckets.join(',');
+    if (xpbStr !== base.excludePageBuckets.join(',')) {
+      params.set('xpb', xpbStr || 'none');
     }
 
     if (f.pagesMin !== base.pagesMin) {
@@ -2929,6 +2942,14 @@
       const v = params.get('xqual').trim();
       f.excludeQuality = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     }
+    if (params.has('pb')) {
+      const v = params.get('pb').trim();
+      f.pageBuckets = !v || v === 'all' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
+    if (params.has('xpb')) {
+      const v = params.get('xpb').trim();
+      f.excludePageBuckets = !v || v === 'none' ? [] : v.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    }
     if (params.has('minp')) {
       const v = params.get('minp').trim();
       const n = parseInt(v, 10);
@@ -3141,6 +3162,9 @@
       }
     }
     if (ignoreFacet !== 'pages') {
+      if ((f.pageBuckets.length > 0 || f.excludePageBuckets.length > 0) && P.matchesPageBucketFilter) {
+        if (!P.matchesPageBucketFilter(item, f.pageBuckets, f.excludePageBuckets)) return false;
+      }
       if (f.pagesMin !== null && (item.pageCount === null || item.pageCount < f.pagesMin)) {
         return false;
       }
@@ -3530,7 +3554,11 @@
       (langCounts.size >= 2 && maxLangCount / Math.max(1, matched.length) < 0.97);
     const forcePages =
       itemsWithPages > 0 &&
-      (f.sortBy === 'pages' || f.pagesMin !== null || f.pagesMax !== null);
+      (f.sortBy === 'pages' ||
+        f.pagesMin !== null ||
+        f.pagesMax !== null ||
+        f.pageBuckets.length > 0 ||
+        f.excludePageBuckets.length > 0);
     const forceAdded = f.sortBy === 'added';
     const authorEnough =
       itemsWithAuthor / matched.length >= 0.25 ||
@@ -3913,6 +3941,7 @@
     n += f.ocr.length + f.excludeOcr.length;
     n += f.ocrSources.length + f.excludeOcrSources.length;
     n += f.quality.length + f.excludeQuality.length;
+    n += f.pageBuckets.length + f.excludePageBuckets.length;
     n += f.collections.length + f.excludeCollections.length;
     n += f.scripts.length + f.excludeScripts.length;
     n += (f.authorQuery ? 1 : 0) + f.excludeAuthors.length;
@@ -4162,6 +4191,39 @@
           f.excludeQuality = f.excludeQuality.filter((x) => x !== exQ);
           if (f.quality.length === 0 && f.excludeQuality.length === 0) {
             state.chartAnchoredFacets.delete('quality');
+          }
+          executeFilter(true);
+        },
+        'chip-exclude'
+      );
+    }
+
+    if (f.pageBuckets.length > 0) {
+      const labels = P.PAGE_BUCKET_LABELS || {};
+      const names = f.pageBuckets.map((pk) => labels[pk] || pk).join(' + ');
+      addChip('Pages', names, () => {
+        f.pageBuckets = [];
+        if (f.excludePageBuckets.length === 0 && f.pagesMin === null && f.pagesMax === null) {
+          state.chartAnchoredFacets.delete('pages');
+        }
+        executeFilter(true);
+      });
+    }
+
+    for (const exPb of f.excludePageBuckets) {
+      const labels = P.PAGE_BUCKET_LABELS || {};
+      addChip(
+        'Exclude pages',
+        labels[exPb] || exPb,
+        () => {
+          f.excludePageBuckets = f.excludePageBuckets.filter((x) => x !== exPb);
+          if (
+            f.pageBuckets.length === 0 &&
+            f.excludePageBuckets.length === 0 &&
+            f.pagesMin === null &&
+            f.pagesMax === null
+          ) {
+            state.chartAnchoredFacets.delete('pages');
           }
           executeFilter(true);
         },
@@ -4573,8 +4635,12 @@
       state.chartAnchoredFacets.has('quality') ||
       f.quality.length > 0 ||
       f.excludeQuality.length > 0;
-    const hasAuthorInteract =
-      state.chartAnchoredFacets.has('author') || f.excludeAuthors.length > 0;
+    const hasPagesInteract =
+      state.chartAnchoredFacets.has('pages') ||
+      f.pageBuckets.length > 0 ||
+      f.excludePageBuckets.length > 0 ||
+      f.pagesMin !== null ||
+      f.pagesMax !== null;
     const hasScriptInteract =
       state.chartAnchoredFacets.has('script') ||
       f.scripts.length > 0 ||
@@ -4627,7 +4693,7 @@
       });
     }
 
-    // 2. Languages -> Interactive Pop-Out SVG Donut + Linked Scrollable 3-State Legend
+    // 2. Languages -> Proportional Mosaic Ribbon + 2-Column 3-State Tiles
     const langSource = hasLangInteract ? computePeerItems('lang') : matched;
     const langBuckets = new Map();
     for (let i = 0; i < langSource.length; i++) {
@@ -4648,10 +4714,9 @@
       specs.push({
         facetKey: 'lang',
         title: 'Languages',
-        widget: 'donut',
-        unitLabel: 'langs',
+        widget: 'mosaic',
         priority: hasLangInteract ? 0 : 2,
-        hint: '',
+        hint: langSorted.length > 4 ? `${langSorted.length} languages` : '',
         total: langSource.length,
         entries: langSorted.map(([k, arr]) => ({
           key: k,
@@ -4953,87 +5018,72 @@
       });
     }
 
-    // 3. Top Authors -> Interactive Career-Span + Volume Bars (3-State)
-    const authorSource = hasAuthorInteract ? computePeerItems('author') : matched;
-    const authorGroups = new Map();
-    for (let i = 0; i < authorSource.length; i++) {
-      const it = authorSource[i];
-      if (it.authors.length === 0) continue;
-      const primary = it.authors[0];
-      const akey = P.phoneticKey(primary) || primary.toLowerCase();
-      let entry = authorGroups.get(akey);
-      if (!entry) {
-        entry = { display: primary, count: 0, minYear: null, maxYear: null, items: [] };
-        authorGroups.set(akey, entry);
+    // 3. Pages -> Document length distribution in 2-Column 3-State Mosaic
+    if (Array.isArray(P.PAGE_BUCKET_DEFS) && P.getItemPageBucket) {
+      const pagesSource = hasPagesInteract ? computePeerItems('pages') : matched;
+      const pBuckets = P.PAGE_BUCKET_DEFS.map((b) => ({ ...b, items: [] }));
+      const pBucketByKey = new Map(pBuckets.map((b) => [b.key, b]));
+      const knownPages = [];
+      for (let i = 0; i < pagesSource.length; i++) {
+        const it = pagesSource[i];
+        if (typeof it.pageCount === 'number' && it.pageCount > 0) knownPages.push(it.pageCount);
+        const pk = P.getItemPageBucket(it);
+        const b = pBucketByKey.get(pk);
+        if (b) b.items.push(it);
       }
-      entry.count++;
-      entry.items.push(it);
-      if (it.year !== null) {
-        if (entry.minYear === null || it.year < entry.minYear) entry.minYear = it.year;
-        if (entry.maxYear === null || it.year > entry.maxYear) entry.maxYear = it.year;
+      const visiblePBuckets = pBuckets.filter(
+        (b) =>
+          b.items.length > 0 ||
+          f.pageBuckets.includes(b.key) ||
+          f.excludePageBuckets.includes(b.key)
+      );
+      if (hasPagesInteract || visiblePBuckets.length >= 2) {
+        let medianHint = '';
+        if (knownPages.length > 0) {
+          knownPages.sort((a, b) => a - b);
+          const mid = Math.floor(knownPages.length / 2);
+          const med =
+            knownPages.length % 2 === 1
+              ? knownPages[mid]
+              : Math.round((knownPages[mid - 1] + knownPages[mid]) / 2);
+          medianHint = `median ${med.toLocaleString()} pp`;
+        }
+        specs.push({
+          facetKey: 'pages',
+          title: 'Pages',
+          widget: 'mosaic',
+          priority: hasPagesInteract ? 0 : 3,
+          hint: medianHint,
+          total: pagesSource.length,
+          entries: visiblePBuckets.map((b) => ({
+            key: b.key,
+            label: b.label,
+            desc: b.desc,
+            value: b.items.length,
+            items: b.items,
+            color: b.color,
+            state: f.pageBuckets.includes(b.key)
+              ? 'selected'
+              : f.excludePageBuckets.includes(b.key)
+                ? 'excluded'
+                : 'neutral',
+          })),
+          onClick: (pKey) => {
+            cycleThreeStateList(f.pageBuckets, f.excludePageBuckets, pKey);
+            if (
+              f.pageBuckets.length > 0 ||
+              f.excludePageBuckets.length > 0 ||
+              f.pagesMin !== null ||
+              f.pagesMax !== null
+            ) {
+              state.chartAnchoredFacets.add('pages');
+            } else {
+              state.chartAnchoredFacets.delete('pages');
+            }
+            executeFilter(true);
+          },
+        });
       }
-    }
-    const authorSorted = [...authorGroups.values()].sort((a, b) => b.count - a.count);
-    const authorPairs = authorSorted.map((a) => [a.display, a.count]);
-    const authorSum = authorPairs.reduce((s, e) => s + e[1], 0);
-    if (
-      (hasAuthorInteract && authorSorted.length > 0) ||
-      (!f.authorQuery && hasUsefulVariation(authorPairs, authorSum, true))
-    ) {
-      const shown = authorSorted.slice(0, 80);
-      const excKeys = new Set(f.excludeAuthors.map((x) => P.phoneticKey(x) || x.toLowerCase()));
-      const incKey = f.authorQuery ? P.phoneticKey(f.authorQuery) || f.authorQuery.toLowerCase() : '';
-      specs.push({
-        facetKey: 'author',
-        title: 'Top Authors',
-        widget: 'author',
-        priority: hasAuthorInteract ? 0 : 3,
-        hint:
-          authorSorted.length > 5
-            ? authorSorted.length > shown.length
-              ? `${shown.length} of ${authorSorted.length}`
-              : String(shown.length)
-            : '',
-        total: authorSum,
-        entries: shown.map((a) => {
-          const k = P.phoneticKey(a.display) || a.display.toLowerCase();
-          return {
-            key: a.display,
-            label: a.display,
-            value: a.count,
-            span: formatCompactSpan(a.minYear, a.maxYear),
-            items: a.items,
-            color: 'var(--teal)',
-            state:
-              incKey && incKey === k
-                ? 'selected'
-                : excKeys.has(k)
-                  ? 'excluded'
-                  : 'neutral',
-          };
-        }),
-        onClick: (authorName) => {
-          const ak = P.phoneticKey(authorName) || authorName.toLowerCase();
-          const curInc = f.authorQuery ? P.phoneticKey(f.authorQuery) || f.authorQuery.toLowerCase() : '';
-          const excIdx = f.excludeAuthors.findIndex(
-            (x) => (P.phoneticKey(x) || x.toLowerCase()) === ak
-          );
-          if (curInc && curInc === ak) {
-            f.authorQuery = '';
-            if (excIdx < 0) f.excludeAuthors.push(authorName);
-          } else if (excIdx >= 0) {
-            f.excludeAuthors.splice(excIdx, 1);
-          } else {
-            f.authorQuery = authorName;
-          }
-          if (f.authorQuery || f.excludeAuthors.length > 0) {
-            state.chartAnchoredFacets.add('author');
-          } else {
-            state.chartAnchoredFacets.delete('author');
-          }
-          executeFilter(true);
-        },
-      });
     }
 
     // 5. Scripts (title + historical document scripts such as Vatteluttu, Grantha, Kolezhuthu)
@@ -5099,7 +5149,7 @@
     'ocrSource',
     'quality',
     'collection',
-    'author',
+    'pages',
     'script',
   ]);
 
@@ -5213,18 +5263,25 @@
         ? 'Click once to filter, twice to exclude, third time to reset'
         : 'Click to filter or reset';
 
-      // Populate quiet editorial lens switcher hugging exact visible title width
+      // Populate quiet editorial lens switcher excluding facets already shown in either slot
+      const otherSpec = chosen[s === 0 ? 1 : 0];
+      const otherKey = otherSpec ? otherSpec.facetKey : null;
+      const switchableSpecs = allSpecs.filter(
+        (sp) => sp.facetKey !== spec.facetKey && sp.facetKey !== otherKey
+      );
       slot.titleText.textContent = spec.title;
-      slot.lens.innerHTML = allSpecs
-        .map(
-          (sp) =>
-            `<option value="${escapeHtml(sp.facetKey)}">${escapeHtml(sp.title)}</option>`
-        )
-        .join('');
+      slot.lens.innerHTML =
+        `<option value="${escapeHtml(spec.facetKey)}" hidden disabled selected>${escapeHtml(spec.title)}</option>` +
+        switchableSpecs
+          .map(
+            (sp) =>
+              `<option value="${escapeHtml(sp.facetKey)}">${escapeHtml(sp.title)}</option>`
+          )
+          .join('');
       slot.lens.value = spec.facetKey;
-      slot.lens.disabled = allSpecs.length <= 1;
+      slot.lens.disabled = switchableSpecs.length === 0;
       slot.card.querySelector('.chart-lens-caret').style.visibility =
-        allSpecs.length > 1 ? 'visible' : 'hidden';
+        switchableSpecs.length > 0 ? 'visible' : 'hidden';
 
       slot.hint.textContent = spec.hint || '';
       slot.hint.classList.remove('is-highlight');
@@ -6377,6 +6434,8 @@
         (f.excludeOcrSources && f.excludeOcrSources.length) ||
         (f.quality && f.quality.length) ||
         (f.excludeQuality && f.excludeQuality.length) ||
+        (f.pageBuckets && f.pageBuckets.length) ||
+        (f.excludePageBuckets && f.excludePageBuckets.length) ||
         (f.collections && f.collections.length) ||
         (f.excludeCollections && f.excludeCollections.length) ||
         (f.excludeAuthors && f.excludeAuthors.length) ||
@@ -20546,7 +20605,7 @@
               <span class="guide-tag">OCR Source</span>
               <span class="guide-tag">Scan Quality</span>
               <span class="guide-tag">Collections</span>
-              <span class="guide-tag">Top Authors</span>
+              <span class="guide-tag">Pages</span>
               <span class="guide-tag">Scripts</span>
             </p>
           </section>
@@ -21590,6 +21649,12 @@
         const otherIdx = idx === 0 ? 1 : 0;
         if (state.pinnedFacets[otherIdx] === chosen) {
           state.pinnedFacets[otherIdx] = state.pinnedFacets[idx];
+        } else if (
+          !state.pinnedFacets[otherIdx] &&
+          state.lastRenderedFacets[otherIdx] &&
+          state.lastRenderedFacets[otherIdx] !== chosen
+        ) {
+          state.pinnedFacets[otherIdx] = state.lastRenderedFacets[otherIdx];
         }
         state.pinnedFacets[idx] = chosen;
         renderInsightsAndCharts();

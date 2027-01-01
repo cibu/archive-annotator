@@ -978,6 +978,74 @@
     return true;
   }
 
+  const PAGE_BUCKET_DEFS = [
+    {
+      key: '1-10',
+      label: '1 to 10 pp',
+      desc: 'Single plates, inscriptions, and pamphlets (1 to 10 pages)',
+      color: 'var(--chart-5)',
+    },
+    {
+      key: '11-50',
+      label: '11 to 50 pp',
+      desc: 'Short booklets and periodical issues (11 to 50 pages)',
+      color: 'var(--teal)',
+    },
+    {
+      key: '51-150',
+      label: '51 to 150 pp',
+      desc: 'Short to medium books and manuscripts (51 to 150 pages)',
+      color: 'var(--chart-2)',
+    },
+    {
+      key: '151-300',
+      label: '151 to 300 pp',
+      desc: 'Full-length books (151 to 300 pages)',
+      color: 'var(--chart-4)',
+    },
+    {
+      key: '301-500',
+      label: '301 to 500 pp',
+      desc: 'Long books, dictionaries, and codices (301 to 500 pages)',
+      color: 'var(--chart-6)',
+    },
+    {
+      key: '501+',
+      label: '500+ pp',
+      desc: 'Large volumes and compendia (over 500 pages)',
+      color: 'var(--chart-3)',
+    },
+    {
+      key: 'unknown',
+      label: 'Unknown',
+      desc: 'Records without a recorded page count',
+      color: 'var(--mute)',
+    },
+  ];
+
+  const PAGE_BUCKET_LABELS = Object.fromEntries(PAGE_BUCKET_DEFS.map((d) => [d.key, d.label]));
+
+  function getItemPageBucket(item) {
+    const p = item && typeof item.pageCount === 'number' ? item.pageCount : null;
+    if (!p || p <= 0 || !Number.isFinite(p)) return 'unknown';
+    if (p <= 10) return '1-10';
+    if (p <= 50) return '11-50';
+    if (p <= 150) return '51-150';
+    if (p <= 300) return '151-300';
+    if (p <= 500) return '301-500';
+    return '501+';
+  }
+
+  function matchesPageBucketFilter(item, selected, excluded) {
+    const sel = Array.isArray(selected) ? selected : [];
+    const exc = Array.isArray(excluded) ? excluded : [];
+    if (!sel.length && !exc.length) return true;
+    const b = getItemPageBucket(item);
+    if (exc.length > 0 && exc.includes(b)) return false;
+    if (sel.length > 0 && !sel.includes(b)) return false;
+    return true;
+  }
+
   /**
    * Links exact same-edition copies held across different archives (e.g.
    * 1874 Keralolpathi on gpura.org 120 pp and ml.wikisource.org 121 pp), as
@@ -1342,6 +1410,8 @@
       excludeOcrSources: [],
       quality: [],
       excludeQuality: [],
+      pageBuckets: [],
+      excludePageBuckets: [],
       pagesMin: null,
       pagesMax: null,
       yearMin: null,
@@ -6516,6 +6586,10 @@
     getItemScanQuality,
     getScanQualityRank,
     matchesScanQualityFilter,
+    PAGE_BUCKET_DEFS,
+    PAGE_BUCKET_LABELS,
+    getItemPageBucket,
+    matchesPageBucketFilter,
     describeRetrievalError,
     summarizeUnicodeScripts,
     normalizeSearchText,

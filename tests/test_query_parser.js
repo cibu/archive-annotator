@@ -2060,6 +2060,20 @@ assert.equal(blankF.seriesLabel, '');
   assert.equal(P.isOcrSuppressedForItem(sriteItem), false);
   assert.equal(P.hasCuratedOcr(sriteItem), true);
   assert.ok(P.classifyCopyOcrSources(sriteItem).includes('srite'));
+
+  // Page count bucket classification & 3-state filtering
+  assert.equal(P.getItemPageBucket({ pageCount: null }), 'unknown');
+  assert.equal(P.getItemPageBucket({ pageCount: 0 }), 'unknown');
+  assert.equal(P.getItemPageBucket({ pageCount: 7 }), '1-10');
+  assert.equal(P.getItemPageBucket({ pageCount: 50 }), '11-50');
+  assert.equal(P.getItemPageBucket({ pageCount: 120 }), '51-150');
+  assert.equal(P.getItemPageBucket({ pageCount: 250 }), '151-300');
+  assert.equal(P.getItemPageBucket({ pageCount: 450 }), '301-500');
+  assert.equal(P.getItemPageBucket({ pageCount: 820 }), '501+');
+  assert.equal(P.matchesPageBucketFilter({ pageCount: 42 }, ['11-50'], []), true);
+  assert.equal(P.matchesPageBucketFilter({ pageCount: 42 }, ['51-150'], []), false);
+  assert.equal(P.matchesPageBucketFilter({ pageCount: null }, [], ['unknown']), false);
+  assert.equal(P.matchesPageBucketFilter({ pageCount: 42 }, [], ['unknown']), true);
 }
 
 console.log(`All ${cases.length + 459} parser, phonetic, coalescing, title-cleanup, highlight, permalink, OCR, relevance, OCR-facet, error-diagnostics, pinch-zoom, garbled-OCR, prefetch, script-filter, scan-quality, holding-library, Unicode, sequence-search, and annotation-color assertions passed!`);
