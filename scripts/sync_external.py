@@ -1630,6 +1630,37 @@ SEED_ITEMS = [
         "authors": ["Hermann Gundert"],
         "pdBasis": "pre1901",
     },
+    # --- Visually verified Garshuni Malayalam (Karshon) manuscript on Wikimedia Commons ---
+    {
+        "source": "commons",
+        "sourceId": "cat:Karshoni_manuscripts",
+        "title": "Tharisappally Copper Plates: 1601 Garshuni Malayalam (Karshon) Transcript (BnF MS Syriaque 186)",
+        "altTitle": "1601 Karshon (Garshuni Malayalam) transcription by Ittimani Kathanar for Bishop Francisco Roz of the 849 CE Tharisappally (Quilon) Copper Plates, fols. 127r to 130v (mirrored from BnF MS Syriaque 186 via Wikimedia Commons)",
+        "year": 1601,
+        "type": "manuscript",
+        "lang": "ml",
+        "langs": ["ml", "pt"],
+        "scripts": ["garshuni", "syr"],
+        "authors": ["Ittimani Kathanar", "Francisco Roz"],
+        "pageCount": 7,
+        "thumb": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5b/MS_Syriaque_186_Folio_Tharisappally_Plates_Karshon_Transcript_1601.jpg/500px-MS_Syriaque_186_Folio_Tharisappally_Plates_Karshon_Transcript_1601.jpg",
+        "itemUrl": "https://commons.wikimedia.org/wiki/Category:Karshoni_manuscripts",
+        "pdBasis": "pre1901",
+    },
+    # --- Visually verified Arabi-Malayalam lithograph (fixes IA English metadata) ---
+    {
+        "source": "ia",
+        "sourceId": "6549-suriyaniffadaramba-kithab",
+        "title": "Suriyaniffadaramba Kithab (Arabi-Malayalam Lithograph, 1898)",
+        "altTitle": "1898 Arabi-Malayalam lithograph printed at Kondotty, Malabar (Zainuddeen bin Siddeeque Al Makhdoomi)",
+        "year": 1898,
+        "type": "book",
+        "lang": "ml",
+        "langs": ["ml", "ar"],
+        "authors": ["Zainuddeen bin Siddeeque Al Makhdoomi"],
+        "pageCount": 6,
+        "pdBasis": "pre1901",
+    },
 ]
 
 
@@ -1902,13 +1933,16 @@ HIST_SCRIPT_PATTERNS = [
     ("kole", re.compile(r"\bkolezhuthu\b|\bkoleluttu\b|കോലെഴുത്ത", re.I)),
     ("brahmi", re.compile(r"\b(?:tamil[-\s]?brahmi|brahmi\s+(?:script|inscriptions?))\b|ബ്രാഹ്മി(?=$|\s|ലിപി|[.,;!?])|south[\s-]+indian\s+pal[aæe]+ograph", re.I)),
     ("garshuni", re.compile(r"\b(?:garshuni|karshoni|karshuni|karshon|suriyani\s+malayalam)\b|ഗർഷുനി|കാർഷോണി|കർഷോണി|സുറിയാനി\s+മലയാളം", re.I)),
-    ("syr", re.compile(r"[\u0700-\u074F]|\b(?:syriac|suriyani|estrangelo|serto|east\s+syriac|garshuni|karshoni|karshuni|karshon)\b|സുറിയാനി", re.I)),
+    ("syr", re.compile(r"[\u0700-\u074F]|\b(?:syriac\s+script|estrangelo|serto|east\s+syriac|garshuni|karshoni|karshuni|karshon|suriyani\s+malayalam)\b", re.I)),
 ]
 
 
 def infer_historical_scripts(it: dict) -> list[str]:
   """Preserves curated `scripts` tags and infers historical South Indian scripts from metadata."""
   existing = list(it.get("scripts") or [])
+  langs = list(it.get("langs") or [])
+  if (it.get("lang") == "syr" or "syr" in langs) and "syr" not in existing:
+    existing.append("syr")
   sid_part = "" if it.get("source") == "srite" else str(it.get("sourceId") or "")
   blob = f"{it.get('title') or ''} {it.get('altTitle') or ''} {sid_part}"
   for code, rx in HIST_SCRIPT_PATTERNS:
@@ -3668,51 +3702,51 @@ VATICAN_KERALA_CURATED = [
     {
         "sid": "Borg.ind.3",
         "title": "Synods of the St. Thomas Christians of Malabar (Borg.ind.3)",
-        "altTitle": "Acts and canons of the Synods of Angamaly and Diamper (1583 to 1603) in Garshuni Malayalam and Syriac",
+        "altTitle": "Acts and canons of the Synods of Angamaly and Diamper (1583 to 1603) in early modern Malayalam script",
         "year": 1599,
         "lang": "ml",
-        "langs": ["ml", "syr"],
-        "scripts": ["garshuni", "syr"],
+        "langs": ["ml"],
+        "scripts": ["ml"],
         "authors": [],
     },
     {
         "sid": "Borg.ind.18",
-        "title": "Tukasa d'Mar'itha Thomaitha d'Hendo: Statutes of Bishop Francisco Roz (Borg.ind.18, 1606)",
-        "altTitle": "Ordinances of the Diocese of St. Thomas in Malabar (Cranganore, 1606) in Garshuni Malayalam and Syriac",
+        "title": "Statutes of Bishop Francisco Roz for the Diocese of Cranganore (Borg.ind.18, 1606)",
+        "altTitle": "Early modern Malayalam-script manuscript of the 1606 Angamaly statutes of Bishop Francisco Roz for the St. Thomas Christians of Malabar",
         "year": 1606,
         "lang": "ml",
-        "langs": ["ml", "syr"],
-        "scripts": ["garshuni", "syr"],
+        "langs": ["ml"],
+        "scripts": ["ml"],
         "authors": ["Francisco Roz"],
     },
     {
         "sid": "Borg.ind.20",
         "title": "Synodus Odiamperitana Malabaria: Synod of Diamper (Borg.ind.20)",
-        "altTitle": "Records of the Synod of Diamper (Udayamperoor, 1599) in Malabar, Garshuni Malayalam and Syriac",
+        "altTitle": "Records of the Synod of Diamper (Udayamperoor, 1599) in Malabar, written in early modern Malayalam script with Latin headings",
         "year": 1599,
         "lang": "ml",
-        "langs": ["ml", "syr", "la"],
-        "scripts": ["garshuni", "syr"],
+        "langs": ["ml", "la"],
+        "scripts": ["ml"],
         "authors": [],
     },
     {
         "sid": "Borg.ind.21",
-        "title": "Acts of the Synods of Angamaly (1583) and Diamper (1599) in Garshuni Malayalam (Borg.ind.21)",
-        "altTitle": "Garshuni Malayalam and Syriac manuscript of the Malabar Church synods (1583 to 1603)",
+        "title": "Acts of the Synods of Angamaly (1583) and Diamper (1599) (Borg.ind.21)",
+        "altTitle": "Early modern Malayalam-script manuscript of the Malabar Church synods (1583 to 1603)",
         "year": 1599,
         "lang": "ml",
-        "langs": ["ml", "syr"],
-        "scripts": ["garshuni", "syr"],
+        "langs": ["ml"],
+        "scripts": ["ml"],
         "authors": [],
     },
     {
         "sid": "Vat.ind.18",
         "title": "Canons of the Synod of Diamper, Diocese of Cochin (Vat.ind.18)",
-        "altTitle": "Malabar synodal canons (1583 to 1603) written under Bishop Francisco Roz in Garshuni Malayalam and Syriac",
+        "altTitle": "Malabar synodal canons (1583 to 1603) compiled under Bishop Francisco Roz in early modern Malayalam script",
         "year": 1599,
         "lang": "ml",
-        "langs": ["ml", "syr"],
-        "scripts": ["garshuni", "syr"],
+        "langs": ["ml"],
+        "scripts": ["ml"],
         "authors": ["Francisco Roz"],
     },
     {
@@ -3722,7 +3756,7 @@ VATICAN_KERALA_CURATED = [
         "year": 1750,
         "lang": "ml",
         "langs": ["ml", "la", "pt"],
-        "scripts": [],
+        "scripts": ["ml"],
         "authors": [],
     },
     {
@@ -3732,7 +3766,7 @@ VATICAN_KERALA_CURATED = [
         "year": 1710,
         "lang": "ml",
         "langs": ["ml", "pt"],
-        "scripts": [],
+        "scripts": ["ml"],
         "authors": ["Angelo Francis"],
     },
     {
@@ -3742,7 +3776,7 @@ VATICAN_KERALA_CURATED = [
         "year": 1730,
         "lang": "ml",
         "langs": ["ml", "pt"],
-        "scripts": [],
+        "scripts": ["ml"],
         "authors": ["Johann Ernst Hanxleden", "Antonio Pimentel"],
     },
     {
@@ -3752,7 +3786,7 @@ VATICAN_KERALA_CURATED = [
         "year": 1679,
         "lang": "ta",
         "langs": ["ta", "pt"],
-        "scripts": [],
+        "scripts": ["ta"],
         "authors": ["Antão de Proença", "Balthasar da Costa"],
     },
     {
@@ -3762,7 +3796,7 @@ VATICAN_KERALA_CURATED = [
         "year": 1767,
         "lang": "ml",
         "langs": ["ml", "la"],
-        "scripts": [],
+        "scripts": ["ml"],
         "authors": ["Angelo Francis"],
     },
     {
@@ -3772,7 +3806,7 @@ VATICAN_KERALA_CURATED = [
         "year": 1750,
         "lang": "ml",
         "langs": ["ml", "pt"],
-        "scripts": [],
+        "scripts": ["ml"],
         "authors": [],
     },
     {
@@ -3782,7 +3816,7 @@ VATICAN_KERALA_CURATED = [
         "year": 1750,
         "lang": "ml",
         "langs": ["ml", "pt"],
-        "scripts": [],
+        "scripts": ["ml"],
         "authors": [],
     },
     {

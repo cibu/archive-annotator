@@ -14,6 +14,7 @@ const path = require('node:path');
 const P = require('../query_parser.js');
 const Sources = require('../src/sources/registry.js');
 const Iiif = require('../src/sources/iiif_parser.js');
+const Docs = require('../src/sources/document_providers.js');
 const Ocr = require('../src/sources/ocr_providers.js');
 const PermV5 = require('../src/permalink_v5.js');
 const ContentSearch = require('../src/sources/content_search.js');
@@ -2215,6 +2216,31 @@ check('New open archives (vatlib, cudl, srite, rijks): registry, URL parsing, v6
   const sritePg = { base: '', staticUrl: 'https://syriac.srite.at/full.jpg', thumbUrl: 'https://syriac.srite.at/med.jpg' };
   assert.equal(Iiif.buildPageImageUrl(sritePg, 240), 'https://syriac.srite.at/med.jpg');
   assert.equal(Iiif.buildPageImageUrl(sritePg, 1200), 'https://syriac.srite.at/full.jpg');
+
+  // 5. Wikimedia Commons multi-image category (`commons:cat:<Category>`) link, URL parse & folio sort
+  const catParsed = Sources.parseExternalUrl('https://commons.wikimedia.org/wiki/Category:Karshoni_manuscripts');
+  assert.equal(catParsed.ok, true);
+  assert.equal(catParsed.source, 'commons');
+  assert.equal(catParsed.sourceId, 'cat:Karshoni_manuscripts');
+  assert.equal(
+    Sources.getArchiveLink({ source: 'commons', sourceId: 'cat:Karshoni_manuscripts' }).url,
+    'https://commons.wikimedia.org/wiki/Category:Karshoni_manuscripts'
+  );
+  const sortedCat = Docs.sortCommonsCategoryFiles([
+    { title: 'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601 03.jpg' },
+    { title: 'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601 02.jpg' },
+    { title: 'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601.jpg' },
+    { title: 'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601 07.jpg' },
+  ]);
+  assert.deepEqual(
+    sortedCat.map((x) => x.title),
+    [
+      'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601.jpg',
+      'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601 02.jpg',
+      'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601 03.jpg',
+      'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601 07.jpg',
+    ]
+  );
 });
 
 Promise.all(pendingChecks).then(

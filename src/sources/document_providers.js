@@ -207,10 +207,134 @@
   }
 
   /**
+   * Strips the `File:` prefix and image extension so multi-folio Wikimedia
+   * Commons categories sort `... 1601.jpg` before `... 1601 02.jpg`, `03.jpg`,
+   * rather than sorting `.` (0x2E) after space (0x20).
+   */
+  function stripCommonsImageExt(title) {
+    return String(title || '')
+      .replace(/^File:/i, '')
+      .replace(/\.(?:jpe?g|png|tiff?|webp|gif)$/i, '')
+      .trim();
+  }
+
+  function sortCommonsCategoryFiles(entries) {
+    return (Array.isArray(entries) ? entries.slice() : []).sort((a, b) => {
+      const aStem = stripCommonsImageExt(a && a.title);
+      const bStem = stripCommonsImageExt(b && b.title);
+      return aStem.localeCompare(bStem, undefined, { numeric: true, sensitivity: 'base' });
+    });
+  }
+
+  /**
+   * Resolves a multi-image Wikimedia Commons category (`commons:cat:<Category>`)
+   * such as `Category:Karshoni_manuscripts` (7 folios of BnF MS Syriaque 186)
+   * into an ordered page list using a single CORS-enabled MediaWiki API call.
+   */
+  async function resolveCommonsCategory(item, rawCatName) {
+    const catName = String(rawCatName || '')
+      .replace(/^Category:/i, '')
+      .trim()
+      .replace(/ /g, '_');
+    if (!catName) {
+      throw new Error('Missing Wikimedia Commons category name.');
+    }
+    const apiUrl =
+      'https://commons.wikimedia.org/w/api.php?' +
+      new URLSearchParams({
+        action: 'query',
+        generator: 'categorymembers',
+        gcmtitle: `Category:${catName}`,
+        gcmnamespace: '6',
+        gcmlimit: '50',
+        prop: 'imageinfo',
+        iiprop: 'url|size|mime|extmetadata',
+        iiurlwidth: '500',
+        format: 'json',
+        origin: '*',
+      }).toString();
+
+    const data = await fetchJsonPolite(apiUrl, { timeoutMs: 15000 });
+    const rawPages = Object.values((data && data.query && data.query.pages) || {});
+    const imageEntries = sortCommonsCategoryFiles(
+      rawPages.filter((p) => {
+        const ii = p && Array.isArray(p.imageinfo) ? p.imageinfo[0] : null;
+        return ii && ii.url && String(ii.mime || '').toLowerCase().startsWith('image/');
+      })
+    );
+    if (!imageEntries.length) {
+      throw new Error(`No image files found in Wikimedia Commons Category:${catName}`);
+    }
+
+    const stripQuery = (u) => String(u || '').replace(/\?.*$/, '');
+    const pages = imageEntries.map((entry, idx) => {
+      const ii = entry.imageinfo[0];
+      const fullUrl = stripQuery(ii.url);
+      const thumbUrl = stripQuery(ii.thumburl) || fullUrl;
+      const stem = stripCommonsImageExt(entry.title).replace(/_/g, ' ');
+      return {
+        base: '',
+        staticUrl: fullUrl,
+        thumbUrl,
+        width: Number(ii.width) || 0,
+        height: Number(ii.height) || 0,
+        label: stem || `Folio ${idx + 1}`,
+        ocrUrl: '',
+        ocrFormat: '',
+      };
+    });
+
+    const firstInfo = imageEntries[0].imageinfo[0] || {};
+    const ext = firstInfo.extmetadata || {};
+    const stripTags = (s) => String(s || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const desc = stripTags(ext.ImageDescription && ext.ImageDescription.value);
+    const artist = stripTags(ext.Artist && ext.Artist.value).replace(/\s*\[[^\]]+\]/g, '').trim();
+    const license = stripTags(ext.LicenseShortName && ext.LicenseShortName.value);
+
+    const metaCells = [];
+    if (license) metaCells.push({ label: 'License', value: license });
+    metaCells.push({
+      label: 'Source Format',
+      value: `${firstInfo.mime || 'image/jpeg'} (${pages.length} ${pages.length === 1 ? 'folio' : 'folios'})`,
+    });
+    metaCells.push({ label: 'Commons Category', value: `Category:${catName.replace(/_/g, ' ')}` });
+
+    const link = Sources.getArchiveLink(item);
+    return {
+      source: 'commons',
+      title:
+        (item.displayTitle && item.displayTitle !== item.sourceId ? item.displayTitle : '') ||
+        catName.replace(/_/g, ' '),
+      year: item.year || null,
+      authors: item.authors && item.authors.length ? item.authors : artist ? [artist] : [],
+      abstract: item.altTitle || desc,
+      metaCells,
+      pages,
+      toc: [],
+      iiifManifest: '',
+      pdfFile: null,
+      ocrMeta: null,
+      thumbnail: pages[0].thumbUrl || pages[0].staticUrl,
+      itemUrl: link.url,
+      externalLinks: [
+        {
+          uri: `https://commons.wikimedia.org/wiki/Category:${encodeURIComponent(catName)}`,
+          label: 'Wikimedia Commons category page',
+        },
+      ],
+      errors: [],
+    };
+  }
+
+  /**
    * Resolves a Malayalam (or multilingual) Wikisource Index / Wikimedia Commons
-   * multi-page PDF or DjVu (`ws:<file>` or `commons:<file>`).
+   * multi-page PDF, DjVu, or image category (`ws:<file>`, `commons:<file>`,
+   * or `commons:cat:<Category>`).
    */
   async function resolveWikisource(item) {
+    if (item.source === 'commons' && /^cat:/i.test(String(item.sourceId || ''))) {
+      return resolveCommonsCategory(item, String(item.sourceId).slice(4));
+    }
     const rawSid =
       item.source === 'commons' && !/^commons:/i.test(String(item.sourceId || ''))
         ? `commons:${item.sourceId}`
@@ -760,6 +884,7 @@
 
   return {
     fetchJsonPolite,
+    sortCommonsCategoryFiles,
     resolveExternalDocument,
     searchInternetArchiveMirrors,
   };

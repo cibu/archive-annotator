@@ -93,7 +93,7 @@
     ],
     [
       'syr',
-      /[\u0700-\u074F]|\b(?:syriac|suriyani|estrangelo|serto|east\s+syriac|garshuni|karshoni|karshuni|karshon)\b|സുറിയാനി/i,
+      /[\u0700-\u074F]|\b(?:syriac\s+script|estrangelo|serto|east\s+syriac|garshuni|karshoni|karshuni|karshon|suriyani\s+malayalam)\b/i,
     ],
   ];
 
@@ -112,7 +112,7 @@
   /**
    * Returns all script keys for a catalog item: the detected title script plus
    * any curated (`docScripts`) or metadata-inferred historical scripts
-   * (`vatt`, `grantha`, `kole`, `brahmi`).
+   * (`vatt`, `grantha`, `kole`, `brahmi`, `syr`, `garshuni`).
    */
   function detectItemScriptKeys(item) {
     if (!item) return ['other'];
@@ -129,6 +129,8 @@
     if (explicit) {
       for (let i = 0; i < explicit.length; i++) add(String(explicit[i]).toLowerCase());
     }
+    const itemLangs = Array.isArray(item.langs) ? item.langs : item.lang ? [item.lang] : [];
+    if (item.lang === 'syr' || itemLangs.includes('syr')) add('syr');
     if (Array.isArray(item.editionCopies)) {
       for (let c = 0; c < item.editionCopies.length; c++) {
         const cp = item.editionCopies[c];
@@ -136,6 +138,8 @@
         if (Array.isArray(cpScripts)) {
           for (let j = 0; j < cpScripts.length; j++) add(String(cpScripts[j]).toLowerCase());
         }
+        const cpLangs = cp && (Array.isArray(cp.langs) ? cp.langs : cp.lang ? [cp.lang] : []);
+        if (cp && (cp.lang === 'syr' || (cpLangs && cpLangs.includes('syr')))) add('syr');
       }
     }
     const hay = `${item.title || ''} ${item.altTitle || ''}`;

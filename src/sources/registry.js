@@ -316,6 +316,11 @@
       return { url, label: 'opendigi.ub.uni-tuebingen.de', name: meta.name };
     }
     if (source === 'commons') {
+      if (/^cat:/i.test(sid)) {
+        const cat = sid.slice(4).replace(/^Category:/i, '').replace(/ /g, '_');
+        const url = item.itemUrl || `https://commons.wikimedia.org/wiki/Category:${encodeURIComponent(cat)}`;
+        return { url, label: 'commons.wikimedia.org', name: meta.name };
+      }
       const file = sid.replace(/^commons:/i, '').replace(/^File:/i, '').replace(/ /g, '_');
       const url = item.itemUrl || `https://commons.wikimedia.org/wiki/File:${encodeURIComponent(file)}`;
       return { url, label: 'commons.wikimedia.org', name: meta.name };
@@ -634,6 +639,21 @@
     }
     if (host === 'commons.wikimedia.org') {
       let titlePart = path.startsWith('/wiki/') ? decodeURIComponent(path.slice(6)) : u.searchParams.get('title') || '';
+      const mCat = titlePart.match(/^Category:(.+)$/i);
+      if (mCat && mCat[1]) {
+        const cat = mCat[1].replace(/ /g, '_');
+        const sid = `cat:${cat}`;
+        const link = getArchiveLink({ source: 'commons', sourceId: sid });
+        return {
+          ok: true,
+          source: 'commons',
+          sourceId: sid,
+          key: `commons:${sid}`,
+          itemUrl: link.url,
+          manifestUrl: '',
+          label: 'commons.wikimedia.org',
+        };
+      }
       const mFile = titlePart.match(/^File:(.+\.(?:pdf|djvu))$/i);
       if (mFile && mFile[1]) {
         const file = mFile[1].replace(/ /g, '_');

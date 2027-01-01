@@ -2048,9 +2048,14 @@ assert.equal(blankF.seriesLabel, '');
   assert.deepEqual(P.parseWithGrammar('suriyani books').languages, ['syr']);
   assert.deepEqual(P.parseWithGrammar('സുറിയാനി').languages, ['syr']);
   assert.deepEqual(P.parseWithGrammar('non-syriac').excludeLanguages, ['syr']);
-  const garshuniItem = { title: 'Acts of Diamper in Garshuni Malayalam (Borg.ind.21)', altTitle: '' };
+  const garshuniItem = { title: 'Tharisappally Copper Plates: 1601 Garshuni Malayalam (Karshon) Transcript', altTitle: '' };
   const detectedSc = P.detectItemScriptKeys(garshuniItem);
   assert.ok(detectedSc.includes('garshuni') && detectedSc.includes('syr'));
+  // Malayalam/English books mentioning "Suriyani" or "Syriac" in titles must NOT auto-tag Syriac script
+  assert.ok(!P.detectItemScriptKeys({ title: 'സുറിയാനി സഭാ മാസിക', lang: 'ml', langs: ['ml'] }).includes('syr'));
+  assert.ok(!P.detectItemScriptKeys({ title: '1870 Malankara Suriyani canon', lang: 'en', langs: ['en'] }).includes('syr'));
+  // Genuine Syriac-language manuscripts (`lang: 'syr'`) DO tag Syriac script
+  assert.ok(P.detectItemScriptKeys({ title: 'Sthathicon of Kadavil Paulose Mar Athanasius (1877)', lang: 'syr', langs: ['syr'] }).includes('syr'));
   const sriteItem = { source: 'srite', type: 'manuscript', ocr: { c: 6, p: 6, s: ['ml', 'en'], e: ['srite'] } };
   assert.equal(P.isOcrSuppressedForItem(sriteItem), false);
   assert.equal(P.hasCuratedOcr(sriteItem), true);
