@@ -608,6 +608,8 @@
     globalRetrievalErrors: [],
     itemRetrievalErrors: new Map(),
     modalItemId: null,
+    lastReturnedItemId: null,
+    facetScrollTopByKey: new Map(),
     modalNavList: [],
   };
 
@@ -4355,6 +4357,8 @@
         state.chartAnchoredFacets.clear();
         state.expandedSeries.clear();
         state.seriesYearFilter.clear();
+        state.lastReturnedItemId = null;
+        state.facetScrollTopByKey.clear();
         executeFilter(true);
       });
       elChipsWrap.appendChild(resetBtn);
@@ -5110,14 +5114,23 @@
     return 'click to filter, click twice to exclude';
   }
 
-  function bindScrollOverflowFade(el) {
+  function bindScrollOverflowFade(el, facetKey) {
     if (!el) return;
     const sync = () => {
       const hasMore = el.scrollHeight - el.clientHeight - el.scrollTop > 4;
       el.classList.toggle('has-overflow', hasMore);
+      if (facetKey) state.facetScrollTopByKey.set(facetKey, el.scrollTop);
     };
     requestAnimationFrame(sync);
     el.addEventListener('scroll', sync, { passive: true });
+  }
+
+  function readPreservedFacetScroll(container, selector, facetKey) {
+    const prevEl = container.querySelector(selector);
+    if (prevEl && container.dataset.lastFacetKey === facetKey) {
+      return prevEl.scrollTop;
+    }
+    return (facetKey && state.facetScrollTopByKey.get(facetKey)) || 0;
   }
 
   function syncMobileChartTabs(chosen) {
@@ -5671,6 +5684,8 @@
       })
       .join('');
 
+    const prevLegendScroll = readPreservedFacetScroll(container, '.donut-legend', spec.facetKey);
+    container.dataset.lastFacetKey = spec.facetKey || '';
     container.innerHTML = `
       <div class="donut-layout">
         <div class="donut-svg-wrap">
@@ -5685,7 +5700,9 @@
         <div class="donut-legend">${legendHtml}</div>
       </div>
     `;
-    bindScrollOverflowFade(container.querySelector('.donut-legend'));
+    const newLegend = container.querySelector('.donut-legend');
+    if (newLegend && prevLegendScroll > 0) newLegend.scrollTop = prevLegendScroll;
+    bindScrollOverflowFade(newLegend, spec.facetKey);
 
     const centerValEl = container.querySelector('.donut-center-val');
     const centerSubEl = container.querySelector('.donut-center-sub');
@@ -5907,9 +5924,7 @@
       })
       .join('');
 
-    const prevWrap = container.querySelector('.bar-chart-wrap');
-    const prevScroll =
-      prevWrap && container.dataset.lastFacetKey === spec.facetKey ? prevWrap.scrollTop : 0;
+    const prevScroll = readPreservedFacetScroll(container, '.bar-chart-wrap', spec.facetKey);
     const compactCls =
       spec.facetKey === 'ocr' && entries.length <= 6
         ? ' bar-chart-compact'
@@ -5920,7 +5935,7 @@
     container.innerHTML = `<div class="bar-chart-wrap${compactCls}">${rowsHtml}</div>`;
     const newWrap = container.querySelector('.bar-chart-wrap');
     if (newWrap && prevScroll > 0) newWrap.scrollTop = prevScroll;
-    bindScrollOverflowFade(newWrap);
+    bindScrollOverflowFade(newWrap, spec.facetKey);
 
     container.querySelectorAll('.hbar-row').forEach((btn) => {
       const key = btn.dataset.key;
@@ -6533,6 +6548,40 @@
     }
   }
 
+  function getEditionIdSet(itemId) {
+    const ids = new Set();
+    if (itemId === null || itemId === undefined || itemId === '') return ids;
+    const strId = String(itemId);
+    ids.add(strId);
+    const it = getItemById(strId);
+    if (it && Array.isArray(it.editionCopies)) {
+      for (let i = 0; i < it.editionCopies.length; i++) {
+        if (it.editionCopies[i] && it.editionCopies[i].id !== undefined) {
+          ids.add(String(it.editionCopies[i].id));
+        }
+      }
+    }
+    return ids;
+  }
+
+  function getLastReturnedIdSet() {
+    return state.lastReturnedItemId ? getEditionIdSet(state.lastReturnedItemId) : null;
+  }
+
+  function isLastReturnedItem(it, returnedIds) {
+    const ids = returnedIds || getLastReturnedIdSet();
+    return Boolean(ids && it && ids.has(String(it.id)));
+  }
+
+  function isLastReturnedGroup(group, returnedIds) {
+    const ids = returnedIds || getLastReturnedIdSet();
+    if (!ids || !group || !Array.isArray(group.items)) return false;
+    for (let i = 0; i < group.items.length; i++) {
+      if (ids.has(String(group.items[i].id))) return true;
+    }
+    return false;
+  }
+
   function renderStandaloneRowHtml(it, cols, colFlags, hlTerms) {
     const yrHtml =
       it.year !== null
@@ -6583,7 +6632,10 @@
       })
       .join('');
 
-    return `<tr data-item-id="${escapeHtml(it.id)}" tabindex="0">${cells}</tr>`;
+    const returnedAttr = isLastReturnedItem(it)
+      ? ' class="is-returned-row" aria-current="true"'
+      : '';
+    return `<tr${returnedAttr} data-item-id="${escapeHtml(it.id)}" tabindex="0">${cells}</tr>`;
   }
 
   /**
@@ -6739,10 +6791,13 @@
       })
       .join('');
 
-    let html = `<tr class="series-row${isExpanded ? ' is-expanded' : ''}" data-series-key="${escapeHtml(group.key)}">${parentCells}</tr>`;
+    const returnedIds = getLastReturnedIdSet();
+    const groupHasReturned = isLastReturnedGroup(group, returnedIds);
+    let childrenHtml = '';
+    let childHighlighted = false;
 
     if (isExpanded) {
-      html += renderSeriesRunStripHtml(group, cols.length);
+      childrenHtml += renderSeriesRunStripHtml(group, cols.length);
       const activeYr = state.seriesYearFilter.get(group.key) ?? null;
       const filteredItems =
         activeYr !== null ? group.items.filter((x) => x.year === activeYr) : group.items;
@@ -6798,11 +6853,13 @@
           })
           .join('');
 
-        html += `<tr class="series-child-row" data-item-id="${escapeHtml(it.id)}" tabindex="0">${childCells}</tr>`;
+        const isChildRet = isLastReturnedItem(it, returnedIds);
+        if (isChildRet) childHighlighted = true;
+        childrenHtml += `<tr class="series-child-row${isChildRet ? ' is-returned-row' : ''}"${isChildRet ? ' aria-current="true"' : ''} data-item-id="${escapeHtml(it.id)}" tabindex="0">${childCells}</tr>`;
       }
       if (!showAll && filteredItems.length > SERIES_CHILD_PREVIEW) {
         const rem = filteredItems.length - SERIES_CHILD_PREVIEW;
-        html += `
+        childrenHtml += `
           <tr class="series-more-row">
             <td colspan="${cols.length}">
               <button type="button" class="btn-expand-more" data-series-more="${escapeHtml(group.key)}">
@@ -6814,7 +6871,9 @@
       }
     }
 
-    return html;
+    const parentReturned = groupHasReturned && !childHighlighted;
+    const parentCls = `series-row${isExpanded ? ' is-expanded' : ''}${parentReturned ? ' is-returned-row' : ''}`;
+    return `<tr class="${parentCls}"${parentReturned ? ' aria-current="true"' : ''} data-series-key="${escapeHtml(group.key)}">${parentCells}</tr>${childrenHtml}`;
   }
 
   function getDisplayList() {
@@ -6844,11 +6903,15 @@
       return slice.map((it) => renderStandaloneRowHtml(it, cols, colFlags, hlTerms)).join('');
     }
 
+    const returnedIds = getLastReturnedIdSet();
     if (state.grouped) {
       return slice
         .map((g) => {
           const lead = g.items.find((x) => x.thumbMedium) || g.items[0];
           const isSeries = g.items.length > 1;
+          const isRet = isSeries
+            ? isLastReturnedGroup(g, returnedIds)
+            : isLastReturnedItem(lead, returnedIds);
           const yrLabel =
             g.minYear !== null
               ? g.minYear === g.maxYear
@@ -6878,7 +6941,7 @@
               })()
             : renderTocHitsHtml(lead.id, hlTerms, 2, true) + renderOcrHitsHtml(lead.id, 2, true);
           return `
-            <article class="book-card${isSeries ? ' is-series-card' : ''}" data-item-id="${escapeHtml(lead.id)}" tabindex="0">
+            <article class="book-card${isSeries ? ' is-series-card' : ''}${isRet ? ' is-returned-card' : ''}"${isRet ? ' aria-current="true"' : ''} data-item-id="${escapeHtml(lead.id)}" tabindex="0">
               <div class="cover-box">
                 ${coverInner}
                 <span class="cover-year-pill">${escapeHtml(yrLabel)}</span>
@@ -6901,6 +6964,7 @@
 
     return slice
       .map((it) => {
+        const isRet = isLastReturnedItem(it, returnedIds);
         const yrLabel = it.year !== null ? `${it.year}${it.yearInferred ? '*' : ''}` : 'Undated';
         const coverInner = it.thumbMedium
           ? `<img src="${escapeHtml(it.thumbMedium)}" alt="" loading="lazy" decoding="async" />`
@@ -6914,7 +6978,7 @@
           .join(' · ');
         const cardTocHtml = renderTocHitsHtml(it.id, hlTerms, 2, true) + renderOcrHitsHtml(it.id, 2, true);
         return `
-          <article class="book-card" data-item-id="${escapeHtml(it.id)}" tabindex="0">
+          <article class="book-card${isRet ? ' is-returned-card' : ''}"${isRet ? ' aria-current="true"' : ''} data-item-id="${escapeHtml(it.id)}" tabindex="0">
             <div class="cover-box">
               ${coverInner}
               <span class="cover-year-pill">${escapeHtml(yrLabel)}</span>
@@ -20738,6 +20802,131 @@
     );
   }
 
+  function highlightReturnedListingRow(itemId, { restoreFocus = true } = {}) {
+    const clearPrev = (root) => {
+      if (!root) return;
+      root.querySelectorAll('.is-returned-row, .is-returned-card').forEach((node) => {
+        node.classList.remove('is-returned-row', 'is-returned-card', 'is-returned-flash');
+        node.removeAttribute('aria-current');
+      });
+    };
+    clearPrev(elTbody);
+    clearPrev(elGridWrap);
+
+    const idSet = getEditionIdSet(itemId);
+    if (!idSet.size) return false;
+
+    const displayList = getDisplayList();
+    let matchIdx = -1;
+    let matchGroup = null;
+    for (let i = 0; i < displayList.length; i++) {
+      const entry = displayList[i];
+      if (state.grouped) {
+        if (entry && Array.isArray(entry.items) && entry.items.some((x) => idSet.has(String(x.id)))) {
+          matchIdx = i;
+          matchGroup = entry;
+          break;
+        }
+      } else if (entry && idSet.has(String(entry.id))) {
+        matchIdx = i;
+        break;
+      }
+    }
+    if (matchIdx < 0) return false;
+
+    if (matchIdx >= state.renderedCount) {
+      appendNextBatch(matchIdx - state.renderedCount + 1);
+    }
+
+    const findDomMatch = () => {
+      if (state.view === 'table') {
+        if (!elTbody) return null;
+        const rows = elTbody.querySelectorAll('tr[data-item-id]');
+        for (let i = 0; i < rows.length; i++) {
+          if (idSet.has(String(rows[i].dataset.itemId || ''))) return rows[i];
+        }
+        if (matchGroup && matchGroup.items.length > 1) {
+          const seriesRows = elTbody.querySelectorAll('tr.series-row[data-series-key]');
+          for (let i = 0; i < seriesRows.length; i++) {
+            if (seriesRows[i].dataset.seriesKey === matchGroup.key) return seriesRows[i];
+          }
+        }
+        return null;
+      }
+      if (!elGridWrap) return null;
+      const cards = elGridWrap.querySelectorAll('.book-card[data-item-id]');
+      const groupIds =
+        matchGroup && matchGroup.items.length > 1
+          ? new Set(matchGroup.items.map((x) => String(x.id)))
+          : null;
+      for (let i = 0; i < cards.length; i++) {
+        const cid = String(cards[i].dataset.itemId || '');
+        if (idSet.has(cid) || (groupIds && groupIds.has(cid))) return cards[i];
+      }
+      return null;
+    };
+
+    // If a series is already expanded in table view but the returned child sits
+    // past the preview cap or outside an active year pill, reveal it so the exact child highlights.
+    if (
+      state.view === 'table' &&
+      state.grouped &&
+      matchGroup &&
+      matchGroup.items.length > 1 &&
+      state.expandedSeries.has(matchGroup.key)
+    ) {
+      let hasChildRow = false;
+      if (elTbody) {
+        const rows = elTbody.querySelectorAll('tr[data-item-id]');
+        for (let i = 0; i < rows.length; i++) {
+          if (idSet.has(String(rows[i].dataset.itemId || ''))) {
+            hasChildRow = true;
+            break;
+          }
+        }
+      }
+      if (!hasChildRow) {
+        state.expandedSeriesFull.add(matchGroup.key);
+        const activeYr = state.seriesYearFilter.get(matchGroup.key);
+        if (activeYr !== undefined && activeYr !== null) {
+          const matchItem = matchGroup.items.find((x) => idSet.has(String(x.id)));
+          if (matchItem && matchItem.year !== activeYr) {
+            state.seriesYearFilter.delete(matchGroup.key);
+          }
+        }
+        renderResults();
+      }
+    }
+
+    const targetEl = findDomMatch();
+    if (!targetEl) return false;
+
+    const cls = state.view === 'table' ? 'is-returned-row' : 'is-returned-card';
+    targetEl.classList.add(cls);
+    targetEl.setAttribute('aria-current', 'true');
+    targetEl.classList.remove('is-returned-flash');
+    void targetEl.offsetWidth;
+    targetEl.classList.add('is-returned-flash');
+    setTimeout(() => targetEl.classList.remove('is-returned-flash'), 1200);
+
+    try {
+      targetEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } catch (_) {
+      targetEl.scrollIntoView();
+    }
+
+    popFocusScope('item-modal', false);
+    if (restoreFocus) {
+      const focusTarget = targetEl.classList.contains('series-row')
+        ? targetEl.querySelector('.series-toggle-btn') || targetEl
+        : targetEl;
+      try {
+        focusTarget.focus({ preventScroll: true });
+      } catch (_) {}
+    }
+    return true;
+  }
+
   function closeModal(restoreFocus = true, opts = {}) {
     if (!opts.keepPendingDeepLink) {
       clearPendingGpuraDeepLink();
@@ -20748,6 +20937,10 @@
       activeViewerControls.cleanup();
       activeViewerControls = null;
     }
+    const closedItemId = state.modalItemId;
+    const keepReturnedHighlight =
+      Boolean(closedItemId) && (!opts.skipUrlUpdate || Boolean(opts.fromPopstate));
+    state.lastReturnedItemId = keepReturnedHighlight ? String(closedItemId) : null;
     state.modalItemId = null;
     syncSiteFontTriggers();
     const modalCard = elModalBackdrop ? elModalBackdrop.querySelector('.item-modal') : null;
@@ -20762,7 +20955,12 @@
     } else {
       syncBackButtons();
     }
-    popFocusScope('item-modal', restoreFocus);
+    const handledFocus = keepReturnedHighlight
+      ? highlightReturnedListingRow(closedItemId, { restoreFocus })
+      : false;
+    if (!handledFocus) {
+      popFocusScope('item-modal', restoreFocus);
+    }
   }
 
   // -------------------------------------------------------------------------

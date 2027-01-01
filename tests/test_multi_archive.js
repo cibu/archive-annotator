@@ -2147,6 +2147,18 @@ check('Viewer wires custom Markdown OCR script, popover, table rows, and &ocr= U
   assert.ok(app.includes('id="doc-ocr-src-wrap"'), 'OCR ribbon must include source/md loader control');
   assert.ok(app.includes('ocrMdUrl'), 'deep link parsing/encoding must carry &ocr= URL');
   assert.ok(css.includes('.ocr-table-row') && css.includes('.doc-ocr-src-pop'), 'CSS must style table rows and source popover');
+  assert.ok(
+    app.includes('lastReturnedItemId') && app.includes('highlightReturnedListingRow'),
+    'app.js must track and highlight the returned listing row on Back to listing'
+  );
+  assert.ok(
+    css.includes('.is-returned-row') && css.includes('.is-returned-card'),
+    'CSS must style returned listing rows and cover cards'
+  );
+  assert.ok(
+    app.includes('facetScrollTopByKey') && app.includes('readPreservedFacetScroll'),
+    'app.js must preserve scrollTop across facet donut/bar re-renders'
+  );
 });
 
 check('New open archives (vatlib, cudl, srite, rijks): registry, URL parsing, v6 stateless & catalog permalinks, inline OCR', async () => {
