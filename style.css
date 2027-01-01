@@ -1251,7 +1251,7 @@ a:hover {
 }
 
 .mosaic-wrap.is-dense {
-  gap: 4px;
+  gap: 5px;
 }
 
 .mosaic-wrap.is-dense .mosaic-ribbon {
@@ -1264,9 +1264,9 @@ a:hover {
 }
 
 .mosaic-wrap.is-dense .mosaic-tile {
-  padding: 0.5px 4px;
+  padding: 1px 4px;
   gap: 5px;
-  line-height: 1.22;
+  line-height: 1.25;
 }
 
 .mosaic-ribbon {
@@ -1320,6 +1320,7 @@ a:hover {
 .mosaic-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: max-content;
   gap: 2px 6px;
   max-height: 104px;
   overflow-y: auto;
@@ -1354,7 +1355,7 @@ a:hover {
   font-family: var(--font-body);
   cursor: pointer;
   text-align: left;
-  overflow: hidden;
+  min-width: 0;
   transition: background-color 0.1s ease, border-color 0.1s ease;
 }
 
