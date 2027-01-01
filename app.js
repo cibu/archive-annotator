@@ -3703,7 +3703,12 @@
 
     const matched = [];
     const nonYearMatched = [];
-    let extraUntyped = 0;
+    const matchedTypeClusters = new Set();
+    const untypedOnlyClusters = new Set();
+    const clusterOf = (it) =>
+      Array.isArray(it && it.editionCopies) && it.editionCopies.length > 1
+        ? it.editionCopies
+        : it;
 
     for (let i = 0; i < ITEMS.length; i++) {
       const it = ITEMS[i];
@@ -3717,15 +3722,22 @@
       }
       if (f.types.length === 0 || f.types.includes(it.type)) {
         nonYearMatched.push(it);
-        if (inYear) matched.push(it);
+        if (inYear) {
+          matched.push(it);
+          matchedTypeClusters.add(clusterOf(it));
+        }
       } else if (it.type === 'untyped') {
-        if (inYear) extraUntyped++;
+        if (inYear) untypedOnlyClusters.add(clusterOf(it));
         if (f.includeUntyped) {
           nonYearMatched.push(it);
           if (inYear) matched.push(it);
         }
       }
     }
+    let extraUntyped = 0;
+    untypedOnlyClusters.forEach((ck) => {
+      if (!matchedTypeClusters.has(ck)) extraUntyped++;
+    });
 
     const relScores = new Map();
     if (ctx.normKeywords.length > 0 && P.computeSearchRelevance) {
@@ -4646,28 +4658,55 @@
       f.scripts.length > 0 ||
       f.excludeScripts.length > 0;
 
-    // 1. Media Types -> Interactive Proportional Mosaic Ribbon + 2-Column 3-State Tiles
-    const typeSource = hasTypeInteract ? computePeerItems('type') : matched;
-    const typeBuckets = new Map();
-    for (let i = 0; i < typeSource.length; i++) {
-      const it = typeSource[i];
-      let arr = typeBuckets.get(it.type);
+    // Count unique edition clusters per bucket so every facet badge matches the
+    // exact deduplicated result count shown after P.coalesceEditionCopies().
+    const clusterOf = (it) =>
+      Array.isArray(it && it.editionCopies) && it.editionCopies.length > 1
+        ? it.editionCopies
+        : it;
+    const rawBase = !f.limit && state.rawMatchedItems ? state.rawMatchedItems : matched;
+    const countUniqueClusters = (list) => {
+      const seen = new Set();
+      for (let i = 0; i < list.length; i++) seen.add(clusterOf(list[i]));
+      return seen.size;
+    };
+    const pushClusterBucket = (bucketMap, seenMap, key, item) => {
+      let seen = seenMap.get(key);
+      if (!seen) {
+        seen = new Set();
+        seenMap.set(key, seen);
+      }
+      const ck = clusterOf(item);
+      if (seen.has(ck)) return false;
+      seen.add(ck);
+      let arr = bucketMap.get(key);
       if (!arr) {
         arr = [];
-        typeBuckets.set(it.type, arr);
+        bucketMap.set(key, arr);
       }
-      arr.push(it);
+      arr.push(item);
+      return true;
+    };
+
+    // 1. Media Types -> Interactive Proportional Mosaic Ribbon + 2-Column 3-State Tiles
+    const typeSource = hasTypeInteract ? computePeerItems('type') : rawBase;
+    const typeTotal = countUniqueClusters(typeSource);
+    const typeBuckets = new Map();
+    const typeSeen = new Map();
+    for (let i = 0; i < typeSource.length; i++) {
+      const it = typeSource[i];
+      pushClusterBucket(typeBuckets, typeSeen, it.type, it);
     }
     const typeSorted = [...typeBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
     const typePairs = typeSorted.map(([k, arr]) => [k, arr.length]);
-    if (hasTypeInteract || hasUsefulVariation(typePairs, typeSource.length, false)) {
+    if (hasTypeInteract || hasUsefulVariation(typePairs, typeTotal, false)) {
       specs.push({
         facetKey: 'type',
         title: 'Media Types',
         widget: 'mosaic',
         priority: hasTypeInteract ? 0 : 1,
         hint: typeSorted.length > 4 ? `${typeSorted.length} types` : '',
-        total: typeSource.length,
+        total: typeTotal,
         entries: typeSorted.map(([k, arr]) => ({
           key: k,
           label: P.MEDIA_TYPE_LABELS[k] || k,
@@ -4694,30 +4733,26 @@
     }
 
     // 2. Languages -> Proportional Mosaic Ribbon + 2-Column 3-State Tiles
-    const langSource = hasLangInteract ? computePeerItems('lang') : matched;
+    const langSource = hasLangInteract ? computePeerItems('lang') : rawBase;
+    const langTotal = countUniqueClusters(langSource);
     const langBuckets = new Map();
+    const langSeen = new Map();
     for (let i = 0; i < langSource.length; i++) {
       const it = langSource[i];
       for (let li = 0; li < it.langs.length; li++) {
-        const lc = it.langs[li];
-        let arr = langBuckets.get(lc);
-        if (!arr) {
-          arr = [];
-          langBuckets.set(lc, arr);
-        }
-        arr.push(it);
+        pushClusterBucket(langBuckets, langSeen, it.langs[li], it);
       }
     }
     const langSorted = [...langBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
     const langPairs = langSorted.map(([k, arr]) => [k, arr.length]);
-    if (hasLangInteract || hasUsefulVariation(langPairs, langSource.length, false)) {
+    if (hasLangInteract || hasUsefulVariation(langPairs, langTotal, false)) {
       specs.push({
         facetKey: 'lang',
         title: 'Languages',
         widget: 'mosaic',
         priority: hasLangInteract ? 0 : 2,
         hint: langSorted.length > 4 ? `${langSorted.length} languages` : '',
-        total: langSource.length,
+        total: langTotal,
         entries: langSorted.map(([k, arr]) => ({
           key: k,
           label: P.LANGUAGE_LABELS[k] || k,
@@ -4742,18 +4777,14 @@
       });
     }
 
-    // 2a. Archive Sources (gpura.org, archive.org, ml.wikisource.org, etc.) -> Pop-Out SVG Donut + 3-State Legend
-    const srcPeerItems = hasSourceInteract ? computePeerItems('source') : (state.rawMatchedItems || matched);
+    // 2a. Archive Sources (gpura.org, archive.org, ml.wikisource.org, etc.) -> 2-Column 3-State Mosaic
+    const srcPeerItems = hasSourceInteract ? computePeerItems('source') : rawBase;
+    const srcTotal = countUniqueClusters(srcPeerItems);
     const srcBuckets = new Map();
+    const srcSeen = new Map();
     for (let i = 0; i < srcPeerItems.length; i++) {
       const it = srcPeerItems[i];
-      const sc = it.source || 'gpura';
-      let arr = srcBuckets.get(sc);
-      if (!arr) {
-        arr = [];
-        srcBuckets.set(sc, arr);
-      }
-      arr.push(it);
+      pushClusterBucket(srcBuckets, srcSeen, it.source || 'gpura', it);
     }
     const srcSorted = [...srcBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
     if (hasSourceInteract || srcSorted.length >= 2) {
@@ -4763,7 +4794,7 @@
         widget: 'mosaic',
         priority: hasSourceInteract ? 0 : 2.2,
         hint: srcSorted.length > 4 ? `${srcSorted.length} sources` : '',
-        total: srcPeerItems.length,
+        total: srcTotal,
         entries: srcSorted.map(([sc, arr]) => ({
           key: sc,
           label: getSourceFacetLabel(sc),
@@ -4790,17 +4821,22 @@
 
     // 2a-bis. OCR Coverage & Script -> 3-State Brushed Horizontal Bars
     if (Array.isArray(P.OCR_BUCKET_DEFS) && P.classifyItemOcrBuckets) {
-      const ocrSource = hasOcrInteract ? computePeerItems('ocr') : matched;
-      const ocrBuckets = P.OCR_BUCKET_DEFS.map((b) => ({ ...b, items: [] }));
+      const ocrSource = hasOcrInteract ? computePeerItems('ocr') : rawBase;
+      const ocrTotal = countUniqueClusters(ocrSource);
+      const ocrBuckets = P.OCR_BUCKET_DEFS.map((b) => ({ ...b, items: [], seen: new Set() }));
       const ocrBucketByKey = new Map(ocrBuckets.map((b) => [b.key, b]));
-      let withOcrCount = 0;
+      const withOcrClusters = new Set();
       for (let i = 0; i < ocrSource.length; i++) {
         const it = ocrSource[i];
+        const ck = clusterOf(it);
         const tags = P.classifyItemOcrBuckets(it);
-        if (tags[0] !== 'none') withOcrCount++;
+        if (tags[0] !== 'none') withOcrClusters.add(ck);
         for (let ti = 0; ti < tags.length; ti++) {
           const b = ocrBucketByKey.get(tags[ti]);
-          if (b) b.items.push(it);
+          if (b && !b.seen.has(ck)) {
+            b.seen.add(ck);
+            b.items.push(it);
+          }
         }
       }
       const visibleOcrBuckets = ocrBuckets.filter(
@@ -4812,8 +4848,8 @@
           title: 'OCR',
           widget: 'bars',
           priority: hasOcrInteract ? 0 : 2.3,
-          hint: withOcrCount > 0 ? `${withOcrCount.toLocaleString()} with OCR` : '',
-          total: ocrSource.length,
+          hint: withOcrClusters.size > 0 ? `${withOcrClusters.size.toLocaleString()} with OCR` : '',
+          total: ocrTotal,
           entries: visibleOcrBuckets.map((b) => ({
             key: b.key,
             label: b.label,
@@ -4842,9 +4878,7 @@
 
     // 2a-bis2. OCR Source & Technology -> 3-State Brushed Horizontal Bars
     if (Array.isArray(P.OCR_SOURCE_DEFS) && P.classifyItemOcrSources) {
-      const rawOcrSrcPeer = hasOcrSrcInteract
-        ? computePeerItems('ocrSource')
-        : state.rawMatchedItems || matched;
+      const rawOcrSrcPeer = hasOcrSrcInteract ? computePeerItems('ocrSource') : rawBase;
       const ocrSrcBuckets = P.OCR_SOURCE_DEFS.map((b) => ({
         ...b,
         items: [],
@@ -4856,10 +4890,7 @@
         const it = rawOcrSrcPeer[i];
         const tags = P.classifyItemOcrSources(it);
         if (!tags.length) continue;
-        const clusterKey =
-          Array.isArray(it.editionCopies) && it.editionCopies.length > 1
-            ? it.editionCopies
-            : it;
+        const clusterKey = clusterOf(it);
         withOcrClusters.add(clusterKey);
         for (let ti = 0; ti < tags.length; ti++) {
           const b = ocrSrcByKey.get(tags[ti]);
@@ -4913,16 +4944,21 @@
 
     // 2a-ter. Scan Quality -> 3-State Brushed Horizontal Bars
     if (Array.isArray(P.SCAN_QUALITY_DEFS) && P.getItemScanQuality) {
-      const qSource = hasQualityInteract ? computePeerItems('quality') : matched;
-      const qBuckets = P.SCAN_QUALITY_DEFS.map((b) => ({ ...b, items: [] }));
+      const qSource = hasQualityInteract ? computePeerItems('quality') : rawBase;
+      const qTotal = countUniqueClusters(qSource);
+      const qBuckets = P.SCAN_QUALITY_DEFS.map((b) => ({ ...b, items: [], seen: new Set() }));
       const qBucketByKey = new Map(qBuckets.map((b) => [b.key, b]));
-      let colorCount = 0;
+      const colorClusters = new Set();
       for (let i = 0; i < qSource.length; i++) {
         const it = qSource[i];
+        const ck = clusterOf(it);
         const qk = P.getItemScanQuality(it);
-        if (qk === 'hi') colorCount++;
+        if (qk === 'hi') colorClusters.add(ck);
         const b = qBucketByKey.get(qk);
-        if (b) b.items.push(it);
+        if (b && !b.seen.has(ck)) {
+          b.seen.add(ck);
+          b.items.push(it);
+        }
       }
       const visibleQBuckets = qBuckets.filter(
         (b) => b.items.length > 0 || f.quality.includes(b.key) || f.excludeQuality.includes(b.key)
@@ -4933,8 +4969,8 @@
           title: 'Scan Quality',
           widget: 'bars',
           priority: hasQualityInteract ? 0 : 2.35,
-          hint: colorCount > 0 ? `${colorCount.toLocaleString()} color / grayscale` : '',
-          total: qSource.length,
+          hint: colorClusters.size > 0 ? `${colorClusters.size.toLocaleString()} color / grayscale` : '',
+          total: qTotal,
           entries: visibleQBuckets.map((b) => ({
             key: b.key,
             label: b.label,
@@ -4962,18 +4998,14 @@
     }
 
     // 2b. Curated Collections -> Scrollable 3-State Brushed Horizontal Bars
-    const colSource = hasCollectionInteract ? computePeerItems('collection') : matched;
+    const colSource = hasCollectionInteract ? computePeerItems('collection') : rawBase;
+    const colTotal = countUniqueClusters(colSource);
     const colBuckets = new Map();
+    const colSeen = new Map();
     for (let i = 0; i < colSource.length; i++) {
       const it = colSource[i];
       for (let ci = 0; ci < it.colIds.length; ci++) {
-        const cid = it.colIds[ci];
-        let arr = colBuckets.get(cid);
-        if (!arr) {
-          arr = [];
-          colBuckets.set(cid, arr);
-        }
-        arr.push(it);
+        pushClusterBucket(colBuckets, colSeen, it.colIds[ci], it);
       }
     }
     const colSorted = [...colBuckets.entries()].sort((a, b) => {
@@ -4993,7 +5025,7 @@
         widget: 'bars',
         priority: hasCollectionInteract ? 0 : 2.5,
         hint: colSorted.length > 5 ? `${colSorted.length} sets` : '',
-        total: colSource.length,
+        total: colTotal,
         entries: colSorted.map(([cid, arr]) => ({
           key: cid,
           label: getCollectionLabel(cid),
@@ -5020,16 +5052,25 @@
 
     // 3. Pages -> Document length distribution in 2-Column 3-State Mosaic
     if (Array.isArray(P.PAGE_BUCKET_DEFS) && P.getItemPageBucket) {
-      const pagesSource = hasPagesInteract ? computePeerItems('pages') : matched;
-      const pBuckets = P.PAGE_BUCKET_DEFS.map((b) => ({ ...b, items: [] }));
+      const pagesSource = hasPagesInteract ? computePeerItems('pages') : rawBase;
+      const pagesTotal = countUniqueClusters(pagesSource);
+      const pBuckets = P.PAGE_BUCKET_DEFS.map((b) => ({ ...b, items: [], seen: new Set() }));
       const pBucketByKey = new Map(pBuckets.map((b) => [b.key, b]));
       const knownPages = [];
+      const seenMedianClusters = new Set();
       for (let i = 0; i < pagesSource.length; i++) {
         const it = pagesSource[i];
-        if (typeof it.pageCount === 'number' && it.pageCount > 0) knownPages.push(it.pageCount);
+        const ck = clusterOf(it);
+        if (typeof it.pageCount === 'number' && it.pageCount > 0 && !seenMedianClusters.has(ck)) {
+          seenMedianClusters.add(ck);
+          knownPages.push(it.pageCount);
+        }
         const pk = P.getItemPageBucket(it);
         const b = pBucketByKey.get(pk);
-        if (b) b.items.push(it);
+        if (b && !b.seen.has(ck)) {
+          b.seen.add(ck);
+          b.items.push(it);
+        }
       }
       const visiblePBuckets = pBuckets.filter(
         (b) =>
@@ -5054,7 +5095,7 @@
           widget: 'mosaic',
           priority: hasPagesInteract ? 0 : 3,
           hint: medianHint,
-          total: pagesSource.length,
+          total: pagesTotal,
           entries: visiblePBuckets.map((b) => ({
             key: b.key,
             label: b.label,
@@ -5087,31 +5128,27 @@
     }
 
     // 5. Scripts (title + historical document scripts such as Vatteluttu, Grantha, Kolezhuthu)
-    const scriptSource = hasScriptInteract ? computePeerItems('script') : matched;
+    const scriptSource = hasScriptInteract ? computePeerItems('script') : rawBase;
+    const scriptTotal = countUniqueClusters(scriptSource);
     const scriptBuckets = new Map();
+    const scriptSeen = new Map();
     for (let i = 0; i < scriptSource.length; i++) {
       const it = scriptSource[i];
       const scKeys = getItemScriptKeys(it);
       for (let si = 0; si < scKeys.length; si++) {
-        const scKey = scKeys[si];
-        let arr = scriptBuckets.get(scKey);
-        if (!arr) {
-          arr = [];
-          scriptBuckets.set(scKey, arr);
-        }
-        arr.push(it);
+        pushClusterBucket(scriptBuckets, scriptSeen, scKeys[si], it);
       }
     }
     const scriptSorted = [...scriptBuckets.entries()].sort((a, b) => b[1].length - a[1].length);
     const scriptPairs = scriptSorted.map(([k, arr]) => [k, arr.length]);
-    if (hasScriptInteract || hasUsefulVariation(scriptPairs, scriptSource.length, false)) {
+    if (hasScriptInteract || hasUsefulVariation(scriptPairs, scriptTotal, false)) {
       specs.push({
         facetKey: 'script',
         title: 'Scripts',
         widget: 'mosaic',
         priority: hasScriptInteract ? 0 : 5,
         hint: scriptSorted.length > 4 ? `${scriptSorted.length} scripts` : '',
-        total: scriptSource.length,
+        total: scriptTotal,
         entries: scriptSorted.map(([scKey, arr]) => ({
           key: scKey,
           label: SCRIPT_LABELS[scKey] || scKey,

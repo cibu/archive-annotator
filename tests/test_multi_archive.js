@@ -2171,6 +2171,10 @@ check('Viewer wires custom Markdown OCR script, popover, table rows, and &ocr= U
     app.includes('switchableSpecs') && app.includes('hidden disabled selected'),
     'Facet pulldown menu must omit already-displayed criteria'
   );
+  assert.ok(
+    app.includes('pushClusterBucket') && app.includes('untypedOnlyClusters'),
+    'Facet counts and extra-untyped pill must deduplicate by edition cluster to match result counts'
+  );
 });
 
 check('New open archives (vatlib, cudl, srite, rijks): registry, URL parsing, v6 stateless & catalog permalinks, inline OCR', async () => {
