@@ -6942,6 +6942,16 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   touch-action: none;
 }
 
+.iiif-zoom-stage.is-pinching .doc-neighbor-page {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.iiif-zoom-stage.is-pinching .doc-page-surface {
+  z-index: 5;
+  will-change: transform;
+}
+
 /* Scan display filters: sharpening, contrast and the other "Adjust scan" settings, built by
    src/viewer/scan_filters.js into two SVG filters (index.html). Every step is deterministic,
    so letter shapes are never redrawn. The page image / PDF page and the deep-zoom tile layer

@@ -2410,7 +2410,70 @@ check('ScrollPageTurn handles 3-page continuous promotion, 0px scroll anchoring,
   // Check screen coordinates after scroll: X = 0 - 266 + 0.7*760 = 266; Y = 37 + 631 - 1028 + 0.65*1222 = 434
   assert.equal(Math.round(-pin.scrollLeft + 0.7 * 760), 266);
   assert.equal(Math.round(37 + 631 - pin.scrollTop + 0.65 * 1222), 434);
-  assert.ok(app.includes('beginTouchPinch') && app.includes('finishActiveTouchPinch'), 'app.js must lock pinch anchor and freeze neighbor resize until touchend');
+
+  // GPU-composited transform during pinch must match committed post-touchend pixel position exactly
+  const xf = ScrollPageTurn.computePinchTransform({
+    startZoom: 100,
+    startDist: 70,
+    curDist: 175,
+    minPct: 50,
+    maxPct: 2000,
+    startSurfW: 390,
+    startSurfH: 627,
+    stageLeft: 0,
+    stageTop: 37,
+    stageClientW: 390,
+    stageClientH: 807,
+    padLeft: 0,
+    padRight: 0,
+    padBottom: 0,
+    startSurfLeftInStage: 0,
+    startSurfTopInStage: 623,
+    afterSurfH: 1500,
+    currentScrollLeft: 0,
+    currentScrollTop: 723,
+    midX: 250,
+    midY: 285,
+    anchorRx: 240 / 390,
+    anchorRy: 400 / 627,
+  });
+  assert.equal(xf.zoomPct, 250);
+  assert.equal(xf.committedScrollLeft, 350);
+  assert.equal(xf.committedScrollTop, 1375);
+  // Visual anchor during GPU transform (baseLeft=0, baseTop=37+623-723=-63) must equal (250, 285)
+  assert.equal(Math.round(0 + xf.tx + 240 * xf.scale), 250);
+  assert.equal(Math.round(-63 + xf.ty + 400 * xf.scale), 285);
+  // Clamping at Page 1 top edge prevents unreachable overscroll snap-back on touchend
+  const topClamp = ScrollPageTurn.computePinchTransform({
+    startZoom: 100,
+    startDist: 70,
+    curDist: 140,
+    minPct: 50,
+    maxPct: 2000,
+    startSurfW: 390,
+    startSurfH: 627,
+    stageLeft: 0,
+    stageTop: 37,
+    stageClientW: 390,
+    stageClientH: 807,
+    padLeft: 0,
+    padRight: 0,
+    padBottom: 0,
+    startSurfLeftInStage: 0,
+    startSurfTopInStage: 0,
+    afterSurfH: 627,
+    currentScrollLeft: 0,
+    currentScrollTop: 0,
+    midX: 195,
+    midY: 300,
+    anchorRx: 0.5,
+    anchorRy: 0.05,
+  });
+  assert.equal(topClamp.committedScrollTop, 0);
+  assert.equal(Math.round(37 + topClamp.ty), 37, 'top edge must stay pinned at stageTop without overscroll gap');
+
+  assert.ok(app.includes('beginTouchPinch') && app.includes('finishActiveTouchPinch') && app.includes('computePinchTransform'), 'app.js must run GPU-composited pinch transform and zero-jump commit');
+  assert.ok(app.includes('pinchCommitLock') && app.includes('waitingAllUp'), 'app.js must wait until all fingers lift and lock committed scroll against compositor reverts');
   assert.ok(css.includes('.iiif-zoom-stage.is-pinching'), 'style.css must lock touch-action during active 2-finger pinch');
 });
 

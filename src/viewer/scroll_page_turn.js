@@ -224,6 +224,80 @@
     };
   }
 
+  /**
+   * Computes a GPU-composited `translate3d(tx, ty, 0) scale(scale)` transform
+   * for `#doc-page-surface` during an active two-finger pinch so the gesture runs
+   * at 60-120fps with zero layout reflow and zero scrollTop fighting, while
+   * clamping `(tx, ty)` to the exact reachable scroll bounds on commit so lifting
+   * both fingers produces a 0px pixel transition.
+   */
+  function computePinchTransform(input) {
+    if (!input || typeof input !== 'object') {
+      return { scale: 1, zoomPct: 100, tx: 0, ty: 0, committedScrollLeft: 0, committedScrollTop: 0 };
+    }
+    const startZoom = Math.max(1, Number(input.startZoom) || 100);
+    const d0 = Math.max(1, Number(input.startDist) || 1);
+    const d1 = Math.max(1, Number(input.curDist) || d0);
+    const lo = Number.isFinite(input.minPct) ? input.minPct : 50;
+    const hi = Number.isFinite(input.maxPct) ? input.maxPct : 2000;
+    const rawZoom = Math.max(lo, Math.min(hi, startZoom * (d1 / d0)));
+    const zoomPct = Math.max(lo, Math.min(hi, Math.round(rawZoom)));
+    const scale = rawZoom / startZoom;
+
+    const startSurfW = Math.max(1, Number(input.startSurfW) || 1);
+    const startSurfH = Math.max(1, Number(input.startSurfH) || 1);
+    const newW = startSurfW * scale;
+    const newH = startSurfH * scale;
+
+    const stageLeft = Number(input.stageLeft) || 0;
+    const stageTop = Number(input.stageTop) || 0;
+    const stageClientW = Math.max(1, Number(input.stageClientW) || startSurfW);
+    const stageClientH = Math.max(1, Number(input.stageClientH) || startSurfH);
+    const padLeft = Math.max(0, Number(input.padLeft) || 0);
+    const padRight = Math.max(0, Number(input.padRight) || 0);
+    const padBottom = Math.max(0, Number(input.padBottom) || 0);
+    const startSurfLeftInStage = Number(input.startSurfLeftInStage) || 0;
+    const startSurfTopInStage = Math.max(0, Number(input.startSurfTopInStage) || 0);
+    const afterSurfH = Math.max(padBottom, Number(input.afterSurfH) || padBottom);
+    const curSL = Math.max(0, Number(input.currentScrollLeft) || 0);
+    const curST = Math.max(0, Number(input.currentScrollTop) || 0);
+    const midX = Number(input.midX) || 0;
+    const midY = Number(input.midY) || 0;
+    const rx = Number.isFinite(input.anchorRx) ? input.anchorRx : 0.5;
+    const ry = Number.isFinite(input.anchorRy) ? input.anchorRy : 0.5;
+
+    const innerStageW = Math.max(1, stageClientW - padLeft - padRight);
+    const baseLeft = stageLeft + startSurfLeftInStage - curSL;
+    const baseTop = stageTop + startSurfTopInStage - curST;
+
+    let committedSurfLeftInScroll;
+    let committedScrollLeft;
+    if (rawZoom <= 100) {
+      committedSurfLeftInScroll = padLeft + Math.max(0, (innerStageW - newW) / 2);
+      committedScrollLeft = 0;
+    } else {
+      committedSurfLeftInScroll = padLeft;
+      const maxSL = Math.max(0, newW + padLeft + padRight - stageClientW);
+      const rawSL = committedSurfLeftInScroll + rx * newW - (midX - stageLeft);
+      committedScrollLeft = Math.max(0, Math.min(maxSL, rawSL));
+    }
+
+    const maxST = Math.max(0, startSurfTopInStage + newH + afterSurfH - stageClientH);
+    const rawST = startSurfTopInStage + ry * newH - (midY - stageTop);
+    const committedScrollTop = Math.max(0, Math.min(maxST, rawST));
+
+    const committedLeft = stageLeft + committedSurfLeftInScroll - committedScrollLeft;
+    const committedTop = stageTop + startSurfTopInStage - committedScrollTop;
+    return {
+      scale,
+      zoomPct,
+      tx: committedLeft - baseLeft,
+      ty: committedTop - baseTop,
+      committedScrollLeft: Math.round(committedScrollLeft),
+      committedScrollTop: Math.round(committedScrollTop),
+    };
+  }
+
   return {
     DEFAULTS,
     normalizeResScore,
@@ -235,5 +309,6 @@
     computePinchAnchor,
     computePinchZoomPct,
     computePinchScrollTarget,
+    computePinchTransform,
   };
 });
