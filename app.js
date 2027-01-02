@@ -8650,7 +8650,7 @@
     let initialStripDeferred = true;
     let stripDeferTimer = null;
     let flushDeferredStrip = () => {};
-    const IIIF_CACHE_MAX = 16;
+    const IIIF_CACHE_MAX = 24;
     const iiifImgCache = new Map(); // url -> { img, idx, res } (decoded in RAM)
     const iiifInflight = new Map(); // url -> Promise<HTMLImageElement>
     let zoomPct =
@@ -8666,7 +8666,7 @@
     let pdfPrefetchTask = null;
     let pdfPrefetchTimer = null;
     let pdfPrefetchSeq = 0;
-    const PDF_CACHE_MAX = 6;
+    const PDF_CACHE_MAX = 10;
     const pdfCanvasCache = new Map(); // "idx:desiredPxW" -> { idx, canvas, baseW, baseH }
     let pdfRenderSeq = 0;
     let pdfCanvasRenderTimer = null;
@@ -9011,18 +9011,26 @@
                     <span class="doc-spinner" aria-hidden="true"></span>
                     <span id="doc-page-loader-text">Loading page…</span>
                   </div>
-                  <div class="doc-edge-turn-cue is-hidden" id="doc-edge-turn-cue" aria-hidden="true">
-                    <span class="doc-edge-turn-arrow" id="doc-edge-turn-arrow"></span>
-                    <span class="doc-edge-turn-label" id="doc-edge-turn-label"></span>
-                    <span class="doc-edge-turn-track"><span class="doc-edge-turn-fill" id="doc-edge-turn-fill"></span></span>
-                  </div>
                   <div class="retrieval-error-banner doc-viewer-error is-hidden" id="doc-viewer-error" role="alert" aria-live="polite"></div>
                   <div class="iiif-zoom-stage" id="iiif-zoom-stage" tabindex="-1" title="Double-click to zoom, drag to pan when zoomed, Ctrl/⌘+scroll to zoom">
                     <div class="doc-stage-canvas" id="doc-stage-canvas">
                       <div class="doc-pdf-loading-note is-hidden" id="doc-pdf-loading-note">Loading annotatable PDF page…</div>
+                      <div class="doc-neighbor-page is-prev is-hidden" id="doc-neighbor-prev" aria-hidden="true">
+                        <div class="doc-neighbor-surface" id="doc-neighbor-prev-surface" data-rot="0">
+                          <div class="doc-page-rot">
+                            <img class="doc-neighbor-img" id="doc-neighbor-prev-img" src="" alt="" draggable="false" />
+                            <canvas class="doc-neighbor-canvas is-hidden" id="doc-neighbor-prev-canvas"></canvas>
+                          </div>
+                        </div>
+                        <div class="doc-page-divider" id="doc-neighbor-prev-divider">
+                          <span class="doc-page-divider-line"></span>
+                          <span class="doc-page-divider-label" id="doc-neighbor-prev-label"></span>
+                          <span class="doc-page-divider-line"></span>
+                        </div>
+                      </div>
                       <div class="doc-page-surface" id="doc-page-surface" data-rot="0">
                         <div class="doc-page-rot" id="doc-page-rot">
-                        <img id="iiif-zoom-img" class="iiif-zoom-img${mode === 'iiif' ? '' : ' is-hidden'}" src="" alt="" draggable="false" />
+                        <img id="iiif-zoom-img" class="iiif-zoom-img${mode === 'iiif' ? '' : ' is-hidden'}" src="" alt="" draggable="false" decoding="sync" />
                         <div id="doc-iiif-tile-layer" class="doc-iiif-tile-layer" aria-hidden="true"></div>
                         <canvas id="doc-pdf-canvas" class="doc-pdf-canvas${mode === 'pdf' ? '' : ' is-hidden'}"></canvas>
                         <div class="doc-ocr-layer" aria-hidden="true">
@@ -9031,6 +9039,19 @@
                           <div class="doc-ocr-box is-selected" id="doc-ocr-box-selected"></div>
                         </div>
                         <svg id="doc-annot-svg" class="doc-annot-svg" viewBox="0 0 1000 1414" aria-label="Page annotations"></svg>
+                        </div>
+                      </div>
+                      <div class="doc-neighbor-page is-next is-hidden" id="doc-neighbor-next" aria-hidden="true">
+                        <div class="doc-page-divider" id="doc-neighbor-next-divider">
+                          <span class="doc-page-divider-line"></span>
+                          <span class="doc-page-divider-label" id="doc-neighbor-next-label"></span>
+                          <span class="doc-page-divider-line"></span>
+                        </div>
+                        <div class="doc-neighbor-surface" id="doc-neighbor-next-surface" data-rot="0">
+                          <div class="doc-page-rot">
+                            <img class="doc-neighbor-img" id="doc-neighbor-next-img" src="" alt="" draggable="false" />
+                            <canvas class="doc-neighbor-canvas is-hidden" id="doc-neighbor-next-canvas"></canvas>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -9152,7 +9173,8 @@
     const stripEl = container.querySelector('#iiif-strip');
     const stageEl = container.querySelector('#iiif-zoom-stage');
     const surfaceEl = container.querySelector('#doc-page-surface');
-    const zoomImg = container.querySelector('#iiif-zoom-img');
+    const pageRotEl = container.querySelector('#doc-page-rot');
+    let zoomImg = container.querySelector('#iiif-zoom-img');
     const iiifTileLayerEl = container.querySelector('#doc-iiif-tile-layer');
     const pdfCanvas = container.querySelector('#doc-pdf-canvas');
     const pdfLoadingNote = container.querySelector('#doc-pdf-loading-note');
@@ -9173,10 +9195,18 @@
     const annotClearBtn = container.querySelector('#doc-annot-clear');
     const pageLoaderEl = container.querySelector('#doc-page-loader');
     const pageLoaderTextEl = container.querySelector('#doc-page-loader-text');
-    const edgeCueEl = container.querySelector('#doc-edge-turn-cue');
-    const edgeCueArrowEl = container.querySelector('#doc-edge-turn-arrow');
-    const edgeCueLabelEl = container.querySelector('#doc-edge-turn-label');
-    const edgeCueFillEl = container.querySelector('#doc-edge-turn-fill');
+    const neighborPrevWrap = container.querySelector('#doc-neighbor-prev');
+    const neighborPrevSurf = container.querySelector('#doc-neighbor-prev-surface');
+    const neighborPrevRot = neighborPrevSurf ? neighborPrevSurf.querySelector('.doc-page-rot') : null;
+    let neighborPrevImg = container.querySelector('#doc-neighbor-prev-img');
+    const neighborPrevCanvas = container.querySelector('#doc-neighbor-prev-canvas');
+    const neighborPrevLabel = container.querySelector('#doc-neighbor-prev-label');
+    const neighborNextWrap = container.querySelector('#doc-neighbor-next');
+    const neighborNextSurf = container.querySelector('#doc-neighbor-next-surface');
+    const neighborNextRot = neighborNextSurf ? neighborNextSurf.querySelector('.doc-page-rot') : null;
+    let neighborNextImg = container.querySelector('#doc-neighbor-next-img');
+    const neighborNextCanvas = container.querySelector('#doc-neighbor-next-canvas');
+    const neighborNextLabel = container.querySelector('#doc-neighbor-next-label');
     const stageRowEl = container.querySelector('#doc-stage-row');
     const ocrToggleBtn = container.querySelector('#doc-ocr-toggle');
     const ocrFindToggleBtn = container.querySelector('#doc-ocr-find-toggle');
@@ -9335,92 +9365,67 @@
       if (surfaceEl) surfaceEl.classList.remove('is-page-loading');
     };
 
-    // Continuous edge-scroll page turning: scrolling past the bottom advances to the next page
-    // at its top; scrolling past the top returns to the previous page at its bottom.
-    const scrollTurnCtrl = ScrollPageTurn ? ScrollPageTurn.createScrollPageTurnController() : null;
-    let pendingPageEntryScroll = null; // { pageIdx, edge: 'top'|'bottom', preserveScrollLeft }
+    // Seamless 3-page continuous reading window: previous and next pages stay pre-loaded
+    // and pre-rendered directly above and below `#doc-page-surface`, promoting atomically
+    // with 0px scroll shift and zero loading banner as the reader scrolls across pages.
+    const STAGE_PAD_TOP = 12;
     let pendingOcrEntryScroll = null; // { page, edge: 'top'|'bottom' }
-    let edgeTurnPendingIdx = -1;
-    let edgeCueHideTimer = null;
+    let hasPositionedActivePage = false;
+    let continuousPromoteLock = false;
+    let continuousPromoteSuppressedUntil = 0;
+    let expectedPromotedScrollTop = null;
+    let neighborSyncSeq = 0;
+    let neighborPdfLastW = 0;
+    let syncNeighborPages = () => {};
+    let hideNeighborPages = () => {};
+    let promoteNeighborPage = () => false;
 
-    const hideEdgeTurnCue = () => {
-      clearTimeout(edgeCueHideTimer);
-      edgeCueHideTimer = null;
-      if (!edgeCueEl) return;
-      edgeCueEl.classList.add('is-hidden');
-      edgeCueEl.classList.remove('is-turned');
+    const suppressContinuousPromoteFor = (ms = 220) => {
+      continuousPromoteSuppressedUntil = Math.max(
+        continuousPromoteSuppressedUntil,
+        performance.now() + ms
+      );
     };
 
-    const showEdgeTurnCue = (dir, progress, opts) => {
-      if (!edgeCueEl || destroyed) return;
-      const maxPages = mode === 'iiif' ? iiifTotal : totalPages;
-      const turned = Boolean(opts && opts.turned);
-      const pageNum =
-        opts && Number.isInteger(opts.pageNum)
-          ? opts.pageNum
-          : Math.max(1, Math.min(Math.max(1, maxPages), activeIdx + 1 + dir));
-      edgeCueEl.classList.toggle('is-bottom', dir > 0);
-      edgeCueEl.classList.toggle('is-top', dir < 0);
-      edgeCueEl.classList.toggle('is-turned', turned);
-      if (edgeCueArrowEl) edgeCueArrowEl.textContent = dir > 0 ? '↓' : '↑';
-      if (edgeCueLabelEl) {
-        edgeCueLabelEl.textContent =
-          turned && maxPages > 0 ? `Page ${pageNum} / ${maxPages}` : `Page ${pageNum}`;
-      }
-      if (edgeCueFillEl) {
-        const p = Math.max(0, Math.min(1, Number(progress) || 0));
-        edgeCueFillEl.style.transform = `scaleX(${p.toFixed(3)})`;
-      }
-      edgeCueEl.classList.remove('is-hidden');
-      clearTimeout(edgeCueHideTimer);
-      edgeCueHideTimer = setTimeout(hideEdgeTurnCue, turned ? 650 : 420);
+    const getActivePageTopInStage = () => {
+      if (!stageEl || !surfaceEl || surfaceEl.classList.contains('is-hidden')) return 0;
+      const sRect = stageEl.getBoundingClientRect();
+      const pRect = surfaceEl.getBoundingClientRect();
+      if (!sRect.height || !pRect.height) return 0;
+      return Math.max(0, Math.round(pRect.top - sRect.top + stageEl.scrollTop - STAGE_PAD_TOP));
     };
 
-    const canStepScanInDir = (dir) => {
-      if (destroyed || pdfUseNative) return false;
-      const maxPages = mode === 'iiif' ? iiifTotal : totalPages;
-      if (!maxPages || maxPages <= 1) return false;
-      if (dir > 0) return activeIdx < maxPages - 1;
-      if (dir < 0) return activeIdx > 0;
-      return false;
+    const getActivePageScrollBounds = () => {
+      const top = getActivePageTopInStage();
+      const pH = surfaceEl ? surfaceEl.offsetHeight : 0;
+      const bottom = Math.max(top, Math.round(top + pH + STAGE_PAD_TOP * 2 - stageEl.clientHeight));
+      return { top, bottom };
     };
 
-    const applyStageEntryScroll = (idx, resetScrollOnFinish, guardFn) => {
-      const entry =
-        pendingPageEntryScroll && pendingPageEntryScroll.pageIdx === idx
-          ? pendingPageEntryScroll
-          : null;
-      if (entry) pendingPageEntryScroll = null;
-      if (!resetScrollOnFinish && !entry) return;
-      const targetEdge = entry ? entry.edge : 'top';
-      const preserveLeft = Boolean(entry && entry.preserveScrollLeft);
-      const applyNow = () => {
-        if (destroyed || (guardFn && !guardFn())) return;
-        suppressScrollSyncFor(240);
-        if (targetEdge === 'bottom') {
-          stageEl.scrollTop = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
-        } else {
-          stageEl.scrollTop = 0;
-        }
-        if (!preserveLeft) {
-          stageEl.scrollLeft = 0;
-        } else {
-          const maxLeft = Math.max(0, stageEl.scrollWidth - stageEl.clientWidth);
-          if (stageEl.scrollLeft > maxLeft) stageEl.scrollLeft = maxLeft;
-        }
-      };
-      applyNow();
-      if (targetEdge === 'bottom') {
-        requestAnimationFrame(() => {
-          applyNow();
-          if (!destroyed && mode === 'iiif') scheduleIiifTileUpdate(0);
-        });
+    const syncNeighborSizes = () => {
+      if (!surfaceEl) return;
+      const w = surfaceEl.style.width || `${zoomPct}%`;
+      if (neighborPrevSurf) neighborPrevSurf.style.width = w;
+      if (neighborNextSurf) neighborNextSurf.style.width = w;
+    };
+
+    const scrollActivePageToTop = (preserveScrollLeft = false) => {
+      if (destroyed || !stageEl) return;
+      suppressContinuousPromoteFor(200);
+      suppressScrollSyncFor(220);
+      stageEl.scrollTop = getActivePageTopInStage();
+      if (!preserveScrollLeft) {
+        stageEl.scrollLeft = 0;
+      } else {
+        const maxLeft = Math.max(0, stageEl.scrollWidth - stageEl.clientWidth);
+        if (stageEl.scrollLeft > maxLeft) stageEl.scrollLeft = maxLeft;
       }
     };
 
-    const markEdgeTurnSettled = () => {
-      edgeTurnPendingIdx = -1;
-      if (scrollTurnCtrl) scrollTurnCtrl.onPageSettled();
+    const applyStageEntryScroll = (idx, resetScrollOnFinish) => {
+      if (!resetScrollOnFinish && hasPositionedActivePage) return;
+      hasPositionedActivePage = true;
+      scrollActivePageToTop(false);
     };
 
     // Pending exact viewport center restore from shared permalink or remembered book view
@@ -9617,8 +9622,7 @@
         if (center) {
           scrollToViewportNorm(center);
         } else {
-          stageEl.scrollLeft = 0;
-          stageEl.scrollTop = 0;
+          scrollActivePageToTop(false);
         }
       }
       scheduleScanFilterUpdate();
@@ -9690,7 +9694,9 @@
       const sRect = stageEl.getBoundingClientRect();
       const pRect = surfaceEl.getBoundingClientRect();
       if (!pRect.width || !pRect.height || !stageEl.clientWidth || !stageEl.clientHeight) return null;
-      if (zoomPct === 100 && stageEl.scrollTop <= 2 && stageEl.scrollLeft <= 2) return null;
+      if (zoomPct === 100 && Math.abs(stageEl.scrollTop - getActivePageTopInStage()) <= 4 && stageEl.scrollLeft <= 2) {
+        return null;
+      }
       const centerX = sRect.left + stageEl.clientWidth / 2;
       const centerY = sRect.top + stageEl.clientHeight / 2;
       const pt = rectPointToScanNorm(centerX, centerY, pRect);
@@ -9728,6 +9734,7 @@
         );
         return true;
       };
+      applyScroll();
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           applyScroll();
@@ -10576,7 +10583,7 @@
     };
 
     let applyFitHeight = () => {};
-    const setSurfaceAspect = (natW, natH) => {
+    const setSurfaceAspect = (natW, natH, opts) => {
       if (!natW || !natH) return;
       const nextH = Math.max(100, Math.round((1000 * natH) / natW));
       if (nextH !== aspectH) {
@@ -10584,12 +10591,12 @@
         syncRotationUi();
         refreshSelectedOcrBox();
         if (fitMode === 'height') {
-          applyFitHeight();
+          applyFitHeight(opts);
         } else {
           renderAnnotations();
         }
       } else if (fitMode === 'height') {
-        applyFitHeight();
+        applyFitHeight(opts);
       }
     };
 
@@ -12499,7 +12506,7 @@
     // Fallback on .doc-stage-row so clicking directly on the divider seam (or empty margin) in draw/text mode works too
     if (stageRowEl) {
       const STAGE_ROW_UI_IGNORE =
-        '.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop, .font-picker-popover, .doc-pane-header, .doc-script-pop, .doc-ocr-search-wrap';
+        '.doc-char-win, .annot-mark, .annot-handle, .doc-adjust-pop, .font-picker-popover, .doc-pane-header, .doc-script-pop, .doc-ocr-search-wrap, .doc-neighbor-page';
       stageRowEl.addEventListener('mousedown', (e) => {
         if (e.button !== 0 || activeTool === 'pan') return;
         if (e.target.closest && e.target.closest(STAGE_ROW_UI_IGNORE)) return;
@@ -12521,9 +12528,52 @@
       stageRowEl.addEventListener('pointercancel', finishRow);
     }
 
+    const checkContinuousPromotion = () => {
+      if (
+        destroyed ||
+        pdfUseNative ||
+        !ScrollPageTurn ||
+        continuousPromoteLock ||
+        viewportRestoreInFlight ||
+        pendingViewport ||
+        markDragState ||
+        draftAnnot ||
+        charEditState ||
+        displayedIdx < 0 ||
+        performance.now() < continuousPromoteSuppressedUntil
+      ) {
+        return false;
+      }
+      if (expectedPromotedScrollTop !== null) {
+        const exp = expectedPromotedScrollTop;
+        expectedPromotedScrollTop = null;
+        if (Math.abs(stageEl.scrollTop - exp) <= 2) return false;
+      }
+      const hasPrev = Boolean(neighborPrevWrap && !neighborPrevWrap.classList.contains('is-hidden'));
+      const hasNext = Boolean(neighborNextWrap && !neighborNextWrap.classList.contains('is-hidden'));
+      if (!hasPrev && !hasNext) return false;
+      const sRect = stageEl.getBoundingClientRect();
+      if (sRect.height <= 0) return false;
+      const prevBottom = hasPrev && neighborPrevSurf ? neighborPrevSurf.getBoundingClientRect().bottom : NaN;
+      const nextTop = hasNext && neighborNextSurf ? neighborNextSurf.getBoundingClientRect().top : NaN;
+      const dir = ScrollPageTurn.decideContinuousPromotion({
+        stageTop: sRect.top,
+        clientHeight: sRect.height,
+        hasPrev,
+        hasNext,
+        prevBottom,
+        nextTop,
+      });
+      if (dir === 1 || dir === -1) {
+        return promoteNeighborPage(dir);
+      }
+      return false;
+    };
+
     stageEl.addEventListener(
       'scroll',
       () => {
+        if (checkContinuousPromotion()) return;
         syncPaneScroll('scan');
         scheduleBridgeRender();
         if (viewerMounted) syncLiveViewerUrl({ push: false, debounceMs: 260, fromScroll: true });
@@ -12711,10 +12761,33 @@
       syncMoreWrapVisibility();
     };
 
+    const captureActiveRelScroll = () => {
+      if (!stageEl || !surfaceEl || !surfaceEl.offsetHeight) return 0;
+      return (stageEl.scrollTop - getActivePageTopInStage()) / Math.max(1, surfaceEl.offsetHeight);
+    };
+
+    const restoreActiveRelScroll = (rel) => {
+      suppressContinuousPromoteFor(260);
+      requestAnimationFrame(() => {
+        if (destroyed || !stageEl || !surfaceEl) return;
+        if (fitMode === 'height') {
+          applyFitHeight();
+          return;
+        }
+        suppressScrollSyncFor(200);
+        const top = getActivePageTopInStage();
+        const target = Math.max(0, Math.round(top + rel * surfaceEl.offsetHeight));
+        stageEl.scrollTop = target;
+      });
+    };
+
     const enterFullscreen = (useNativeApi = true) => {
       if (!viewerSection) return;
+      const rel = captureActiveRelScroll();
+      suppressContinuousPromoteFor(320);
       viewerSection.classList.add('is-fullscreen');
       syncFsBtn();
+      restoreActiveRelScroll(rel);
       if (stageEl && stageEl.focus) {
         try {
           stageEl.focus({ preventScroll: true });
@@ -12730,8 +12803,11 @@
 
     const exitFullscreen = () => {
       if (!viewerSection) return;
+      const rel = captureActiveRelScroll();
+      suppressContinuousPromoteFor(320);
       viewerSection.classList.remove('is-fullscreen');
       syncFsBtn();
+      restoreActiveRelScroll(rel);
       if (viewerMounted && !destroyed) syncLiveViewerUrl({ push: false });
       if (document.fullscreenElement === viewerSection && document.exitFullscreen) {
         document.exitFullscreen().catch(() => {});
@@ -13026,6 +13102,7 @@
     };
 
     const loadNativePdfIframe = async (reasonNote, errorDetail) => {
+      hideNeighborPages();
       pdfUseNative = true;
       if (viewerSection) viewerSection.classList.add('is-native-pdf');
       setAdjustPanelOpen(false);
@@ -13212,52 +13289,97 @@
       }
     };
 
-    const schedulePdfPrefetch = (desiredPxW) => {
+    const findBestCachedPdf = (idx, desiredPxW) => {
+      if (desiredPxW > 0) {
+        const exact = pdfCanvasCache.get(`${idx}:${desiredPxW}`);
+        if (exact && exact.canvas && exact.canvas.width > 0) return { entry: exact, exact: true };
+      }
+      let best = null;
+      pdfCanvasCache.forEach((val) => {
+        if (!val || val.idx !== idx || !val.canvas || !(val.canvas.width > 0)) return;
+        if (!best || val.canvas.width > best.canvas.width) best = val;
+      });
+      return best ? { entry: best, exact: false } : null;
+    };
+
+    const renderPdfPageToCache = async (targetIdx, desiredPxW, seqGuard) => {
+      if (destroyed || mode !== 'pdf' || pdfUseNative || !pdfDoc) return null;
+      const cacheKey = `${targetIdx}:${desiredPxW}`;
+      const existing = pdfCanvasCache.get(cacheKey);
+      if (existing && existing.canvas && existing.canvas.width > 0) return existing;
+      const page = await pdfDoc.getPage(targetIdx + 1);
+      if (destroyed || !seqGuard() || mode !== 'pdf' || pdfUseNative) return null;
+      const baseVp = page.getViewport({ scale: 1 });
+      const renderScale = Math.max(0.75, desiredPxW / Math.max(1, baseVp.width));
+      const vp = page.getViewport({ scale: renderScale });
+      const offCanvas = document.createElement('canvas');
+      offCanvas.width = Math.round(vp.width);
+      offCanvas.height = Math.round(vp.height);
+      const offCtx = offCanvas.getContext('2d', { alpha: false });
+      pdfPrefetchTask = page.render({ canvasContext: offCtx, viewport: vp });
+      await pdfPrefetchTask.promise;
+      pdfPrefetchTask = null;
+      if (destroyed || !seqGuard() || mode !== 'pdf' || pdfUseNative) {
+        offCanvas.width = 0;
+        offCanvas.height = 0;
+        return null;
+      }
+      const entry = {
+        idx: targetIdx,
+        canvas: offCanvas,
+        baseW: baseVp.width,
+        baseH: baseVp.height,
+        desiredPxW,
+      };
+      putPdfCanvasCache(cacheKey, entry);
+      return entry;
+    };
+
+    const schedulePdfPrefetch = (desiredPxW, immediate = false) => {
       cancelPdfPrefetch();
       if (destroyed || mode !== 'pdf' || pdfUseNative || !pdfDoc || totalPages <= 1) return;
+      neighborPdfLastW = desiredPxW || neighborPdfLastW;
       const net = getNetworkHints();
+      const imm = ScrollPageTurn
+        ? ScrollPageTurn.computeImmediateNeighbors(activeIdx, totalPages, browseDir)
+        : [];
       const plan = P.computePrefetchPlan({
         activeIdx,
         totalPages,
         direction: browseDir,
-        maxPages: 3,
+        maxPages: 4,
         saveData: net.saveData,
         effectiveType: net.effectiveType,
       });
-      if (!plan.indices.length) return;
+      const ordered = [];
+      const seen = new Set([activeIdx]);
+      const addIdx = (n) => {
+        if (n >= 0 && n < totalPages && !seen.has(n)) {
+          seen.add(n);
+          ordered.push(n);
+        }
+      };
+      imm.forEach(addIdx);
+      plan.indices.forEach(addIdx);
+      if (!ordered.length) return;
       const myPrefetchSeq = pdfPrefetchSeq;
-      pdfPrefetchTimer = setTimeout(() => {
+      const start = () => {
         pdfPrefetchTimer = null;
         const runSequential = async () => {
-          for (let i = 0; i < plan.indices.length; i++) {
+          for (let i = 0; i < ordered.length; i++) {
             if (destroyed || myPrefetchSeq !== pdfPrefetchSeq || mode !== 'pdf' || pdfUseNative || !pdfDoc) return;
-            const targetIdx = plan.indices[i];
+            const targetIdx = ordered[i];
             const cacheKey = `${targetIdx}:${desiredPxW}`;
             if (pdfCanvasCache.has(cacheKey)) continue;
             try {
-              const page = await pdfDoc.getPage(targetIdx + 1);
-              if (destroyed || myPrefetchSeq !== pdfPrefetchSeq || mode !== 'pdf' || pdfUseNative) return;
-              const baseVp = page.getViewport({ scale: 1 });
-              const renderScale = Math.max(0.75, desiredPxW / Math.max(1, baseVp.width));
-              const vp = page.getViewport({ scale: renderScale });
-              const offCanvas = document.createElement('canvas');
-              offCanvas.width = Math.round(vp.width);
-              offCanvas.height = Math.round(vp.height);
-              const offCtx = offCanvas.getContext('2d', { alpha: false });
-              pdfPrefetchTask = page.render({ canvasContext: offCtx, viewport: vp });
-              await pdfPrefetchTask.promise;
-              pdfPrefetchTask = null;
-              if (destroyed || myPrefetchSeq !== pdfPrefetchSeq || mode !== 'pdf' || pdfUseNative) {
-                offCanvas.width = 0;
-                offCanvas.height = 0;
-                return;
+              const entry = await renderPdfPageToCache(
+                targetIdx,
+                desiredPxW,
+                () => myPrefetchSeq === pdfPrefetchSeq
+              );
+              if (entry && !destroyed && mode === 'pdf' && (targetIdx === activeIdx - 1 || targetIdx === activeIdx + 1)) {
+                syncNeighborPages({ preserveAnchor: true });
               }
-              putPdfCanvasCache(cacheKey, {
-                idx: targetIdx,
-                canvas: offCanvas,
-                baseW: baseVp.width,
-                baseH: baseVp.height,
-              });
             } catch (err) {
               pdfPrefetchTask = null;
               if (err && err.name === 'RenderingCancelledException') return;
@@ -13265,11 +13387,15 @@
           }
         };
         runSequential();
-      }, 180);
+      };
+      if (immediate) start();
+      else pdfPrefetchTimer = setTimeout(start, 30);
     };
 
-    const renderPdfCanvasPage = async (idx, resetScrollOnFinish = false) => {
+    const renderPdfCanvasPage = async (idx, resetScrollOnFinish = false, opts = null) => {
       if (destroyed || mode !== 'pdf' || pdfUseNative) return;
+      const silent = Boolean(opts && opts.silent);
+      const keepScroll = Boolean(opts && opts.keepScroll);
       cancelPdfPrefetch();
       hideViewerError();
       const mySeq = ++pdfRenderSeq;
@@ -13279,35 +13405,51 @@
         pdfCanvas.height = offCanvas.height;
         pdfCanvas.getContext('2d', { alpha: false }).drawImage(offCanvas, 0, 0);
         lastPdfRenderKey = renderKey;
+        neighborPdfLastW = desiredPxW || neighborPdfLastW;
         displayedIdx = safeIdx;
         adoptRotationForPage(safeIdx);
         adoptAdjustForPage(safeIdx);
         scheduleScanFilterUpdate(0);
         pdfLoadingNote.classList.add('is-hidden');
-        surfaceEl.classList.remove('is-hidden');
+        surfaceEl.classList.remove('is-hidden', 'is-scan-pending');
         hidePageLoader();
         hideViewerError();
         clearRetrievalError({ itemId, source: 'PDF Viewer' });
-        setSurfaceAspect(baseW, baseH);
+        setSurfaceAspect(baseW, baseH, { preserveScroll: keepScroll });
         renderAnnotations();
-        markEdgeTurnSettled();
+        syncNeighborPages({ preserveAnchor: keepScroll || (!resetScrollOnFinish && hasPositionedActivePage) });
         if (pendingViewport) {
           consumePendingViewportRestore(maybeApplyPendingDeepOcrState);
         } else {
-          applyStageEntryScroll(
-            safeIdx,
-            resetScrollOnFinish,
-            () => mySeq === pdfRenderSeq && mode === 'pdf' && displayedIdx === safeIdx
-          );
+          if (!keepScroll) {
+            applyStageEntryScroll(safeIdx, resetScrollOnFinish);
+          }
           maybeApplyPendingDeepOcrState();
         }
-        schedulePdfPrefetch(desiredPxW);
+        schedulePdfPrefetch(desiredPxW, true);
       };
+      // Synchronous fast path: if already rendered in pdfCanvasCache, commit immediately with zero loader!
+      if (pdfDoc && totalPages > 0) {
+        const safeQuickIdx = Math.max(0, Math.min(totalPages - 1, idx));
+        const quickHit = findBestCachedPdf(safeQuickIdx, neighborPdfLastW);
+        if (quickHit && quickHit.entry) {
+          activeIdx = safeQuickIdx;
+          pageInput.max = String(totalPages);
+          pageInput.value = String(safeQuickIdx + 1);
+          pageTotalEl.textContent = `/ ${totalPages}`;
+          prevBtn.disabled = safeQuickIdx === 0;
+          nextBtn.disabled = safeQuickIdx === totalPages - 1;
+          const q = quickHit.entry;
+          const qW = q.desiredPxW || neighborPdfLastW || q.canvas.width;
+          finishPdfCommit(safeQuickIdx, q.canvas, q.baseW, q.baseH, `${safeQuickIdx}:${qW}`, qW);
+          return;
+        }
+      }
       if (!pdfDoc && !hasExistingCanvas) {
         pdfLoadingNote.textContent = 'Loading annotatable PDF viewer…';
         pdfLoadingNote.classList.remove('is-hidden');
         surfaceEl.classList.add('is-hidden');
-      } else {
+      } else if (!silent) {
         showPageLoader(displayedIdx === idx ? 'Sharpening page…' : `Loading page ${idx + 1}…`);
       }
       try {
@@ -13341,7 +13483,7 @@
         const renderKey = `${safeIdx}:${desiredPxW}`;
         if (!resetScrollOnFinish && renderKey === lastPdfRenderKey && displayedIdx === safeIdx) {
           hidePageLoader();
-          schedulePdfPrefetch(desiredPxW);
+          schedulePdfPrefetch(desiredPxW, true);
           return;
         }
         const cachedPdf = pdfCanvasCache.get(renderKey);
@@ -13373,12 +13515,12 @@
           canvas: offCanvas,
           baseW: baseVp.width,
           baseH: baseVp.height,
+          desiredPxW,
         });
         finishPdfCommit(safeIdx, offCanvas, baseVp.width, baseVp.height, renderKey, desiredPxW);
       } catch (err) {
         if (err && err.name === 'RenderingCancelledException') return;
         if (destroyed || mode !== 'pdf') return;
-        markEdgeTurnSettled();
         hidePageLoader();
         pdfLoadingNote.classList.add('is-hidden');
         surfaceEl.classList.remove('is-hidden');
@@ -13417,7 +13559,7 @@
     const putIiifImgCache = (url, img, idx, res) => {
       if (!url || !img) return;
       if (iiifImgCache.has(url)) iiifImgCache.delete(url);
-      iiifImgCache.set(url, { img, idx, res });
+      iiifImgCache.set(url, { url, img, idx, res });
       while (iiifImgCache.size > IIIF_CACHE_MAX) {
         let farUrl = null;
         let farDist = -1;
@@ -13431,6 +13573,26 @@
         if (!farUrl) break;
         iiifImgCache.delete(farUrl);
       }
+    };
+
+    const findBestCachedIiif = (idx, targetRes) => {
+      const pageObj = pageBases[idx];
+      if (!pageObj) return null;
+      const targetUrl = iiifUrlForPage(pageObj, targetRes);
+      if (ScrollPageTurn && ScrollPageTurn.selectBestCachedIiif) {
+        return ScrollPageTurn.selectBestCachedIiif(
+          Array.from(iiifImgCache.values()),
+          idx,
+          targetUrl,
+          targetRes
+        );
+      }
+      const maxUrl = iiifUrlForPage(pageObj, 'max');
+      const hit = iiifImgCache.get(targetUrl) || (targetUrl !== maxUrl ? iiifImgCache.get(maxUrl) : null);
+      if (hit && hit.img && hit.img.complete && hit.img.naturalWidth > 0) {
+        return { entry: hit, needsUpgrade: false };
+      }
+      return null;
     };
 
     const fetchIiifImage = (idx, targetRes, opts = {}) => {
@@ -13462,7 +13624,8 @@
           const settle = () => {
             iiifInflight.delete(targetUrl);
             if (!destroyed) {
-              putIiifImgCache(targetUrl, pre, idx, targetRes);
+              const effectiveRes = triedMax ? 'max' : targetRes;
+              putIiifImgCache(targetUrl, pre, idx, effectiveRes);
               if (triedMax && maxUrl !== targetUrl) {
                 putIiifImgCache(maxUrl, pre, idx, 'max');
               }
@@ -13592,8 +13755,382 @@
           }
         };
         pump();
-      }, 130);
+      }, 40);
     };
+
+    // ---- Seamless 3-page continuous reading window (prev / active / next) ----
+    const estimateNeighborAspectH = (idx) => {
+      const pageObj = mode === 'iiif' ? pageBases[idx] : null;
+      if (pageObj && Number(pageObj.width) > 0 && Number(pageObj.height) > 0) {
+        return Math.max(100, Math.round((1000 * Number(pageObj.height)) / Number(pageObj.width)));
+      }
+      return Math.max(100, aspectH || 1414);
+    };
+
+    const applyNeighborGeometry = (surfEl, idx, natW, natH) => {
+      if (!surfEl) return;
+      const rot = ScanGeo.normalizeRotation(pageRotations.get(idx) || 0);
+      const h =
+        natW > 0 && natH > 0
+          ? Math.max(100, Math.round((1000 * natH) / natW))
+          : estimateNeighborAspectH(idx);
+      surfEl.dataset.rot = String(rot);
+      surfEl.style.setProperty('--page-aspect-h', String(h));
+      surfEl.style.width = surfaceEl.style.width || `${zoomPct}%`;
+    };
+
+    hideNeighborPages = () => {
+      neighborSyncSeq++;
+      if (neighborPrevWrap) neighborPrevWrap.classList.add('is-hidden');
+      if (neighborNextWrap) neighborNextWrap.classList.add('is-hidden');
+    };
+
+    const updateNeighborSlot = (slot, targetIdx, seq, preservePrevAnchor) => {
+      const isPrev = slot === 'prev';
+      const wrapEl = isPrev ? neighborPrevWrap : neighborNextWrap;
+      const surfEl = isPrev ? neighborPrevSurf : neighborNextSurf;
+      const imgEl = isPrev ? neighborPrevImg : neighborNextImg;
+      const cvsEl = isPrev ? neighborPrevCanvas : neighborNextCanvas;
+      const labelEl = isPrev ? neighborPrevLabel : neighborNextLabel;
+      if (!wrapEl || !surfEl || !imgEl || !cvsEl) return;
+
+      const maxPages = mode === 'iiif' ? iiifTotal : totalPages;
+      const show = !pdfUseNative && maxPages > 1 && targetIdx >= 0 && targetIdx < maxPages;
+      const beforeTop = isPrev && preservePrevAnchor && surfaceEl ? surfaceEl.offsetTop : 0;
+
+      if (!show) {
+        wrapEl.classList.add('is-hidden');
+        surfEl.dataset.pageIdx = '';
+        if (isPrev && preservePrevAnchor && surfaceEl) {
+          const delta = surfaceEl.offsetTop - beforeTop;
+          if (delta !== 0) {
+            suppressContinuousPromoteFor(80);
+            suppressScrollSyncFor(120);
+            stageEl.scrollTop = Math.max(0, stageEl.scrollTop + delta);
+          }
+        }
+        return;
+      }
+
+      wrapEl.classList.remove('is-hidden');
+      const prevAssignedIdx = surfEl.dataset.pageIdx;
+      surfEl.dataset.pageIdx = String(targetIdx);
+      if (labelEl) {
+        // Divider always sits immediately above the page it introduces
+        const introducedPage = isPrev ? activeIdx + 1 : targetIdx + 1;
+        labelEl.textContent = `Page ${introducedPage}`;
+      }
+
+      if (mode === 'iiif') {
+        imgEl.classList.remove('is-hidden');
+        cvsEl.classList.add('is-hidden');
+        const resVal = desiredIiifRes(zoomPct);
+        const targetRes = resVal === Infinity ? 'max' : resVal;
+        const pageObj = pageBases[targetIdx];
+        if (typeof pageObj === 'object') ensureIiifNativeDims(pageObj);
+        prefetchOcrForIdx(targetIdx);
+
+        const best = findBestCachedIiif(targetIdx, targetRes);
+        if (best && best.entry && best.entry.img) {
+          const imgObj = best.entry.img;
+          applyNeighborGeometry(surfEl, targetIdx, imgObj.naturalWidth, imgObj.naturalHeight);
+          const url = imgObj.currentSrc || imgObj.src || best.entry.url;
+          if (imgEl.src !== url) {
+            imgEl.decoding = 'async';
+            imgEl.src = url;
+          }
+          surfEl.classList.remove('is-loading');
+          if (best.needsUpgrade) {
+            fetchIiifImage(targetIdx, targetRes, { lowPriority: false })
+              .then((sharpImg) => {
+                if (destroyed || seq !== neighborSyncSeq || mode !== 'iiif') return;
+                if (Number(surfEl.dataset.pageIdx) !== targetIdx) return;
+                const sharpUrl = sharpImg.currentSrc || sharpImg.src;
+                if (imgEl.src !== sharpUrl) {
+                  imgEl.decoding = 'async';
+                  imgEl.src = sharpUrl;
+                }
+              })
+              .catch(() => {});
+          }
+        } else {
+          applyNeighborGeometry(surfEl, targetIdx, 0, 0);
+          if (prevAssignedIdx !== String(targetIdx)) {
+            surfEl.classList.add('is-loading');
+          }
+          fetchIiifImage(targetIdx, targetRes, { lowPriority: false })
+            .then((loadedImg) => {
+              if (destroyed || seq !== neighborSyncSeq || mode !== 'iiif') return;
+              if (Number(surfEl.dataset.pageIdx) !== targetIdx) return;
+              const topBefore = isPrev && surfaceEl ? surfaceEl.offsetTop : 0;
+              applyNeighborGeometry(surfEl, targetIdx, loadedImg.naturalWidth, loadedImg.naturalHeight);
+              const loadedUrl = loadedImg.currentSrc || loadedImg.src;
+              if (imgEl.src !== loadedUrl) {
+                imgEl.decoding = 'async';
+                imgEl.src = loadedUrl;
+              }
+              surfEl.classList.remove('is-loading');
+              if (isPrev && surfaceEl) {
+                const delta = surfaceEl.offsetTop - topBefore;
+                if (delta !== 0) {
+                  suppressContinuousPromoteFor(80);
+                  suppressScrollSyncFor(120);
+                  stageEl.scrollTop = Math.max(0, stageEl.scrollTop + delta);
+                }
+              }
+            })
+            .catch(() => {});
+        }
+      } else if (mode === 'pdf') {
+        imgEl.classList.add('is-hidden');
+        cvsEl.classList.remove('is-hidden');
+        const hit = findBestCachedPdf(targetIdx, neighborPdfLastW);
+        if (hit && hit.entry && hit.entry.canvas) {
+          const c = hit.entry;
+          applyNeighborGeometry(surfEl, targetIdx, c.baseW, c.baseH);
+          if (cvsEl.width !== c.canvas.width || cvsEl.height !== c.canvas.height) {
+            cvsEl.width = c.canvas.width;
+            cvsEl.height = c.canvas.height;
+          }
+          cvsEl.getContext('2d', { alpha: false }).drawImage(c.canvas, 0, 0);
+          surfEl.classList.remove('is-loading');
+        } else {
+          applyNeighborGeometry(surfEl, targetIdx, 0, 0);
+          if (prevAssignedIdx !== String(targetIdx)) {
+            surfEl.classList.add('is-loading');
+          }
+        }
+      }
+
+      if (isPrev && preservePrevAnchor && surfaceEl) {
+        const delta = surfaceEl.offsetTop - beforeTop;
+        if (delta !== 0) {
+          suppressContinuousPromoteFor(80);
+          suppressScrollSyncFor(120);
+          stageEl.scrollTop = Math.max(0, stageEl.scrollTop + delta);
+        }
+      }
+    };
+
+    syncNeighborPages = (opts) => {
+      if (destroyed || !stageEl || !surfaceEl) return;
+      if (pdfUseNative) {
+        hideNeighborPages();
+        return;
+      }
+      const seq = ++neighborSyncSeq;
+      const preserveAnchor = Boolean(opts && opts.preserveAnchor);
+      const maxPages = mode === 'iiif' ? iiifTotal : totalPages;
+      if (!maxPages || maxPages <= 1 || activeIdx < 0) {
+        hideNeighborPages();
+        return;
+      }
+      const prevIdx = activeIdx > 0 ? activeIdx - 1 : -1;
+      const nextIdx = activeIdx < maxPages - 1 ? activeIdx + 1 : -1;
+      // Warm reading direction first so the upcoming page wins network priority
+      if (browseDir < 0) {
+        updateNeighborSlot('prev', prevIdx, seq, preserveAnchor);
+        updateNeighborSlot('next', nextIdx, seq, false);
+      } else {
+        updateNeighborSlot('next', nextIdx, seq, false);
+        updateNeighborSlot('prev', prevIdx, seq, preserveAnchor);
+      }
+    };
+
+    // Zero-copy DOM node rotation: moves the already-painted neighbor <img> into the active
+    // page surface (and active into the opposite neighbor) without mutating .src on any visible
+    // page, eliminating blank decode frames and redundant SVG filter rasterization.
+    const rotateIiifImageSlots = (dir) => {
+      if (!pageRotEl || !neighborPrevRot || !neighborNextRot) return;
+      if (!zoomImg || !neighborPrevImg || !neighborNextImg) return;
+      if (dir > 0) {
+        const oldPrev = neighborPrevImg;
+        const oldActive = zoomImg;
+        const oldNext = neighborNextImg;
+        oldNext.id = 'iiif-zoom-img';
+        oldNext.className = 'iiif-zoom-img';
+        pageRotEl.insertBefore(oldNext, iiifTileLayerEl);
+        oldActive.id = 'doc-neighbor-prev-img';
+        oldActive.className = 'doc-neighbor-img';
+        neighborPrevRot.insertBefore(oldActive, neighborPrevCanvas);
+        oldPrev.id = 'doc-neighbor-next-img';
+        oldPrev.className = 'doc-neighbor-img';
+        oldPrev.decoding = 'async';
+        neighborNextRot.insertBefore(oldPrev, neighborNextCanvas);
+        zoomImg = oldNext;
+        neighborPrevImg = oldActive;
+        neighborNextImg = oldPrev;
+      } else if (dir < 0) {
+        const oldPrev = neighborPrevImg;
+        const oldActive = zoomImg;
+        const oldNext = neighborNextImg;
+        oldPrev.id = 'iiif-zoom-img';
+        oldPrev.className = 'iiif-zoom-img';
+        pageRotEl.insertBefore(oldPrev, iiifTileLayerEl);
+        oldActive.id = 'doc-neighbor-next-img';
+        oldActive.className = 'doc-neighbor-img';
+        neighborNextRot.insertBefore(oldActive, neighborNextCanvas);
+        oldNext.id = 'doc-neighbor-prev-img';
+        oldNext.className = 'doc-neighbor-img';
+        oldNext.decoding = 'async';
+        neighborPrevRot.insertBefore(oldNext, neighborPrevCanvas);
+        zoomImg = oldPrev;
+        neighborNextImg = oldActive;
+        neighborPrevImg = oldNext;
+      }
+    };
+
+    promoteNeighborPage = (dir) => {
+      if (destroyed || pdfUseNative || continuousPromoteLock) return false;
+      const maxPages = mode === 'iiif' ? iiifTotal : totalPages;
+      const targetIdx = activeIdx + dir;
+      if (targetIdx < 0 || targetIdx >= maxPages) return false;
+      const targetSurf = dir > 0 ? neighborNextSurf : neighborPrevSurf;
+      if (!targetSurf || !stageEl || !surfaceEl) return false;
+
+      const sRect = stageEl.getBoundingClientRect();
+      const tRect = targetSurf.getBoundingClientRect();
+      if (!sRect.height || !tRect.height) return false;
+      const desiredClientDelta = tRect.top - sRect.top;
+
+      continuousPromoteLock = true;
+      suppressScrollSyncFor(260);
+      try {
+        closeAnyTextEditor(true);
+        selectedAnnotIdx = -1;
+        pendingViewport = null;
+        pendingDeepOcrLineIdx = -1;
+        pendingDeepOcrSel = null;
+        activeOcrCharSel = null;
+        browseDir = dir;
+        activeIdx = targetIdx;
+        pendingOcrEntryScroll = { page: targetIdx + 1, edge: dir > 0 ? 'top' : 'bottom' };
+
+        commitPageHistory('coalesce');
+        pageInput.value = String(targetIdx + 1);
+        pageInput.max = String(maxPages);
+        pageTotalEl.textContent = `/ ${maxPages}`;
+        prevBtn.disabled = targetIdx === 0;
+        nextBtn.disabled = targetIdx === maxPages - 1;
+
+        if (mode === 'iiif') {
+          if (!ocrSearchFilterActive && !initialStripDeferred) ensureStripCovers(targetIdx + 12);
+          stripEl.querySelectorAll('.iiif-thumb-btn').forEach((b) => {
+            const isAct = Number(b.dataset.pageIdx) === targetIdx;
+            b.classList.toggle('is-active', isAct);
+            if (isAct) {
+              const bLeft = b.offsetLeft;
+              const bRight = bLeft + b.offsetWidth;
+              if (bLeft < stripEl.scrollLeft) {
+                stripEl.scrollLeft = Math.max(0, bLeft - 8);
+              } else if (bRight > stripEl.scrollLeft + stripEl.clientWidth) {
+                stripEl.scrollLeft = bRight - stripEl.clientWidth + 8;
+              }
+            }
+          });
+          syncOcrSearchMeta();
+          clearIiifTiles();
+          iiifLoadSeq++;
+          currentImgRes = desiredIiifRes(zoomPct);
+          const targetRes = currentImgRes === Infinity ? 'max' : currentImgRes;
+          const pageObj = pageBases[targetIdx];
+          if (typeof pageObj === 'object') {
+            ensureIiifNativeDims(pageObj);
+            probePageReplication(pageObj);
+          }
+          displayedIdx = targetIdx;
+          adoptRotationForPage(targetIdx);
+          adoptAdjustForPage(targetIdx);
+          scheduleScanFilterUpdate(0);
+          hidePageLoader();
+          hideViewerError();
+
+          const best = findBestCachedIiif(targetIdx, targetRes);
+          if (best && best.entry && best.entry.img) {
+            const imgObj = best.entry.img;
+            const finalSrc = imgObj.currentSrc || imgObj.src || best.entry.url;
+            const promotedNode = dir > 0 ? neighborNextImg : neighborPrevImg;
+            if (promotedNode && promotedNode.src === finalSrc && promotedNode.complete && promotedNode.naturalWidth > 0) {
+              rotateIiifImageSlots(dir);
+            } else {
+              zoomImg.decoding = 'sync';
+              if (zoomImg.src !== finalSrc) zoomImg.src = finalSrc;
+            }
+            zoomImg.alt = `${itemTitle}, page ${targetIdx + 1}`;
+            surfaceEl.classList.remove('is-scan-pending');
+            setSurfaceAspect(imgObj.naturalWidth, imgObj.naturalHeight, { preserveScroll: true });
+            renderAnnotations();
+            syncOcrFontSize();
+            onScanImageReadyForCustomOcr(targetIdx, imgObj);
+            if (best.needsUpgrade) {
+              loadIiifPageImage(targetIdx, targetRes, false, { silent: true, keepScroll: true });
+            }
+          } else {
+            const estH = estimateNeighborAspectH(targetIdx);
+            surfaceEl.classList.add('is-scan-pending');
+            setSurfaceAspect(1000, estH, { preserveScroll: true });
+            renderAnnotations();
+            loadIiifPageImage(targetIdx, targetRes, false, { silent: true, keepScroll: true });
+          }
+          syncNeighborPages({ preserveAnchor: false });
+          syncOcrPage();
+          flushDeferredStrip();
+          scheduleIntelligentPrefetch();
+          scheduleIiifTileUpdate(0);
+        } else if (mode === 'pdf') {
+          const hit = findBestCachedPdf(targetIdx, neighborPdfLastW);
+          if (hit && hit.entry && hit.entry.canvas) {
+            const c = hit.entry;
+            pdfRenderSeq++;
+            pdfCanvas.width = c.canvas.width;
+            pdfCanvas.height = c.canvas.height;
+            pdfCanvas.getContext('2d', { alpha: false }).drawImage(c.canvas, 0, 0);
+            const qW = c.desiredPxW || neighborPdfLastW || c.canvas.width;
+            lastPdfRenderKey = `${targetIdx}:${qW}`;
+            displayedIdx = targetIdx;
+            adoptRotationForPage(targetIdx);
+            adoptAdjustForPage(targetIdx);
+            scheduleScanFilterUpdate(0);
+            pdfLoadingNote.classList.add('is-hidden');
+            surfaceEl.classList.remove('is-hidden', 'is-scan-pending');
+            hidePageLoader();
+            hideViewerError();
+            setSurfaceAspect(c.baseW, c.baseH, { preserveScroll: true });
+            renderAnnotations();
+            syncNeighborPages({ preserveAnchor: false });
+            schedulePdfPrefetch(qW, true);
+          } else {
+            displayedIdx = targetIdx;
+            surfaceEl.classList.add('is-scan-pending');
+            syncNeighborPages({ preserveAnchor: false });
+            renderPdfCanvasPage(targetIdx, false, { silent: true, keepScroll: true });
+          }
+        }
+
+        // Anchor the newly promoted page to the exact same client pixel (0px shift!)
+        const newSurfRect = surfaceEl.getBoundingClientRect();
+        const nextScrollTop = ScrollPageTurn.computePromotedScrollTop({
+          stageTop: sRect.top,
+          desiredClientDelta,
+          newSurfaceTop: newSurfRect.top,
+          currentScrollTop: stageEl.scrollTop,
+        });
+        const scrollDelta = nextScrollTop - stageEl.scrollTop;
+        expectedPromotedScrollTop = nextScrollTop;
+        stageEl.scrollTop = nextScrollTop;
+        if (dragState) dragState.scrollTop += scrollDelta;
+        return true;
+      } finally {
+        continuousPromoteLock = false;
+      }
+    };
+
+    if (neighborPrevSurf) {
+      neighborPrevSurf.addEventListener('click', () => promoteNeighborPage(-1));
+    }
+    if (neighborNextSurf) {
+      neighborNextSurf.addEventListener('click', () => promoteNeighborPage(1));
+    }
 
     // ---- Native IIIF Deep-Zoom Tile Overlay Engine ----
     // Unlocks full native optical resolution (e.g. 4272px+ British Library EAP
@@ -13939,12 +14476,14 @@
       }
     };
 
-    // `opts.silent` marks a background swap of the base image (after the master probe answered):
+    // `opts.silent` marks a background swap (or silent sharpness upgrade):
     // no loader badge, and a failed swap simply keeps the image already on screen.
+    // `opts.keepScroll` keeps the current scroll position intact during promotion/upgrade.
     const loadIiifPageImage = (idx, targetRes, resetScrollOnFinish, opts) => {
       const pageObj = pageBases[idx];
       if (!pageObj) return;
       const silent = Boolean(opts && opts.silent);
+      const keepScroll = Boolean(opts && opts.keepScroll);
       hideViewerError();
       const mySeq = ++iiifLoadSeq;
       if (typeof pageObj === 'object') {
@@ -13963,8 +14502,10 @@
         if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
         iiifLoadingActive = false;
         const finalSrc = imgEl.currentSrc || imgEl.src;
+        zoomImg.decoding = 'sync';
         if (zoomImg.src !== finalSrc) zoomImg.src = finalSrc;
         zoomImg.alt = `${itemTitle}, page ${idx + 1}`;
+        surfaceEl.classList.remove('is-scan-pending');
         displayedIdx = idx;
         adoptRotationForPage(idx);
         adoptAdjustForPage(idx);
@@ -13981,10 +14522,12 @@
         hidePageLoader();
         hideViewerError();
         clearRetrievalError({ itemId, source: pageSource });
-        setSurfaceAspect(imgEl.naturalWidth, imgEl.naturalHeight);
+        setSurfaceAspect(imgEl.naturalWidth, imgEl.naturalHeight, { preserveScroll: keepScroll });
         renderAnnotations();
         syncOcrFontSize();
         onScanImageReadyForCustomOcr(idx, imgEl);
+        const keepCurrentPos = keepScroll || (isResUpgrade && hasPositionedActivePage);
+        syncNeighborPages({ preserveAnchor: keepCurrentPos });
         if (pendingOcrRestore && pendingOcrRestore.page === idx + 1 && ocrPageCanvas === idx + 1 && ocrPageData) {
           const restore = pendingOcrRestore;
           pendingOcrRestore = null;
@@ -14012,16 +14555,11 @@
             const selEl = ocrLineEl(ocrSelectedLineId);
             placeOcrBox(ocrSelectedBox, selLine);
             if (selLine) alignSearchMatchPair(selLine, selEl);
-          } else {
-            applyStageEntryScroll(
-              idx,
-              resetScrollOnFinish,
-              () => mySeq === iiifLoadSeq && mode === 'iiif' && displayedIdx === idx
-            );
+          } else if (!keepCurrentPos) {
+            applyStageEntryScroll(idx, resetScrollOnFinish);
           }
           maybeApplyPendingDeepOcrState();
         }
-        markEdgeTurnSettled();
         flushDeferredStrip();
         scheduleIntelligentPrefetch();
         scheduleIiifTileUpdate(0);
@@ -14033,11 +14571,25 @@
         return;
       }
 
-      // Fast path 2: instant pre-decoded hit from background prefetch cache (0ms, zero loader!)
-      const cached = iiifImgCache.get(targetUrl) || (targetUrl !== maxUrl ? iiifImgCache.get(maxUrl) : null);
-      if (cached && cached.img && cached.img.complete && cached.img.naturalWidth > 0) {
-        putIiifImgCache(targetUrl, cached.img, idx, targetRes);
-        commitLoaded(cached.img);
+      // Fast path 2: instant pre-decoded hit from cache across resolution tiers (0ms, zero loader!)
+      const bestCached = findBestCachedIiif(idx, targetRes);
+      if (bestCached && bestCached.entry && bestCached.entry.img) {
+        const hitImg = bestCached.entry.img;
+        putIiifImgCache(bestCached.entry.url || targetUrl, hitImg, idx, bestCached.entry.res);
+        commitLoaded(hitImg);
+        if (bestCached.needsUpgrade) {
+          // Silently upgrade to the sharper zoom tier without showing a loader badge
+          fetchIiifImage(idx, targetRes, { lowPriority: false })
+            .then((sharpImg) => {
+              if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif' || displayedIdx !== idx) return;
+              const sharpUrl = sharpImg.currentSrc || sharpImg.src;
+              zoomImg.decoding = 'sync';
+              if (zoomImg.src !== sharpUrl) zoomImg.src = sharpUrl;
+              scheduleScanFilterUpdate(0);
+              scheduleIiifTileUpdate(0);
+            })
+            .catch(() => {});
+        }
         return;
       }
 
@@ -14059,7 +14611,6 @@
         () => {
           if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
           iiifLoadingActive = false;
-          markEdgeTurnSettled();
           hidePageLoader();
           if (silent) {
             // The host would not serve the real-pixel-grid size: treat this page as a normal scan.
@@ -14123,8 +14674,9 @@
       }
     };
 
-    applyFitHeight = () => {
+    applyFitHeight = (opts) => {
       if (destroyed || !stageEl || !surfaceEl) return;
+      const preserveScroll = Boolean(opts && opts.preserveScroll);
       const availW = Math.max(120, stageEl.clientWidth - 24);
       const availH = Math.max(140, stageEl.clientHeight - 24);
       const aspect = Math.max(100, ScanGeo.viewAspectH(pageRotation, aspectH || 1414));
@@ -14140,6 +14692,7 @@
       zoomOutBtn.disabled = zoomPct <= DOC_ZOOM_MIN;
       zoomInBtn.disabled = zoomPct >= DOC_ZOOM_MAX;
       surfaceEl.style.width = `${targetW}px`;
+      syncNeighborSizes();
       stageEl.classList.toggle('is-zoomed', false);
       syncFitBtn();
       renderAnnotations();
@@ -14152,13 +14705,17 @@
         }, 120);
       }
 
-      requestAnimationFrame(() => {
-        if (!destroyed && stageEl) {
-          stageEl.scrollLeft = 0;
-          stageEl.scrollTop = 0;
-          scheduleIiifTileUpdate(0);
-        }
-      });
+      if (!preserveScroll) {
+        suppressContinuousPromoteFor(200);
+        requestAnimationFrame(() => {
+          if (!destroyed && stageEl) {
+            scrollActivePageToTop(false);
+            scheduleIiifTileUpdate(0);
+          }
+        });
+      } else {
+        scheduleIiifTileUpdate(0);
+      }
       scheduleScanFilterUpdate();
     };
 
@@ -14181,19 +14738,24 @@
       explicitFitMode
     ) => {
       if (!preservePending) pendingViewport = null;
+      suppressContinuousPromoteFor(220);
       const clamped = Math.max(DOC_ZOOM_MIN, Math.min(DOC_ZOOM_MAX, Math.round(nextPct / 5) * 5));
-      const prevScrollW = Math.max(1, stageEl.scrollWidth);
-      const prevScrollH = Math.max(1, stageEl.scrollHeight);
+      const sRect0 = stageEl.getBoundingClientRect();
+      const pRect0 = surfaceEl.getBoundingClientRect();
       const vxOff = viewOffsetX !== undefined ? viewOffsetX : stageEl.clientWidth / 2;
       const vyOff = viewOffsetY !== undefined ? viewOffsetY : stageEl.clientHeight / 2;
       const relX =
         anchorRatioX !== undefined
           ? anchorRatioX
-          : (stageEl.scrollLeft + vxOff) / prevScrollW;
+          : pRect0.width > 0
+            ? (sRect0.left + vxOff - pRect0.left) / pRect0.width
+            : 0.5;
       const relY =
         anchorRatioY !== undefined
           ? anchorRatioY
-          : (stageEl.scrollTop + vyOff) / prevScrollH;
+          : pRect0.height > 0
+            ? (sRect0.top + vyOff - pRect0.top) / pRect0.height
+            : 0;
 
       fitMode = explicitFitMode !== undefined ? explicitFitMode : clamped === 100 ? 'width' : null;
       zoomPct = clamped;
@@ -14201,6 +14763,7 @@
       zoomOutBtn.disabled = zoomPct <= DOC_ZOOM_MIN;
       zoomInBtn.disabled = zoomPct >= DOC_ZOOM_MAX;
       surfaceEl.style.width = `${zoomPct}%`;
+      syncNeighborSizes();
       stageEl.classList.toggle('is-zoomed', activeTool === 'pan' && zoomPct > 100);
       syncFitBtn();
       renderAnnotations();
@@ -14208,15 +14771,24 @@
 
       if (mode === 'iiif') {
         const targetRes = desiredIiifRes(zoomPct);
-        if (targetRes > currentImgRes && displayedIdx >= 0) {
+        if (targetRes !== currentImgRes && displayedIdx >= 0) {
+          const prevRes = currentImgRes;
           currentImgRes = targetRes;
-          loadIiifPageImage(displayedIdx, targetRes === Infinity ? 'max' : targetRes, false);
+          if (targetRes > prevRes) {
+            loadIiifPageImage(displayedIdx, targetRes === Infinity ? 'max' : targetRes, false, {
+              silent: true,
+              keepScroll: true,
+            });
+          }
+          // Proactively upgrade cached prev/next pages to the new zoom tier
+          syncNeighborPages({ preserveAnchor: true });
+          scheduleIntelligentPrefetch();
         }
         scheduleIiifTileUpdate(90);
       } else if (mode === 'pdf' && !pdfUseNative && pdfDoc) {
         clearTimeout(pdfCanvasRenderTimer);
         pdfCanvasRenderTimer = setTimeout(() => {
-          renderPdfCanvasPage(displayedIdx >= 0 ? displayedIdx : activeIdx, false);
+          renderPdfCanvasPage(displayedIdx >= 0 ? displayedIdx : activeIdx, false, { keepScroll: true });
         }, 160);
       }
 
@@ -14227,13 +14799,17 @@
         }
         suppressScrollSyncFor(140);
         const applyScrollAnchor = () => {
-          if (destroyed || !stageEl) return;
+          if (destroyed || !stageEl || !surfaceEl) return;
           if (zoomPct > 100) {
-            stageEl.scrollLeft = Math.max(0, relX * stageEl.scrollWidth - vxOff);
-            stageEl.scrollTop = Math.max(0, relY * stageEl.scrollHeight - vyOff);
+            const sR = stageEl.getBoundingClientRect();
+            const pR = surfaceEl.getBoundingClientRect();
+            const surfLeft = pR.left - sR.left + stageEl.scrollLeft;
+            const surfTop = pR.top - sR.top + stageEl.scrollTop;
+            stageEl.scrollLeft = Math.max(0, surfLeft + relX * pR.width - vxOff);
+            stageEl.scrollTop = Math.max(0, surfTop + relY * pR.height - vyOff);
           } else {
             stageEl.scrollLeft = 0;
-            stageEl.scrollTop = 0;
+            stageEl.scrollTop = getActivePageTopInStage();
           }
         };
         // Update synchronously so rapid 60Hz/120Hz trackpad pinch frames read exact scroll coords
@@ -14266,17 +14842,11 @@
       }
     };
 
-    const loadPage = (idx, isInitialMount = false, historyMode = 'push', opts = null) => {
+    const loadPage = (idx, isInitialMount = false, historyMode = 'push') => {
       closeAnyTextEditor(true);
       selectedAnnotIdx = -1;
-      const fromEdgeScroll = Boolean(opts && opts.fromEdgeScroll);
-      if (!fromEdgeScroll) {
-        edgeTurnPendingIdx = -1;
-        pendingPageEntryScroll = null;
-        pendingOcrEntryScroll = null;
-        hideEdgeTurnCue();
-        if (scrollTurnCtrl) scrollTurnCtrl.reset();
-      }
+      pendingOcrEntryScroll = null;
+      suppressContinuousPromoteFor(260);
       if (!isInitialMount) {
         pendingViewport = null;
         pendingDeepOcrLineIdx = -1;
@@ -14288,17 +14858,6 @@
         const clampedIdx = Math.max(0, Math.min(maxIdx, idx));
         const prevIdx = activeIdx;
         const pageChanged = clampedIdx !== displayedIdx;
-        if (fromEdgeScroll && pageChanged) {
-          pendingPageEntryScroll = {
-            pageIdx: clampedIdx,
-            edge: opts.scrollEntry === 'bottom' ? 'bottom' : 'top',
-            preserveScrollLeft: Boolean(opts.preserveScrollLeft),
-          };
-          pendingOcrEntryScroll = {
-            page: clampedIdx + 1,
-            edge: opts.scrollEntry === 'bottom' ? 'bottom' : 'top',
-          };
-        }
         if (!isInitialMount && clampedIdx !== activeIdx) {
           browseDir = clampedIdx > activeIdx ? 1 : -1;
         }
@@ -14314,17 +14873,6 @@
       if (!hasIiif || idx < 0 || idx >= iiifTotal) return;
       const prevIdx = activeIdx;
       const pageChanged = idx !== displayedIdx;
-      if (fromEdgeScroll && pageChanged) {
-        pendingPageEntryScroll = {
-          pageIdx: idx,
-          edge: opts.scrollEntry === 'bottom' ? 'bottom' : 'top',
-          preserveScrollLeft: Boolean(opts.preserveScrollLeft),
-        };
-        pendingOcrEntryScroll = {
-          page: idx + 1,
-          edge: opts.scrollEntry === 'bottom' ? 'bottom' : 'top',
-        };
-      }
       if (!isInitialMount && idx !== activeIdx) {
         browseDir = idx > activeIdx ? 1 : -1;
       }
@@ -14612,6 +15160,9 @@
       closeAnyTextEditor(true);
       iiifLoadSeq++;
       displayedIdx = -1;
+      hasPositionedActivePage = false;
+      hideNeighborPages();
+      surfaceEl.classList.remove('is-scan-pending');
       lastPdfRenderKey = '';
       hidePageLoader();
       mode = nextMode;
@@ -14884,7 +15435,13 @@
       syncAdjustPanel();
     }
     // The page image can finish decoding after its commit: re-measure the magnification then.
-    zoomImg.addEventListener('load', () => scheduleScanFilterUpdate(0));
+    [zoomImg, neighborPrevImg, neighborNextImg].forEach((el) => {
+      if (el) {
+        el.addEventListener('load', (e) => {
+          if (e.currentTarget === zoomImg) scheduleScanFilterUpdate(0);
+        });
+      }
+    });
     syncRotationUi();
     scheduleScanFilterUpdate(0);
 
@@ -14906,9 +15463,9 @@
       ) {
         return;
       }
-      const rect = stageEl.getBoundingClientRect();
-      const rx = (stageEl.scrollLeft + (e.clientX - rect.left)) / Math.max(1, stageEl.scrollWidth);
-      const ry = (stageEl.scrollTop + (e.clientY - rect.top)) / Math.max(1, stageEl.scrollHeight);
+      const pRect = surfaceEl.getBoundingClientRect();
+      const rx = pRect.width > 0 ? (e.clientX - pRect.left) / pRect.width : 0.5;
+      const ry = pRect.height > 0 ? (e.clientY - pRect.top) / pRect.height : 0.5;
       const target = zoomPct <= 115 ? 250 : zoomPct <= 350 ? 600 : 100;
       applyZoom(target, rx, ry);
     });
@@ -14933,10 +15490,11 @@
 
     const zoomScanAtClientPoint = (nextPct, clientX, clientY) => {
       const rect = stageEl.getBoundingClientRect();
+      const pRect = surfaceEl.getBoundingClientRect();
       const ptrX = Math.max(0, Math.min(rect.width, clientX - rect.left));
       const ptrY = Math.max(0, Math.min(rect.height, clientY - rect.top));
-      const rx = (stageEl.scrollLeft + ptrX) / Math.max(1, stageEl.scrollWidth);
-      const ry = (stageEl.scrollTop + ptrY) / Math.max(1, stageEl.scrollHeight);
+      const rx = pRect.width > 0 ? (clientX - pRect.left) / pRect.width : 0.5;
+      const ry = pRect.height > 0 ? (clientY - pRect.top) / pRect.height : 0.5;
       applyZoom(nextPct, rx, ry, false, ptrX, ptrY);
     };
 
@@ -14952,26 +15510,6 @@
       stageEl.classList.remove('is-dragging');
     };
 
-    const triggerEdgePageTurn = (dir, opts) => {
-      if (!canStepScanInDir(dir)) return false;
-      const targetIdx = activeIdx + dir;
-      const scrollEntry = dir > 0 ? 'top' : 'bottom';
-      edgeTurnPendingIdx = targetIdx;
-      if (opts && (opts.viaTouch || opts.viaKey) && scrollTurnCtrl) {
-        scrollTurnCtrl.markTurn(dir, performance.now());
-      }
-      showEdgeTurnCue(dir, 1, { turned: true, pageNum: targetIdx + 1 });
-      loadPage(targetIdx, false, 'coalesce', {
-        scrollEntry,
-        preserveScrollLeft: true,
-        fromEdgeScroll: true,
-      });
-      return true;
-    };
-
-    const EDGE_SCROLL_IGNORE_SEL =
-      '#doc-adjust-pop, .doc-char-win, .doc-viewer-error, .doc-annot-editor, textarea, input';
-
     const pinchHostEl = stageRowEl || stageEl;
     pinchHostEl.addEventListener(
       'wheel',
@@ -14979,39 +15517,6 @@
         if (!isClientPointInScan(e.clientX, e.clientY)) return;
         if (!e.ctrlKey && !e.metaKey) {
           handoffScrollSyncTo('scan');
-          if (
-            scrollTurnCtrl &&
-            !dragState &&
-            !touchPinchState &&
-            !markDragState &&
-            !draftAnnot &&
-            !charEditState &&
-            !(e.target && e.target.closest && e.target.closest(EDGE_SCROLL_IGNORE_SEL))
-          ) {
-            const res = scrollTurnCtrl.onWheel({
-              deltaX: e.deltaX,
-              deltaY: e.deltaY,
-              deltaMode: e.deltaMode,
-              scrollTop: stageEl.scrollTop,
-              scrollHeight: stageEl.scrollHeight,
-              clientHeight: stageEl.clientHeight,
-              canPrev: canStepScanInDir(-1),
-              canNext: canStepScanInDir(1),
-              now: performance.now(),
-              pageLoading: edgeTurnPendingIdx >= 0 && displayedIdx !== edgeTurnPendingIdx,
-            });
-            if (res.action === 'swallow') {
-              e.preventDefault();
-            } else if (res.action === 'progress') {
-              e.preventDefault();
-              if (res.showCue) showEdgeTurnCue(res.dir, res.progress);
-            } else if (res.action === 'turn') {
-              e.preventDefault();
-              triggerEdgePageTurn(res.dir);
-            } else if (edgeCueEl && !edgeCueEl.classList.contains('is-turned')) {
-              hideEdgeTurnCue();
-            }
-          }
           return;
         }
         e.preventDefault();
@@ -15036,96 +15541,6 @@
       },
       { passive: false, capture: true }
     );
-
-    // Single-finger vertical edge pull on touchscreens: pull past bottom -> next page, past top -> prev page
-    let touchEdgePull = null;
-    const cancelTouchEdgePull = () => {
-      if (touchEdgePull && touchEdgePull.engaged) hideEdgeTurnCue();
-      touchEdgePull = null;
-    };
-    stageEl.addEventListener(
-      'touchstart',
-      (e) => {
-        if (
-          !ScrollPageTurn ||
-          e.touches.length !== 1 ||
-          touchPinchState ||
-          activeTool !== 'pan' ||
-          pdfUseNative ||
-          (e.target && e.target.closest && e.target.closest(EDGE_SCROLL_IGNORE_SEL))
-        ) {
-          touchEdgePull = null;
-          return;
-        }
-        const t = e.touches[0];
-        const edges = ScrollPageTurn.measureScrollEdges(stageEl);
-        if (!edges.atTop && !edges.atBottom) {
-          touchEdgePull = null;
-          return;
-        }
-        touchEdgePull = {
-          startX: t.clientX,
-          startY: t.clientY,
-          atTop: edges.atTop,
-          atBottom: edges.atBottom,
-          dir: 0,
-          engaged: false,
-          progress: 0,
-        };
-      },
-      { passive: true }
-    );
-    stageEl.addEventListener(
-      'touchmove',
-      (e) => {
-        if (!touchEdgePull || touchPinchState || e.touches.length !== 1) {
-          cancelTouchEdgePull();
-          return;
-        }
-        const t = e.touches[0];
-        const dx = t.clientX - touchEdgePull.startX;
-        const dy = t.clientY - touchEdgePull.startY;
-        if (!touchEdgePull.engaged) {
-          if (Math.hypot(dx, dy) < 10) return;
-          if (Math.abs(dx) > Math.abs(dy) * 0.85) {
-            touchEdgePull = null;
-            return;
-          }
-          const dir = dy < 0 ? 1 : -1;
-          const validEdge = dir > 0 ? touchEdgePull.atBottom : touchEdgePull.atTop;
-          if (!validEdge || !canStepScanInDir(dir)) {
-            touchEdgePull = null;
-            return;
-          }
-          touchEdgePull.dir = dir;
-          touchEdgePull.engaged = true;
-        }
-        const pullPx = touchEdgePull.dir > 0 ? -dy : dy;
-        if (pullPx <= 0) {
-          touchEdgePull.progress = 0;
-          hideEdgeTurnCue();
-          return;
-        }
-        e.preventDefault();
-        const threshold = (scrollTurnCtrl && scrollTurnCtrl.config.touchPullThresholdPx) || 72;
-        const progress = Math.max(0, Math.min(1, pullPx / threshold));
-        touchEdgePull.progress = progress;
-        showEdgeTurnCue(touchEdgePull.dir, progress);
-      },
-      { passive: false }
-    );
-    const finishTouchEdgePull = (e) => {
-      if (!touchEdgePull) return;
-      const pull = touchEdgePull;
-      touchEdgePull = null;
-      if (e && e.type === 'touchend' && pull.engaged && pull.progress >= 1) {
-        triggerEdgePageTurn(pull.dir, { viaTouch: true });
-      } else if (pull.engaged) {
-        hideEdgeTurnCue();
-      }
-    };
-    stageEl.addEventListener('touchend', finishTouchEdgePull, { passive: true });
-    stageEl.addEventListener('touchcancel', finishTouchEdgePull, { passive: true });
 
     // Two-finger touchscreen pinch anywhere on the scan
     pinchHostEl.addEventListener(
@@ -16089,12 +16504,14 @@
           return;
         }
 
-        const srcMax = stageEl.scrollHeight - stageEl.clientHeight;
+        const bounds = getActivePageScrollBounds();
+        const srcMax = Math.max(0, bounds.bottom - bounds.top);
         const dstMax = ocrScrollEl.scrollHeight - ocrScrollEl.clientHeight;
         if (srcMax > 0 && dstMax > 0) {
+          const relScroll = Math.max(0, Math.min(srcMax, stageEl.scrollTop - bounds.top));
           const nextTop = Math.max(
             0,
-            Math.min(dstMax, Math.round((stageEl.scrollTop / srcMax) * dstMax))
+            Math.min(dstMax, Math.round((relScroll / srcMax) * dstMax))
           );
           if (Math.abs(ocrScrollEl.scrollTop - nextTop) >= 2) {
             if (programmaticScroll && programmaticScroll.target === 'ocr') programmaticScroll = null;
@@ -16128,11 +16545,12 @@
       }
 
       const srcMax = ocrScrollEl.scrollHeight - ocrScrollEl.clientHeight;
-      const dstMax = stageEl.scrollHeight - stageEl.clientHeight;
+      const bounds = getActivePageScrollBounds();
+      const dstMax = Math.max(0, bounds.bottom - bounds.top);
       if (srcMax > 0 && dstMax > 0) {
         const nextTop = Math.max(
-          0,
-          Math.min(dstMax, Math.round((ocrScrollEl.scrollTop / srcMax) * dstMax))
+          bounds.top,
+          Math.min(bounds.bottom, Math.round(bounds.top + (ocrScrollEl.scrollTop / srcMax) * dstMax))
         );
         if (Math.abs(stageEl.scrollTop - nextTop) >= 2) {
           if (programmaticScroll && programmaticScroll.target === 'scan') programmaticScroll = null;
@@ -18501,12 +18919,7 @@
         if (!pdfUseNative) loadPage(activeIdx + delta, false, 'coalesce');
       },
       scrollScanByKey: (dir, kind) => {
-        if (destroyed || pdfUseNative || !stageEl || !ScrollPageTurn) return false;
-        const edges = ScrollPageTurn.measureScrollEdges(stageEl);
-        const atTargetEdge = dir > 0 ? edges.atBottom : edges.atTop;
-        if (atTargetEdge) {
-          return triggerEdgePageTurn(dir, { viaKey: true });
-        }
+        if (destroyed || pdfUseNative || !stageEl) return false;
         handoffScrollSyncTo('scan');
         const stepPx =
           kind === 'page'
@@ -18609,9 +19022,7 @@
             consumePendingViewportRestore(maybeApplyPendingDeepOcrState);
           } else {
             if (targetZoom === 100) {
-              suppressScrollSyncFor(200);
-              stageEl.scrollTop = 0;
-              stageEl.scrollLeft = 0;
+              scrollActivePageToTop(false);
             }
             maybeApplyPendingDeepOcrState();
           }
@@ -18712,8 +19123,7 @@
         document.removeEventListener('selectionchange', onSelectionChange);
         if (modalScrollEl) modalScrollEl.removeEventListener('scroll', onModalScroll);
         clearTimeout(fsToastTimer);
-        clearTimeout(edgeCueHideTimer);
-        if (scrollTurnCtrl) scrollTurnCtrl.reset();
+        neighborSyncSeq++;
         clearTimeout(urlSyncTimer);
         clearTimeout(pdfCanvasRenderTimer);
         clearTimeout(ocrLoadingTimer);

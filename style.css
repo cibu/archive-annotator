@@ -4519,6 +4519,83 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   line-height: 0;
   border-radius: 2px;
   box-shadow: var(--shadow-sm);
+  aspect-ratio: 1000 / var(--page-aspect-h, 1414);
+  background: color-mix(in srgb, var(--paper) 94%, var(--tint));
+}
+
+.doc-neighbor-surface {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: none;
+  margin: 0 auto;
+  line-height: 0;
+  border-radius: 2px;
+  box-shadow: var(--shadow-sm);
+  aspect-ratio: 1000 / var(--page-aspect-h, 1414);
+  background: color-mix(in srgb, var(--paper) 94%, var(--tint));
+  cursor: pointer;
+}
+
+.doc-page-surface.is-scan-pending .iiif-zoom-img,
+.doc-page-surface.is-scan-pending .doc-pdf-canvas {
+  opacity: 0;
+}
+
+.doc-neighbor-page {
+  width: 100%;
+  display: block;
+}
+
+.doc-neighbor-page.is-hidden {
+  display: none;
+}
+
+.doc-neighbor-surface.is-loading .doc-neighbor-img,
+.doc-neighbor-surface.is-loading .doc-neighbor-canvas {
+  opacity: 0;
+}
+
+.doc-neighbor-img,
+.doc-neighbor-canvas {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  display: block;
+  border-radius: 2px;
+  object-fit: contain;
+}
+
+.doc-neighbor-img.is-hidden,
+.doc-neighbor-canvas.is-hidden {
+  display: none;
+}
+
+.doc-page-divider {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 12px;
+  user-select: none;
+  pointer-events: none;
+}
+
+.doc-page-divider-line {
+  flex: 1 1 auto;
+  max-width: 140px;
+  height: 1px;
+  background: color-mix(in srgb, var(--line-strong) 55%, transparent);
+}
+
+.doc-page-divider-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
 }
 
 /* ---- Page rotation (quarter turns) ----
@@ -4540,12 +4617,16 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
    Example: a portrait page with --page-aspect-h 1414 turned 90 degrees fills a surface 1.414
    times wider than tall, and its rotator is 70.7% of the surface width before the turn. */
 .doc-page-surface[data-rot="90"],
-.doc-page-surface[data-rot="270"] {
+.doc-page-surface[data-rot="270"],
+.doc-neighbor-surface[data-rot="90"],
+.doc-neighbor-surface[data-rot="270"] {
   aspect-ratio: var(--page-aspect-h, 1414) / 1000;
 }
 
 .doc-page-surface[data-rot="90"] > .doc-page-rot,
-.doc-page-surface[data-rot="270"] > .doc-page-rot {
+.doc-page-surface[data-rot="270"] > .doc-page-rot,
+.doc-neighbor-surface[data-rot="90"] > .doc-page-rot,
+.doc-neighbor-surface[data-rot="270"] > .doc-page-rot {
   position: absolute;
   left: 0;
   top: 0;
@@ -4561,6 +4642,18 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 }
 
 .doc-page-surface[data-rot="270"] > .doc-page-rot {
+  transform: rotate(270deg) translateX(-100%);
+}
+
+.doc-neighbor-surface[data-rot="90"] > .doc-page-rot {
+  transform: rotate(90deg) translateY(-100%);
+}
+
+.doc-neighbor-surface[data-rot="180"] > .doc-page-rot {
+  transform: rotate(180deg) translate(-100%, -100%);
+}
+
+.doc-neighbor-surface[data-rot="270"] > .doc-page-rot {
   transform: rotate(270deg) translateX(-100%);
 }
 
@@ -6195,89 +6288,6 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   display: none;
 }
 
-/* Edge-scroll continuous page-turn cue (zero layout shift, floats over scan edge) */
-.doc-edge-turn-cue {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
-  z-index: 20;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 5px 12px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--ink) 88%, transparent);
-  color: var(--paper);
-  font-family: var(--font-body);
-  font-size: 12px;
-  line-height: 1.2;
-  letter-spacing: 0.01em;
-  box-shadow: var(--shadow-md);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
-  pointer-events: none;
-  white-space: nowrap;
-  opacity: 1;
-  visibility: visible;
-  transition: opacity 150ms ease, visibility 150ms ease;
-}
-
-.doc-edge-turn-cue.is-top {
-  top: 14px;
-  bottom: auto;
-}
-
-.doc-edge-turn-cue.is-bottom {
-  bottom: 14px;
-  top: auto;
-}
-
-.doc-edge-turn-cue.is-hidden {
-  opacity: 0;
-  visibility: hidden;
-}
-
-.doc-edge-turn-arrow {
-  font-size: 12px;
-  line-height: 1;
-  color: var(--saff);
-  flex-shrink: 0;
-}
-
-.doc-edge-turn-label {
-  font-variant-numeric: tabular-nums;
-}
-
-.doc-edge-turn-track {
-  width: 40px;
-  height: 3px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--paper) 26%, transparent);
-  overflow: hidden;
-  flex-shrink: 0;
-}
-
-.doc-edge-turn-fill {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--saff);
-  transform-origin: left center;
-  transform: scaleX(0);
-}
-
-.doc-edge-turn-cue.is-turned .doc-edge-turn-track {
-  opacity: 0.85;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .doc-edge-turn-cue {
-    transition: none;
-  }
-}
-
 .doc-spinner {
   width: 12px;
   height: 12px;
@@ -6840,6 +6850,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 .iiif-zoom-stage {
   height: var(--stage-h, 480px);
   overflow: auto;
+  overflow-anchor: none;
   padding: 12px;
   background: color-mix(in srgb, var(--tint) 52%, var(--paper));
   user-select: none;
@@ -6859,7 +6870,9 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
    the filter sits on the composited layer (never on single tiles, which would leave 1px
    seams), and only while the layer actually holds tiles. */
 .iiif-zoom-img,
-.doc-pdf-canvas {
+.doc-pdf-canvas,
+.doc-neighbor-img,
+.doc-neighbor-canvas {
   filter: url(#doc-scan-filter-base);
 }
 
@@ -6870,7 +6883,9 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 /* Dark mode adds archival scan glare attenuation on top (preserves true ink/stamp hues;
    excludes SVG/HTML annotations) */
 [data-theme="dark"] .iiif-zoom-img,
-[data-theme="dark"] .doc-pdf-canvas {
+[data-theme="dark"] .doc-pdf-canvas,
+[data-theme="dark"] .doc-neighbor-img,
+[data-theme="dark"] .doc-neighbor-canvas {
   filter: url(#doc-scan-filter-base) brightness(0.86) contrast(1.06) sepia(0.05);
 }
 
@@ -6881,12 +6896,16 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 /* Scan exactly as the archive serves it: every slider at zero, or "Hold for original" pressed */
 .doc-viewer-section[data-scan-filter="off"] .iiif-zoom-img,
 .doc-viewer-section[data-scan-filter="off"] .doc-pdf-canvas,
+.doc-viewer-section[data-scan-filter="off"] .doc-neighbor-img,
+.doc-viewer-section[data-scan-filter="off"] .doc-neighbor-canvas,
 .doc-viewer-section[data-scan-filter="off"] .doc-iiif-tile-layer:not(:empty) {
   filter: none;
 }
 
 [data-theme="dark"] .doc-viewer-section[data-scan-filter="off"] .iiif-zoom-img,
 [data-theme="dark"] .doc-viewer-section[data-scan-filter="off"] .doc-pdf-canvas,
+[data-theme="dark"] .doc-viewer-section[data-scan-filter="off"] .doc-neighbor-img,
+[data-theme="dark"] .doc-viewer-section[data-scan-filter="off"] .doc-neighbor-canvas,
 [data-theme="dark"] .doc-viewer-section[data-scan-filter="off"] .doc-iiif-tile-layer:not(:empty) {
   filter: brightness(0.84) contrast(1.06) sepia(0.06);
 }

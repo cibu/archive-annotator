@@ -1,13 +1,18 @@
 /**
- * Continuous edge-scroll page-turn controller for the Archive Annotator scan stage.
+ * Continuous 3-page reading window and resolution-aware cache helpers for
+ * Archive Annotator's scan viewer.
  *
- * Pure, DOM-free state machine that lets readers scroll effortlessly past the bottom
- * of a scan into the next page (landing at its top) or past the top into the previous
- * page (landing at its bottom), while shielding against:
- *   - accidental page flips when a fast scroll first arrives at the bottom/top edge,
- *   - trackpad momentum / inertia double-skipping or scrolling partway down the new page,
- *   - horizontal pan wheel events when zoomed into a wide scan,
- *   - first/last page overscroll (left unhandled so normal parent scroll chaining works).
+ * Pure, DOM-free math that powers seamless vertical scrolling across pages
+ * without jump-cuts, blank decode frames, or loading banners:
+ *   - `decideContinuousPromotion`: determines when the viewport midpoint has
+ *     crossed from the active page into the pre-rendered previous or next page
+ *     (with hysteresis so boundaries never oscillate).
+ *   - `computePromotedScrollTop`: computes the exact scrollTop after swapping
+ *     the 3-page window so the pixels on screen stay anchored to the exact same
+ *     viewport position (0px shift, even across unequal page heights or page 1).
+ *   - `selectBestCachedIiif`: picks an already-decoded IIIF image for a page
+ *     across resolution tiers so zooming or turning pages never misses cache
+ *     or flashes a loading message when a decoded scan is already in memory.
  */
 (function (root, factory) {
   const api = factory();
@@ -19,36 +24,22 @@
   'use strict';
 
   const DEFAULTS = Object.freeze({
+    hysteresisPx: 20,
     edgeTolPx: 3,
-    restingThresholdPx: 80,
-    arrivalThresholdPx: 190,
-    arrivalWindowMs: 220,
-    gestureResetMs: 450,
-    cueDeadzonePx: 16,
-    cooldownMinMs: 240,
-    cooldownInertiaGapMs: 140,
-    cooldownMaxMs: 1100,
-    inertiaBreakAfterMs: 280,
-    inertiaBreakMinDeltaPx: 30,
-    inertiaBreakRatio: 2.5,
-    touchPullThresholdPx: 72,
   });
 
   /**
-   * Normalizes a WheelEvent delta into CSS pixels across DOM_DELTA_PIXEL (0),
-   * DOM_DELTA_LINE (1), and DOM_DELTA_PAGE (2).
+   * Normalizes an IIIF resolution token (`'max'`, `Infinity`, or positive width)
+   * into a comparable numeric score.
    */
-  function normalizeWheelDeltaPx(delta, deltaMode, pageHeight) {
-    const val = Number(delta);
-    if (!Number.isFinite(val) || val === 0) return 0;
-    if (deltaMode === 1) return val * 36;
-    if (deltaMode === 2) return val * Math.max(240, Number(pageHeight) || 600);
-    return val;
+  function normalizeResScore(res) {
+    if (res === 'max' || res === Infinity) return Infinity;
+    const n = Number(res);
+    return Number.isFinite(n) && n > 0 ? n : 1100;
   }
 
   /**
    * Computes whether a scroll container is currently at its top and/or bottom edge.
-   * A non-scrollable stage (e.g. Fit Page in fullscreen) is at both edges at once.
    */
   function measureScrollEdges(metrics, edgeTolPx) {
     const tol = Number.isFinite(edgeTolPx) ? Math.max(0, edgeTolPx) : DEFAULTS.edgeTolPx;
@@ -62,189 +53,129 @@
     return { maxScroll, scrollable, atTop, atBottom };
   }
 
-  function createScrollPageTurnController(options) {
-    const cfg = { ...DEFAULTS, ...(options || {}) };
+  /**
+   * Decides whether the viewport has scrolled far enough into the pre-rendered
+   * previous or next neighbor page to promote it into the active page slot.
+   *
+   * Coordinates (`stageTop`, `prevBottom`, `nextTop`) are in viewport/client
+   * pixels (e.g. from `getBoundingClientRect()`). Using client coordinates makes
+   * the check invariant to container padding, borders, zoom, and rotation.
+   *
+   * Example:
+   *   stageTop = 100, clientHeight = 800 -> viewMid = 500.
+   *   When next page's top edge glides above 480 (500 - 20px hysteresis),
+   *   more than half the reading viewport now shows the next page -> returns +1.
+   */
+  function decideContinuousPromotion(input) {
+    if (!input || typeof input !== 'object') return 0;
+    const stageTop = Number(input.stageTop) || 0;
+    const clientHeight = Number(input.clientHeight) || 0;
+    if (clientHeight <= 0) return 0;
+    const hyst = Number.isFinite(input.hysteresisPx)
+      ? Math.max(0, input.hysteresisPx)
+      : DEFAULTS.hysteresisPx;
+    const viewMid = stageTop + clientHeight * 0.5;
 
-    // Overscroll buildup at the active boundary
-    let accumPx = 0;
-    let accumDir = 0; // 1 (next / down) | -1 (prev / up) | 0
-    let arrivedMode = false;
-    let lastEdgeEventMs = 0;
+    if (input.hasNext && Number.isFinite(input.nextTop) && input.nextTop < viewMid - hyst) {
+      return 1;
+    }
+    if (input.hasPrev && Number.isFinite(input.prevBottom) && input.prevBottom > viewMid + hyst) {
+      return -1;
+    }
+    return 0;
+  }
 
-    // Tracks recent mid-page scrolling so arriving at an edge mid-gesture uses the softer detent
-    let lastMidPageScrollMs = 0;
-    let lastMidPageDir = 0;
+  /**
+   * Computes the exact `stageEl.scrollTop` after promoting a neighbor page so
+   * that its top edge remains at the exact same screen pixel (`desiredClientDelta`
+   * relative to `stageTop`) with zero visible jump.
+   *
+   *   desiredClientDelta = oldTargetRect.top - stageRect.top
+   *   newSurfaceTopInScroll = newSurfaceRect.top - stageRect.top + currentScrollTop
+   *   nextScrollTop = max(0, round(newSurfaceTopInScroll - desiredClientDelta))
+   */
+  function computePromotedScrollTop(input) {
+    if (!input || typeof input !== 'object') return 0;
+    const stageTop = Number(input.stageTop) || 0;
+    const desiredClientDelta = Number(input.desiredClientDelta) || 0;
+    const newSurfaceTop = Number(input.newSurfaceTop) || 0;
+    const currentScrollTop = Number(input.currentScrollTop) || 0;
+    const newSurfTopInScroll = newSurfaceTop - stageTop + currentScrollTop;
+    return Math.max(0, Math.round(newSurfTopInScroll - desiredClientDelta));
+  }
 
-    // Post-turn inertia suppression state
-    let cooldownDir = 0;
-    let cooldownStartMs = 0;
-    let cooldownLastEventMs = 0;
-    let cooldownMinAbsDy = Infinity;
+  /**
+   * Selects the best already-decoded cached IIIF entry for `idx` when requesting
+   * `targetUrl` at `requestedRes`.
+   *
+   * - Exact `targetUrl` match -> `{ entry, needsUpgrade: false }`
+   * - Cached entry at >= `requestedRes` -> `{ entry, needsUpgrade: false }`
+   *   (avoids unnecessary network fetch or loading banner when zooming out)
+   * - Cached entry at < `requestedRes` -> `{ entry, needsUpgrade: true }`
+   *   (renders immediately at 0ms with zero loading banner while silently
+   *   upgrading to the sharper tier in the background)
+   * - None -> `null`
+   */
+  function selectBestCachedIiif(entries, idx, targetUrl, requestedRes) {
+    if (!Array.isArray(entries) || entries.length === 0) return null;
+    const reqScore = normalizeResScore(requestedRes);
+    let exactMatch = null;
+    let bestAtOrAbove = null;
+    let bestAtOrAboveScore = Infinity;
+    let bestBelow = null;
+    let bestBelowScore = -1;
 
-    // Tracks direction of an in-flight async page turn to prevent queueing duplicate loads
-    let pendingTurnDir = 0;
-
-    const clearAccum = () => {
-      accumPx = 0;
-      accumDir = 0;
-      arrivedMode = false;
-      lastEdgeEventMs = 0;
-    };
-
-    const clearCooldown = () => {
-      cooldownDir = 0;
-      cooldownStartMs = 0;
-      cooldownLastEventMs = 0;
-      cooldownMinAbsDy = Infinity;
-    };
-
-    const startCooldown = (dir, absDy, now) => {
-      cooldownDir = dir;
-      cooldownStartMs = now;
-      cooldownLastEventMs = now;
-      cooldownMinAbsDy = absDy > 0 ? absDy : Infinity;
-      pendingTurnDir = dir;
-    };
-
-    const noneResult = () => ({ action: 'none', dir: 0, progress: 0, showCue: false });
-    const swallowResult = () => ({ action: 'swallow', dir: 0, progress: 0, showCue: false });
-
-    /**
-     * Evaluates a single scan-stage wheel event and returns what the viewer should do:
-     *   - 'none':     let native scrolling proceed untouched
-     *   - 'swallow':  preventDefault() to absorb post-turn inertia or duplicate loads
-     *   - 'progress': preventDefault() and update the edge-turn progress cue
-     *   - 'turn':     preventDefault() and flip to `activeIdx + dir`
-     */
-    function onWheel(input) {
-      if (!input || typeof input !== 'object') return noneResult();
-      const now = Number.isFinite(input.now) ? input.now : Date.now();
-      const dx = normalizeWheelDeltaPx(input.deltaX, input.deltaMode, input.clientHeight);
-      const dy = normalizeWheelDeltaPx(input.deltaY, input.deltaMode, input.clientHeight);
-
-      if (dy === 0) return noneResult();
-      if (Math.abs(dx) > Math.abs(dy)) {
-        clearAccum();
-        return noneResult();
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (!e || e.idx !== idx || !e.img) continue;
+      if (e.img.complete === false || !(Number(e.img.naturalWidth) > 0)) continue;
+      if (targetUrl && e.url === targetUrl) {
+        exactMatch = e;
+        break;
       }
-
-      const dir = dy > 0 ? 1 : -1;
-      const absDy = Math.abs(dy);
-
-      // 1. Suppress residual trackpad inertia immediately after a page turn
-      if (cooldownDir !== 0) {
-        if (dir !== cooldownDir) {
-          clearCooldown();
-        } else {
-          const elapsed = now - cooldownStartMs;
-          const gap = now - cooldownLastEventMs;
-          const expiredByMax = elapsed >= cfg.cooldownMaxMs;
-          const expiredByGap = elapsed >= cfg.cooldownMinMs && gap > cfg.cooldownInertiaGapMs;
-          const expiredByFreshAcceleration =
-            elapsed >= cfg.inertiaBreakAfterMs &&
-            cooldownMinAbsDy < Infinity &&
-            absDy >= Math.max(cfg.inertiaBreakMinDeltaPx, cooldownMinAbsDy * cfg.inertiaBreakRatio);
-
-          if (expiredByMax || expiredByGap || expiredByFreshAcceleration) {
-            clearCooldown();
-          } else {
-            cooldownLastEventMs = now;
-            if (absDy < cooldownMinAbsDy) cooldownMinAbsDy = absDy;
-            return swallowResult();
-          }
+      const score = normalizeResScore(e.res);
+      if (score >= reqScore) {
+        if (!bestAtOrAbove || score < bestAtOrAboveScore) {
+          bestAtOrAbove = e;
+          bestAtOrAboveScore = score;
         }
-      }
-
-      // 2. While the requested page is still loading over the network, do not stack another turn
-      if (input.pageLoading && pendingTurnDir === dir) {
-        return swallowResult();
-      }
-
-      // 3. Check whether the scan is currently at the boundary in the scroll direction
-      const edges = measureScrollEdges(input, cfg.edgeTolPx);
-      const atTargetEdge = dir > 0 ? edges.atBottom : edges.atTop;
-      const canTurn = dir > 0 ? Boolean(input.canNext) : Boolean(input.canPrev);
-
-      if (!atTargetEdge) {
-        lastMidPageScrollMs = now;
-        lastMidPageDir = dir;
-        clearAccum();
-        return noneResult();
-      }
-
-      if (!canTurn) {
-        clearAccum();
-        return noneResult();
-      }
-
-      // 4. Accumulate deliberate overscroll at the boundary
-      const isFreshGesture =
-        accumDir !== dir || (lastEdgeEventMs > 0 && now - lastEdgeEventMs > cfg.gestureResetMs);
-      if (isFreshGesture) {
-        accumPx = 0;
-        accumDir = dir;
-        arrivedMode =
-          edges.scrollable &&
-          lastMidPageDir === dir &&
-          lastMidPageScrollMs > 0 &&
-          now - lastMidPageScrollMs <= cfg.arrivalWindowMs;
-      }
-
-      lastEdgeEventMs = now;
-      accumPx += absDy;
-
-      const threshold = arrivedMode ? cfg.arrivalThresholdPx : cfg.restingThresholdPx;
-      const progress = Math.max(0, Math.min(1, accumPx / threshold));
-
-      if (accumPx >= threshold) {
-        clearAccum();
-        startCooldown(dir, absDy, now);
-        return { action: 'turn', dir, progress: 1, showCue: true };
-      }
-
-      return {
-        action: 'progress',
-        dir,
-        progress,
-        showCue: accumPx >= cfg.cueDeadzonePx,
-      };
-    }
-
-    /** Called once the target page image/canvas finishes committing or errors out. */
-    function onPageSettled() {
-      pendingTurnDir = 0;
-    }
-
-    /** Records a turn triggered by touch pull or keyboard so residual events don't double-fire. */
-    function markTurn(dir, now) {
-      clearAccum();
-      if (dir === 1 || dir === -1) {
-        startCooldown(dir, 0, Number.isFinite(now) ? now : Date.now());
+      } else if (score > bestBelowScore) {
+        bestBelow = e;
+        bestBelowScore = score;
       }
     }
 
-    /** Clears all transient overscroll and cooldown state (e.g. on manual thumbnail jump or book close). */
-    function reset() {
-      clearAccum();
-      clearCooldown();
-      lastMidPageScrollMs = 0;
-      lastMidPageDir = 0;
-      pendingTurnDir = 0;
-    }
+    if (exactMatch) return { entry: exactMatch, needsUpgrade: false };
+    if (bestAtOrAbove) return { entry: bestAtOrAbove, needsUpgrade: false };
+    if (bestBelow) return { entry: bestBelow, needsUpgrade: true };
+    return null;
+  }
 
-    return {
-      config: cfg,
-      onWheel,
-      onPageSettled,
-      markTurn,
-      reset,
-    };
+  /**
+   * Computes the page indices to eagerly warm for seamless scrolling:
+   * active's immediate next & previous pages come first (ordered by reading
+   * direction), followed by lookahead pages.
+   */
+  function computeImmediateNeighbors(activeIdx, totalPages, browseDir) {
+    const total = Number(totalPages) || 0;
+    const idx = Number(activeIdx);
+    if (total <= 1 || !Number.isFinite(idx) || idx < 0 || idx >= total) return [];
+    const dir = browseDir === -1 ? -1 : 1;
+    const out = [];
+    const first = idx + dir;
+    const second = idx - dir;
+    if (first >= 0 && first < total) out.push(first);
+    if (second >= 0 && second < total) out.push(second);
+    return out;
   }
 
   return {
     DEFAULTS,
-    normalizeWheelDeltaPx,
+    normalizeResScore,
     measureScrollEdges,
-    createScrollPageTurnController,
+    decideContinuousPromotion,
+    computePromotedScrollTop,
+    selectBestCachedIiif,
+    computeImmediateNeighbors,
   };
 });

@@ -2272,133 +2272,112 @@ check('New open archives (vatlib, cudl, srite, rijks): registry, URL parsing, v6
   );
 });
 
-check('ScrollPageTurn handles normal scroll, arrival detent, resting flip, inertia suppression, and Fit Page', () => {
-  // 1. Delta normalization across pixel / line / page wheel modes
-  assert.equal(ScrollPageTurn.normalizeWheelDeltaPx(100, 0, 700), 100);
-  assert.equal(ScrollPageTurn.normalizeWheelDeltaPx(3, 1, 700), 108);
-  assert.equal(ScrollPageTurn.normalizeWheelDeltaPx(1, 2, 700), 700);
-  assert.equal(ScrollPageTurn.normalizeWheelDeltaPx(0, 0, 700), 0);
-
-  // 2. Edge measurement (scrollable vs non-scrollable / fractional HiDPI tolerance)
+check('ScrollPageTurn handles 3-page continuous promotion, 0px scroll anchoring, and resolution-smart IIIF cache hits', () => {
+  // 1. Edge measurement & resolution normalization
+  assert.equal(ScrollPageTurn.normalizeResScore('max'), Infinity);
+  assert.equal(ScrollPageTurn.normalizeResScore(2400), 2400);
   const mid = ScrollPageTurn.measureScrollEdges({ scrollTop: 200, scrollHeight: 1400, clientHeight: 700 });
   assert.deepEqual(mid, { maxScroll: 700, scrollable: true, atTop: false, atBottom: false });
-  const hidpiBottom = ScrollPageTurn.measureScrollEdges({ scrollTop: 698.5, scrollHeight: 1400, clientHeight: 700 });
-  assert.equal(hidpiBottom.atBottom, true);
-  assert.equal(hidpiBottom.atTop, false);
-  const fitPage = ScrollPageTurn.measureScrollEdges({ scrollTop: 0, scrollHeight: 700, clientHeight: 700 });
-  assert.deepEqual(fitPage, { maxScroll: 0, scrollable: false, atTop: true, atBottom: true });
 
-  // 3. Mid-page scroll never intercepts; arriving mid-gesture uses softer arrival detent (no accidental flip)
-  const ctrl = ScrollPageTurn.createScrollPageTurnController();
-  const baseScroll = { deltaX: 0, deltaMode: 0, scrollHeight: 1400, clientHeight: 700, canPrev: true, canNext: true, pageLoading: false };
-
-  let r = ctrl.onWheel({ ...baseScroll, deltaY: 80, scrollTop: 500, now: 1000 });
-  assert.equal(r.action, 'none');
-
-  // Arriving at bottom 16ms later with a 100px flick must show progress, NOT accidentally flip yet
-  r = ctrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 1016 });
-  assert.equal(r.action, 'progress');
-  assert.equal(r.dir, 1);
-  assert.equal(r.showCue, true);
-  assert.ok(r.progress > 0.4 && r.progress < 0.7);
-
-  // Continuing to push past bottom (second 100px click) flips to next page
-  r = ctrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 1120 });
-  assert.equal(r.action, 'turn');
-  assert.equal(r.dir, 1);
-  assert.equal(r.progress, 1);
-  ctrl.onPageSettled();
-
-  // 4. Residual trackpad inertia immediately after turn is swallowed (keeps new page at top, no double-skip)
-  for (let i = 1; i <= 8; i++) {
-    const inertia = ctrl.onWheel({
-      ...baseScroll,
-      deltaY: Math.max(4, 40 - i * 4),
-      scrollTop: 0,
-      now: 1120 + i * 24,
-    });
-    assert.equal(inertia.action, 'swallow', `inertia event ${i} must be swallowed`);
-  }
-
-  // After a genuine pause (>140ms gap and >=240ms elapsed), normal downward scrolling on the new page works immediately
-  r = ctrl.onWheel({ ...baseScroll, deltaY: 60, scrollTop: 0, now: 1560 });
-  assert.equal(r.action, 'none');
-
-  // 5. Resting at bottom (after >220ms pause) flips on a single discrete mouse-wheel click (100px >= 80px)
-  r = ctrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 2100 });
-  assert.equal(r.action, 'turn');
-  assert.equal(r.dir, 1);
-  ctrl.onPageSettled();
-
-  // Reversing direction immediately cancels cooldown and allows returning to previous page from top edge
-  r = ctrl.onWheel({ ...baseScroll, deltaY: -100, scrollTop: 0, now: 2150 });
-  assert.equal(r.action, 'turn');
-  assert.equal(r.dir, -1);
-  ctrl.onPageSettled();
-
-  // 6. Sharp fresh acceleration spike breaks decaying inertia cleanly after inertiaBreakAfterMs
-  const spikeCtrl = ScrollPageTurn.createScrollPageTurnController();
-  assert.equal(spikeCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 3000 }).action, 'turn');
-  spikeCtrl.onPageSettled();
-  assert.equal(spikeCtrl.onWheel({ ...baseScroll, deltaY: 8, scrollTop: 0, now: 3100 }).action, 'swallow');
-  assert.equal(spikeCtrl.onWheel({ ...baseScroll, deltaY: 6, scrollTop: 0, now: 3200 }).action, 'swallow');
-  // Fresh deliberate swipe (45px >= max(30, 6 * 2.5)) at +300ms resumes native scroll
-  assert.equal(spikeCtrl.onWheel({ ...baseScroll, deltaY: 45, scrollTop: 0, now: 3300 }).action, 'none');
-
-  // 7. In-flight network load prevents stacking a second turn even past cooldownMaxMs
-  const slowCtrl = ScrollPageTurn.createScrollPageTurnController();
-  assert.equal(slowCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 4000 }).action, 'turn');
+  // 2. Continuous promotion decision with hysteresis (client coords)
+  // stageTop=100, clientHeight=800 -> viewMid=500, default hysteresis=20
   assert.equal(
-    slowCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 5500, pageLoading: true }).action,
-    'swallow'
-  );
-  slowCtrl.onPageSettled();
-  assert.equal(
-    slowCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 5600, pageLoading: false }).action,
-    'turn'
-  );
-
-  // 8. Horizontal wheel panning is ignored; first page up / last page down never intercepts
-  const edgeCtrl = ScrollPageTurn.createScrollPageTurnController();
-  assert.equal(
-    edgeCtrl.onWheel({ ...baseScroll, deltaX: 120, deltaY: 30, scrollTop: 700, now: 6000 }).action,
-    'none'
+    ScrollPageTurn.decideContinuousPromotion({
+      stageTop: 100, clientHeight: 800, hasPrev: true, hasNext: true, prevBottom: 80, nextTop: 510,
+    }),
+    0,
+    'stays on active page while next page top is below viewport midpoint'
   );
   assert.equal(
-    edgeCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, canNext: false, now: 6100 }).action,
-    'none'
+    ScrollPageTurn.decideContinuousPromotion({
+      stageTop: 100, clientHeight: 800, hasPrev: true, hasNext: true, prevBottom: 80, nextTop: 485,
+    }),
+    0,
+    'respects 20px hysteresis band around viewport midpoint'
   );
   assert.equal(
-    edgeCtrl.onWheel({ ...baseScroll, deltaY: -100, scrollTop: 0, canPrev: false, now: 6200 }).action,
-    'none'
+    ScrollPageTurn.decideContinuousPromotion({
+      stageTop: 100, clientHeight: 800, hasPrev: true, hasNext: true, prevBottom: 80, nextTop: 475,
+    }),
+    1,
+    'promotes next page once its top glides past viewMid - hysteresis'
+  );
+  assert.equal(
+    ScrollPageTurn.decideContinuousPromotion({
+      stageTop: 100, clientHeight: 800, hasPrev: true, hasNext: true, prevBottom: 525, nextTop: 1700,
+    }),
+    -1,
+    'promotes previous page once its bottom glides past viewMid + hysteresis'
+  );
+  assert.equal(
+    ScrollPageTurn.decideContinuousPromotion({
+      stageTop: 100, clientHeight: 800, hasPrev: false, hasNext: false, prevBottom: 525, nextTop: 475,
+    }),
+    0,
+    'never promotes when neighbor slot is hidden'
   );
 
-  // 9. Fit-height non-scrollable page flips smoothly in both directions on a single click
-  const fitCtrl = ScrollPageTurn.createScrollPageTurnController();
-  const fitBase = { deltaX: 0, deltaMode: 0, scrollTop: 0, scrollHeight: 700, clientHeight: 700, canPrev: true, canNext: true, pageLoading: false };
-  r = fitCtrl.onWheel({ ...fitBase, deltaY: 100, now: 7000 });
-  assert.equal(r.action, 'turn');
-  assert.equal(r.dir, 1);
-  fitCtrl.onPageSettled();
-  // Next click after 300ms (past min cooldown + gap) flips again cleanly
-  r = fitCtrl.onWheel({ ...fitBase, deltaY: 100, now: 7300 });
-  assert.equal(r.action, 'turn');
-  assert.equal(r.dir, 1);
-  fitCtrl.onPageSettled();
-  // Upward click flips backward immediately
-  r = fitCtrl.onWheel({ ...fitBase, deltaY: -100, now: 7400 });
-  assert.equal(r.action, 'turn');
-  assert.equal(r.dir, -1);
+  // 3. Zero-pixel-shift scroll anchoring across unequal page heights & page-1 boundary
+  // Unequal heights: prev=400, active=1600, next=1200, gap=28; stageTop=100, scrollTop=1690 -> nextTop=478 (delta=+378)
+  // After promotion: prev=1600, active(was next) starts at scroll-space 1640 -> newSurfaceTop=100+(1640-1690)=50
+  const promotedDown = ScrollPageTurn.computePromotedScrollTop({
+    stageTop: 100,
+    desiredClientDelta: 378,
+    newSurfaceTop: 50,
+    currentScrollTop: 1690,
+  });
+  assert.equal(promotedDown, 1262, 'active page stays at exact client pixel 478 (100 + 1640 - 1262 = 478)');
 
-  // 10. Static wiring checks across index.html, app.js, and style.css
+  // Scrolling UP into Page 1 (prev hides, newSurfaceTop in scroll-space = 12)
+  // Before promotion: prev(Page 1) top was at client -300 (desiredClientDelta = -400), currentScrollTop = 412
+  const promotedUpToPage1 = ScrollPageTurn.computePromotedScrollTop({
+    stageTop: 100,
+    desiredClientDelta: -400,
+    newSurfaceTop: 100 + (12 - 412),
+    currentScrollTop: 412,
+  });
+  assert.equal(promotedUpToPage1, 412, 'Page 1 stays at exact client pixel -300 with zero jump');
+
+  // 4. Resolution-smart IIIF cache lookup eliminates zoom-change cache misses & loading banners
+  const mkImg = (w, complete = true) => ({ naturalWidth: w, naturalHeight: Math.round(w * 1.4), complete });
+  const entries = [
+    { url: 'u/p5/1100', idx: 5, res: 1100, img: mkImg(1100) },
+    { url: 'u/p6/2400', idx: 6, res: 2400, img: mkImg(2400) },
+    { url: 'u/p7/1100', idx: 7, res: 1100, img: mkImg(0, false) }, // incomplete image ignored
+  ];
+  // Exact match -> 0ms hit, no upgrade
+  const exact = ScrollPageTurn.selectBestCachedIiif(entries, 5, 'u/p5/1100', 1100);
+  assert.equal(exact.entry.url, 'u/p5/1100');
+  assert.equal(exact.needsUpgrade, false);
+  // Requesting 1100 when 2400 is already cached -> uses 2400 directly, no downgrade fetch or loader
+  const sharper = ScrollPageTurn.selectBestCachedIiif(entries, 6, 'u/p6/1100', 1100);
+  assert.equal(sharper.entry.url, 'u/p6/2400');
+  assert.equal(sharper.needsUpgrade, false);
+  // Requesting 2400 when 1100 is cached -> serves 1100 immediately (0ms, no loader) and flags silent upgrade
+  const upgrade = ScrollPageTurn.selectBestCachedIiif(entries, 5, 'u/p5/2400', 2400);
+  assert.equal(upgrade.entry.url, 'u/p5/1100');
+  assert.equal(upgrade.needsUpgrade, true);
+  // Incomplete or missing page -> null
+  assert.equal(ScrollPageTurn.selectBestCachedIiif(entries, 7, 'u/p7/1100', 1100), null);
+  assert.equal(ScrollPageTurn.selectBestCachedIiif(entries, 99, 'u/p99/1100', 1100), null);
+
+  // 5. Immediate neighbor ordering respects browse direction and clamps at book ends
+  assert.deepEqual(ScrollPageTurn.computeImmediateNeighbors(5, 20, 1), [6, 4]);
+  assert.deepEqual(ScrollPageTurn.computeImmediateNeighbors(5, 20, -1), [4, 6]);
+  assert.deepEqual(ScrollPageTurn.computeImmediateNeighbors(0, 20, 1), [1]);
+  assert.deepEqual(ScrollPageTurn.computeImmediateNeighbors(19, 20, 1), [18]);
+  assert.deepEqual(ScrollPageTurn.computeImmediateNeighbors(0, 1, 1), []);
+
+  // 6. Static wiring checks across index.html, app.js, and style.css
   const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
   assert.ok(html.includes('src="src/viewer/scroll_page_turn.js"'), 'index.html must load scroll_page_turn.js');
-  assert.ok(app.includes('id="doc-edge-turn-cue"'), 'viewer markup must include edge-turn cue');
-  assert.ok(app.includes('scrollTurnCtrl.onWheel'), 'wheel listener must invoke scrollTurnCtrl');
-  assert.ok(app.includes('applyStageEntryScroll'), 'page commit must apply top/bottom entry scroll');
-  assert.ok(css.includes('.doc-edge-turn-cue'), 'style.css must style edge-turn cue');
+  assert.ok(app.includes('id="doc-neighbor-prev"') && app.includes('id="doc-neighbor-next"'), 'viewer markup must include prev/next neighbor slots');
+  assert.ok(app.includes('decideContinuousPromotion') && app.includes('computePromotedScrollTop'), 'app.js must wire continuous 3-page promotion');
+  assert.ok(app.includes('selectBestCachedIiif'), 'app.js must wire resolution-smart IIIF cache lookup');
+  assert.ok(css.includes('overflow-anchor: none'), 'iiif-zoom-stage must disable native overflow-anchor to prevent double compensation');
+  assert.ok(css.includes('.doc-neighbor-surface') && css.includes('.doc-page-divider'), 'style.css must style neighbor pages and dividers');
 });
 
 Promise.all(pendingChecks).then(
