@@ -9400,6 +9400,9 @@
     let expectedPromotedScrollTop = null;
     let neighborSyncSeq = 0;
     let neighborPdfLastW = 0;
+    let dragState = null;
+    let touchPinchState = null;
+    let safariGestureStartZoom = null;
     let syncNeighborPages = () => {};
     let hideNeighborPages = () => {};
     let promoteNeighborPage = () => false;
@@ -12574,6 +12577,8 @@
         pdfUseNative ||
         !ScrollPageTurn ||
         continuousPromoteLock ||
+        touchPinchState ||
+        safariGestureStartZoom !== null ||
         viewportRestoreInFlight ||
         pendingViewport ||
         markDragState ||
@@ -13908,6 +13913,7 @@
       const maxPages = mode === 'iiif' ? iiifTotal : totalPages;
       const show = !pdfUseNative && maxPages > 1 && targetIdx >= 0 && targetIdx < maxPages;
       const beforeTop = isPrev && preservePrevAnchor && surfaceEl ? surfaceEl.offsetTop : 0;
+      const beforeScrollTop = isPrev && preservePrevAnchor && stageEl ? stageEl.scrollTop : 0;
 
       if (!show) {
         wrapEl.classList.add('is-hidden');
@@ -13917,7 +13923,7 @@
           if (delta !== 0) {
             suppressContinuousPromoteFor(80);
             suppressScrollSyncFor(120);
-            stageEl.scrollTop = Math.max(0, stageEl.scrollTop + delta);
+            stageEl.scrollTop = Math.max(0, beforeScrollTop + delta);
           }
         }
         return;
@@ -13974,6 +13980,7 @@
               if (destroyed || seq !== neighborSyncSeq || mode !== 'iiif') return;
               if (Number(surfEl.dataset.pageIdx) !== targetIdx) return;
               const topBefore = isPrev && surfaceEl ? surfaceEl.offsetTop : 0;
+              const scrollBefore = isPrev && stageEl ? stageEl.scrollTop : 0;
               applyNeighborGeometry(surfEl, targetIdx, loadedImg.naturalWidth, loadedImg.naturalHeight);
               const loadedUrl = loadedImg.currentSrc || loadedImg.src;
               if (imgEl.src !== loadedUrl) {
@@ -13986,7 +13993,7 @@
                 if (delta !== 0) {
                   suppressContinuousPromoteFor(80);
                   suppressScrollSyncFor(120);
-                  stageEl.scrollTop = Math.max(0, stageEl.scrollTop + delta);
+                  stageEl.scrollTop = Math.max(0, scrollBefore + delta);
                 }
               }
             })
@@ -14018,7 +14025,7 @@
         if (delta !== 0) {
           suppressContinuousPromoteFor(80);
           suppressScrollSyncFor(120);
-          stageEl.scrollTop = Math.max(0, stageEl.scrollTop + delta);
+          stageEl.scrollTop = Math.max(0, beforeScrollTop + delta);
         }
       }
     };
@@ -14913,19 +14920,21 @@
           zoomScrollRaf = 0;
         }
         suppressScrollSyncFor(140);
+        const resetToPageTop = explicitFitMode === 'width' && anchorRatioY === undefined;
         const applyScrollAnchor = () => {
           if (destroyed || !stageEl || !surfaceEl) return;
-          if (zoomPct > 100) {
-            const sR = stageEl.getBoundingClientRect();
-            const pR = surfaceEl.getBoundingClientRect();
-            const surfLeft = pR.left - sR.left + stageEl.scrollLeft;
-            const surfTop = pR.top - sR.top + stageEl.scrollTop;
-            stageEl.scrollLeft = Math.max(0, surfLeft + relX * pR.width - vxOff);
-            stageEl.scrollTop = Math.max(0, surfTop + relY * pR.height - vyOff);
-          } else {
+          if (resetToPageTop) {
             stageEl.scrollLeft = 0;
             stageEl.scrollTop = getActivePageTopInStage();
+            return;
           }
+          const sR = stageEl.getBoundingClientRect();
+          const pR = surfaceEl.getBoundingClientRect();
+          const surfLeft = pR.left - sR.left + stageEl.scrollLeft;
+          const surfTop = pR.top - sR.top + stageEl.scrollTop;
+          stageEl.scrollLeft =
+            zoomPct > 100 ? Math.max(0, Math.round(surfLeft + relX * pR.width - vxOff)) : 0;
+          stageEl.scrollTop = Math.max(0, Math.round(surfTop + relY * pR.height - vyOff));
         };
         // Update synchronously so rapid 60Hz/120Hz trackpad pinch frames read exact scroll coords
         applyScrollAnchor();
@@ -15616,9 +15625,6 @@
 
     let pinchZoomFloat = zoomPct;
     let lastPinchWheelMs = 0;
-    let dragState = null;
-    let touchPinchState = null;
-    let safariGestureStartZoom = null;
 
     const endDrag = () => {
       if (!dragState) return;
@@ -15658,58 +15664,206 @@
       { passive: false, capture: true }
     );
 
-    // Two-finger touchscreen pinch anywhere on the scan
+    // Two-finger touchscreen pinch anywhere on the scan.
+    // Locks onto the exact page and coordinates between the fingers at touchstart, keeps
+    // neighbor page heights frozen while pinching so zooming can never push the active page
+    // down into previous pages, and commits neighbor resize + sharp upgrades cleanly on touchend.
+    const beginTouchPinch = (t0, t1) => {
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+      if (!isClientPointInScan(midX, midY)) return false;
+      const startDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      if (startDist < 8) return false;
+      endDrag();
+      if (zoomScrollRaf) {
+        cancelAnimationFrame(zoomScrollRaf);
+        zoomScrollRaf = 0;
+      }
+      // If both fingers landed on a visible neighbor page above or below, promote it first
+      // so the pinch always anchors directly inside #doc-page-surface (never across a divider).
+      let promotedOnStart = false;
+      if (neighborNextWrap && !neighborNextWrap.classList.contains('is-hidden') && neighborNextSurf) {
+        const nR = neighborNextSurf.getBoundingClientRect();
+        if (midY >= nR.top && midY <= nR.bottom) {
+          promotedOnStart = promoteNeighborPage(1);
+        }
+      }
+      if (!promotedOnStart && neighborPrevWrap && !neighborPrevWrap.classList.contains('is-hidden') && neighborPrevSurf) {
+        const pR = neighborPrevSurf.getBoundingClientRect();
+        if (midY >= pR.top && midY <= pR.bottom) {
+          promoteNeighborPage(-1);
+        }
+      }
+      const surfRect = surfaceEl.getBoundingClientRect();
+      const anchor = ScrollPageTurn
+        ? ScrollPageTurn.computePinchAnchor(midX, midY, surfRect)
+        : {
+            rx: surfRect.width > 0 ? (midX - surfRect.left) / surfRect.width : 0.5,
+            ry: surfRect.height > 0 ? (midY - surfRect.top) / surfRect.height : 0.5,
+          };
+      touchPinchState = {
+        startDist,
+        startZoom: zoomPct,
+        anchorRx: anchor.rx,
+        anchorRy: anchor.ry,
+      };
+      stageEl.classList.add('is-pinching');
+      suppressContinuousPromoteFor(600);
+      return true;
+    };
+
+    const applyActiveTouchPinchFrame = (t0, t1) => {
+      if (!touchPinchState) return;
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+      const nextPct = ScrollPageTurn
+        ? ScrollPageTurn.computePinchZoomPct(
+            touchPinchState.startZoom,
+            touchPinchState.startDist,
+            dist,
+            DOC_ZOOM_MIN,
+            DOC_ZOOM_MAX
+          )
+        : Math.max(
+            DOC_ZOOM_MIN,
+            Math.min(DOC_ZOOM_MAX, Math.round(touchPinchState.startZoom * (dist / touchPinchState.startDist)))
+          );
+
+      suppressContinuousPromoteFor(600);
+      suppressScrollSyncFor(200);
+      pendingViewport = null;
+
+      if (nextPct !== zoomPct) {
+        fitMode = nextPct === 100 ? 'width' : null;
+        zoomPct = nextPct;
+        pinchZoomFloat = nextPct;
+        zoomReadout.textContent = `${zoomPct}%`;
+        zoomOutBtn.disabled = zoomPct <= DOC_ZOOM_MIN;
+        zoomInBtn.disabled = zoomPct >= DOC_ZOOM_MAX;
+        // Scale ONLY the active surface while pinching; neighbor surfaces stay frozen until
+        // touchend so #doc-neighbor-prev never pushes #doc-page-surface downward mid-gesture.
+        surfaceEl.style.width = `${zoomPct}%`;
+        stageEl.classList.toggle('is-zoomed', activeTool === 'pan' && zoomPct > 100);
+        syncFitBtn();
+      }
+
+      const sR = stageEl.getBoundingClientRect();
+      const pR = surfaceEl.getBoundingClientRect();
+      const target = ScrollPageTurn
+        ? ScrollPageTurn.computePinchScrollTarget({
+            stageLeft: sR.left,
+            stageTop: sR.top,
+            surfaceLeft: pR.left,
+            surfaceTop: pR.top,
+            surfaceWidth: pR.width,
+            surfaceHeight: pR.height,
+            currentScrollLeft: stageEl.scrollLeft,
+            currentScrollTop: stageEl.scrollTop,
+            midX,
+            midY,
+            anchorRx: touchPinchState.anchorRx,
+            anchorRy: touchPinchState.anchorRy,
+          })
+        : {
+            scrollLeft: Math.max(
+              0,
+              Math.round(pR.left - sR.left + stageEl.scrollLeft + touchPinchState.anchorRx * pR.width - (midX - sR.left))
+            ),
+            scrollTop: Math.max(
+              0,
+              Math.round(pR.top - sR.top + stageEl.scrollTop + touchPinchState.anchorRy * pR.height - (midY - sR.top))
+            ),
+          };
+      stageEl.scrollLeft = zoomPct > 100 ? target.scrollLeft : 0;
+      stageEl.scrollTop = target.scrollTop;
+    };
+
+    const finishActiveTouchPinch = () => {
+      if (!touchPinchState) return;
+      touchPinchState = null;
+      stageEl.classList.remove('is-pinching');
+      suppressContinuousPromoteFor(450);
+      suppressScrollSyncFor(240);
+      // Now resize neighbors cleanly while compensating scrollTop so screen pixels do not budge
+      // (capture scrollTop before resize so browser clamping on shrink cannot lose offset)
+      const beforeScrollTop = stageEl.scrollTop;
+      const beforeTop = surfaceEl ? surfaceEl.offsetTop : 0;
+      syncNeighborSizes();
+      if (surfaceEl) {
+        const deltaTop = surfaceEl.offsetTop - beforeTop;
+        if (deltaTop !== 0) {
+          stageEl.scrollTop = Math.max(0, beforeScrollTop + deltaTop);
+        }
+      }
+      renderAnnotations();
+      syncOcrFontSize();
+      scheduleScanFilterUpdate();
+      if (mode === 'iiif') {
+        const targetRes = desiredIiifRes(zoomPct);
+        if (targetRes !== currentImgRes && displayedIdx >= 0) {
+          const prevRes = currentImgRes;
+          currentImgRes = targetRes;
+          if (targetRes > prevRes) {
+            loadIiifPageImage(displayedIdx, targetRes === Infinity ? 'max' : targetRes, false, {
+              silent: true,
+              keepScroll: true,
+            });
+          }
+          syncNeighborPages({ preserveAnchor: true });
+          scheduleIntelligentPrefetch();
+        }
+        scheduleIiifTileUpdate(0);
+      } else if (mode === 'pdf' && !pdfUseNative && pdfDoc) {
+        clearTimeout(pdfCanvasRenderTimer);
+        pdfCanvasRenderTimer = setTimeout(() => {
+          renderPdfCanvasPage(displayedIdx >= 0 ? displayedIdx : activeIdx, false, { keepScroll: true });
+        }, 120);
+      }
+      if (viewerMounted) syncLiveViewerUrl({ push: false, debounceMs: 180 });
+    };
+
     pinchHostEl.addEventListener(
       'touchstart',
       (e) => {
         if (e.touches.length !== 2) return;
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        const midX = (t0.clientX + t1.clientX) / 2;
-        const midY = (t0.clientY + t1.clientY) / 2;
-        if (!isClientPointInScan(midX, midY)) return;
-        endDrag();
-        const startDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        if (startDist < 8) return;
-        touchPinchState = { startDist, startZoom: zoomPct };
+        if (beginTouchPinch(e.touches[0], e.touches[1])) {
+          if (e.cancelable) e.preventDefault();
+          e.stopPropagation();
+        }
       },
       { passive: false, capture: true }
     );
     pinchHostEl.addEventListener(
       'touchmove',
       (e) => {
-        if (!touchPinchState || e.touches.length !== 2) return;
-        e.preventDefault();
+        if (e.touches.length !== 2) return;
+        if (!touchPinchState && !beginTouchPinch(e.touches[0], e.touches[1])) return;
+        if (e.cancelable) e.preventDefault();
         e.stopPropagation();
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-        const midX = (t0.clientX + t1.clientX) / 2;
-        const midY = (t0.clientY + t1.clientY) / 2;
-        const nextPct = Math.max(
-          DOC_ZOOM_MIN,
-          Math.min(DOC_ZOOM_MAX, Math.round((touchPinchState.startZoom * (dist / touchPinchState.startDist)) / 5) * 5)
-        );
-        if (nextPct !== zoomPct) {
-          pinchZoomFloat = nextPct;
-          zoomScanAtClientPoint(nextPct, midX, midY);
-        }
+        applyActiveTouchPinchFrame(e.touches[0], e.touches[1]);
       },
       { passive: false, capture: true }
     );
     const endTouchPinch = (e) => {
       if (touchPinchState && (!e || !e.touches || e.touches.length < 2)) {
-        touchPinchState = null;
+        finishActiveTouchPinch();
       }
     };
     pinchHostEl.addEventListener('touchend', endTouchPinch, { passive: true, capture: true });
     pinchHostEl.addEventListener('touchcancel', endTouchPinch, { passive: true, capture: true });
 
-    // Safari macOS trackpad gesture pinch anywhere on the scan
+    // Safari macOS trackpad gesture pinch anywhere on the scan.
+    // On iOS Safari, GestureEvent fires simultaneously with 2-finger TouchEvents and reports
+    // clientX=0, clientY=0; block default Safari page zoom without double-zooming or drifting.
     pinchHostEl.addEventListener(
       'gesturestart',
       (e) => {
-        if (!isClientPointInScan(e.clientX, e.clientY)) return;
+        if (touchPinchState) {
+          e.preventDefault();
+          return;
+        }
+        if ((e.clientX === 0 && e.clientY === 0) || !isClientPointInScan(e.clientX, e.clientY)) return;
         e.preventDefault();
         safariGestureStartZoom = zoomPct;
       },
@@ -15718,6 +15872,10 @@
     pinchHostEl.addEventListener(
       'gesturechange',
       (e) => {
+        if (touchPinchState) {
+          e.preventDefault();
+          return;
+        }
         if (safariGestureStartZoom === null) return;
         e.preventDefault();
         const scale = Number(e.scale) || 1;
@@ -15735,16 +15893,22 @@
     pinchHostEl.addEventListener(
       'gestureend',
       (e) => {
+        if (touchPinchState) {
+          e.preventDefault();
+          return;
+        }
         if (safariGestureStartZoom === null) return;
         e.preventDefault();
         safariGestureStartZoom = null;
+        suppressContinuousPromoteFor(350);
       },
       { passive: false, capture: true }
     );
 
-    // Click-and-drag panning when zoomed beyond 100% (Pan mode only)
+    // Click-and-drag panning when zoomed beyond 100% (desktop mouse in Pan mode only;
+    // touchscreens use native 1-finger panning so JS pointer capture never fights touch pinch).
     stageEl.addEventListener('pointerdown', (e) => {
-      if (touchPinchState || (e.pointerType === 'touch' && !e.isPrimary)) {
+      if (e.pointerType === 'touch' || touchPinchState) {
         endDrag();
         return;
       }

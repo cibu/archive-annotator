@@ -6925,6 +6925,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   height: var(--stage-h, 480px);
   overflow: auto;
   overflow-anchor: none;
+  overscroll-behavior: contain;
   padding: 12px;
   background: color-mix(in srgb, var(--tint) 52%, var(--paper));
   user-select: none;
@@ -6935,6 +6936,10 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .iiif-zoom-stage:focus {
   outline: none;
+}
+
+.iiif-zoom-stage.is-pinching {
+  touch-action: none;
 }
 
 /* Scan display filters: sharpening, contrast and the other "Adjust scan" settings, built by

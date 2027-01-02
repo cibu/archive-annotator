@@ -169,6 +169,61 @@
     return out;
   }
 
+  /**
+   * Captures the normalized page coordinates (rx, ry) directly under the pinch
+   * midpoint at the start of a two-finger gesture.
+   */
+  function computePinchAnchor(midX, midY, surfaceRect) {
+    if (!surfaceRect || !(surfaceRect.width > 0) || !(surfaceRect.height > 0)) {
+      return { rx: 0.5, ry: 0.5 };
+    }
+    const rx = (Number(midX) - surfaceRect.left) / surfaceRect.width;
+    const ry = (Number(midY) - surfaceRect.top) / surfaceRect.height;
+    return {
+      rx: Math.max(-0.25, Math.min(1.25, Number.isFinite(rx) ? rx : 0.5)),
+      ry: Math.max(-0.25, Math.min(1.25, Number.isFinite(ry) ? ry : 0.5)),
+    };
+  }
+
+  /**
+   * Computes the target zoom percentage (1% precision for smooth touch pinching)
+   * and scroll offsets that keep `(anchorRx, anchorRy)` on `surfaceRect` pinned
+   * directly under `(midX, midY)` inside `stageRect`.
+   */
+  function computePinchZoomPct(startZoom, startDist, curDist, minPct, maxPct) {
+    const baseZoom = Number(startZoom) || 100;
+    const d0 = Math.max(1, Number(startDist) || 1);
+    const d1 = Math.max(1, Number(curDist) || d0);
+    const lo = Number.isFinite(minPct) ? minPct : 50;
+    const hi = Number.isFinite(maxPct) ? maxPct : 2000;
+    return Math.max(lo, Math.min(hi, Math.round(baseZoom * (d1 / d0))));
+  }
+
+  function computePinchScrollTarget(input) {
+    if (!input || typeof input !== 'object') return { scrollLeft: 0, scrollTop: 0 };
+    const stageLeft = Number(input.stageLeft) || 0;
+    const stageTop = Number(input.stageTop) || 0;
+    const surfLeftRect = Number(input.surfaceLeft) || 0;
+    const surfTopRect = Number(input.surfaceTop) || 0;
+    const surfW = Math.max(1, Number(input.surfaceWidth) || 1);
+    const surfH = Math.max(1, Number(input.surfaceHeight) || 1);
+    const curSL = Math.max(0, Number(input.currentScrollLeft) || 0);
+    const curST = Math.max(0, Number(input.currentScrollTop) || 0);
+    const midX = Number(input.midX) || 0;
+    const midY = Number(input.midY) || 0;
+    const rx = Number.isFinite(input.anchorRx) ? input.anchorRx : 0.5;
+    const ry = Number.isFinite(input.anchorRy) ? input.anchorRy : 0.5;
+
+    const ptrX = midX - stageLeft;
+    const ptrY = midY - stageTop;
+    const surfLeftInScroll = surfLeftRect - stageLeft + curSL;
+    const surfTopInScroll = surfTopRect - stageTop + curST;
+    return {
+      scrollLeft: Math.max(0, Math.round(surfLeftInScroll + rx * surfW - ptrX)),
+      scrollTop: Math.max(0, Math.round(surfTopInScroll + ry * surfH - ptrY)),
+    };
+  }
+
   return {
     DEFAULTS,
     normalizeResScore,
@@ -177,5 +232,8 @@
     computePromotedScrollTop,
     selectBestCachedIiif,
     computeImmediateNeighbors,
+    computePinchAnchor,
+    computePinchZoomPct,
+    computePinchScrollTarget,
   };
 });

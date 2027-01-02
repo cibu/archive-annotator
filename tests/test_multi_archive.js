@@ -2381,6 +2381,37 @@ check('ScrollPageTurn handles 3-page continuous promotion, 0px scroll anchoring,
   assert.ok(app.includes('id="doc-fs-reveal-pill"') && app.includes('id="doc-fs-scan-tools-btn"'), 'mobile fullscreen must expose compact scan-tools toggle and reveal pill');
   assert.ok(app.includes('buildPageImageUrl(pageObj, \'max\', { isMobile: false })'), 'fetchIiifImage must fall back to un-capped max URL on mobile IIIF v3 400s');
   assert.ok(css.includes('.is-fs-chrome-hidden') && css.includes('.is-mob-scan-hdr-open'), 'style.css must support minimal mobile fullscreen scaffolding and toolbar hide');
+
+  // 7. Mobile two-finger pinch anchoring & simultaneous pan math (zero drift, no slide into previous pages)
+  const anc = ScrollPageTurn.computePinchAnchor(266, 434, { left: 0, top: 37, width: 380, height: 611 });
+  assert.ok(Math.abs(anc.rx - 0.7) < 0.002 && Math.abs(anc.ry - 0.6498) < 0.002);
+  assert.equal(ScrollPageTurn.computePinchZoomPct(100, 70, 140, 50, 2000), 200);
+  assert.equal(ScrollPageTurn.computePinchZoomPct(100, 70, 77, 50, 2000), 110);
+  assert.equal(ScrollPageTurn.computePinchZoomPct(100, 70, 10, 50, 2000), 50);
+
+  // At 200% zoom with frozen neighbor above (surfTopInScroll=631), verify (0.7, 0.65) pins to (266, 434)
+  // stageLeft=0, stageTop=37, currentScrollTop=631 -> surfaceTop = 37 + (631 - 631) = 37
+  const pin = ScrollPageTurn.computePinchScrollTarget({
+    stageLeft: 0,
+    stageTop: 37,
+    surfaceLeft: 0,
+    surfaceTop: 37,
+    surfaceWidth: 760,
+    surfaceHeight: 1222,
+    currentScrollLeft: 0,
+    currentScrollTop: 631,
+    midX: 266,
+    midY: 434,
+    anchorRx: 0.7,
+    anchorRy: 0.65,
+  });
+  assert.equal(pin.scrollLeft, 266);
+  assert.equal(pin.scrollTop, 1028);
+  // Check screen coordinates after scroll: X = 0 - 266 + 0.7*760 = 266; Y = 37 + 631 - 1028 + 0.65*1222 = 434
+  assert.equal(Math.round(-pin.scrollLeft + 0.7 * 760), 266);
+  assert.equal(Math.round(37 + 631 - pin.scrollTop + 0.65 * 1222), 434);
+  assert.ok(app.includes('beginTouchPinch') && app.includes('finishActiveTouchPinch'), 'app.js must lock pinch anchor and freeze neighbor resize until touchend');
+  assert.ok(css.includes('.iiif-zoom-stage.is-pinching'), 'style.css must lock touch-action during active 2-finger pinch');
 });
 
 Promise.all(pendingChecks).then(
