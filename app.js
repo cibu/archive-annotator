@@ -8865,9 +8865,20 @@
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.8 6.4H6.2a3.4 3.4 0 1 0 0 6.8h2.6"/><path d="M10.2 3.8 12.8 6.4 10.2 9"/></svg>';
     const ICO_MORE =
       '<svg class="doc-ico" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3.2" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="12.8" cy="8" r="1.25"/></svg>';
+    const ICO_CHEVRON_UP =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 10 4.5-4.5L12.5 10"/></svg>';
+    const ICO_CHEVRON_DOWN =
+      '<svg class="doc-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3.5 6 4.5 4.5L12.5 6"/></svg>';
 
     container.innerHTML = `
       <div class="modal-section doc-viewer-section" id="doc-viewer-section">
+        <div class="doc-fs-reveal-pill" id="doc-fs-reveal-pill" aria-hidden="true">
+          <button type="button" class="doc-fs-reveal-btn" id="doc-fs-reveal-bar-btn" title="Show toolbar" aria-label="Show toolbar">
+            <span class="doc-fs-reveal-page" id="doc-fs-reveal-page">1 / ${totalPages || '…'}</span>
+            ${ICO_CHEVRON_DOWN}
+          </button>
+          <button type="button" class="doc-fs-reveal-exit" id="doc-fs-reveal-exit-btn" title="Exit fullscreen (Esc)" aria-label="Exit fullscreen">${ICO_FS_EXIT}</button>
+        </div>
         <div class="doc-fs-head">
           <span class="doc-fs-head-title">${formatScriptHtml(itemTitle)} <span class="iiif-count-note" id="doc-count-note">${initialCountLabel}</span></span>
         </div>
@@ -8950,6 +8961,13 @@
                   ? `<a class="doc-tool-btn doc-ext-ribbon-link" id="doc-ext-action-link" href="${escapeHtml(sourceAction.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(sourceAction.title || sourceAction.label || 'Edit source')}"><span class="doc-more-item-inner">${ICO_ANNOT}<span class="doc-ribbon-label">${escapeHtml(sourceAction.label || 'Edit source')} ↗</span></span></a>`
                   : ''
               }
+              <button type="button" class="doc-tool-btn doc-fs-scan-tools-btn is-mob-fs-only" id="doc-fs-scan-tools-btn" aria-expanded="false" aria-controls="doc-scan-header" title="Scan tools: zoom, fit, rotate, and adjust" aria-label="Scan tools">
+                ${ICO_ADJUST}
+                <span class="doc-adjust-dot" id="doc-mob-adjust-dot" aria-hidden="true"></span>
+              </button>
+              <button type="button" class="doc-tool-btn doc-fs-chrome-btn is-fs-only" id="doc-fs-chrome-btn" aria-pressed="false" title="Hide toolbar for full-page reading" aria-label="Hide toolbar">
+                ${ICO_CHEVRON_UP}
+              </button>
               <button type="button" class="doc-fs-btn" id="doc-fullscreen-btn" aria-pressed="false" title="Fullscreen" aria-label="Fullscreen">
                 ${ICO_FS_ENTER}<span class="doc-ribbon-label">Fullscreen</span>
               </button>
@@ -9163,6 +9181,13 @@
     const adjustToggleBtn = container.querySelector('#doc-adjust-toggle');
     const adjustPopEl = container.querySelector('#doc-adjust-pop');
     const adjustDotEl = container.querySelector('#doc-adjust-dot');
+    const mobAdjustDotEl = container.querySelector('#doc-mob-adjust-dot');
+    const fsScanToolsBtn = container.querySelector('#doc-fs-scan-tools-btn');
+    const fsChromeBtn = container.querySelector('#doc-fs-chrome-btn');
+    const fsRevealPillEl = container.querySelector('#doc-fs-reveal-pill');
+    const fsRevealBarBtn = container.querySelector('#doc-fs-reveal-bar-btn');
+    const fsRevealExitBtn = container.querySelector('#doc-fs-reveal-exit-btn');
+    const fsRevealPageEl = container.querySelector('#doc-fs-reveal-page');
     const zoomBarEl = container.querySelector('#iiif-zoom-bar');
     const annotToggleBtn = container.querySelector('#doc-annot-toggle');
     const annotBadgeEl = container.querySelector('#doc-annot-badge');
@@ -9368,7 +9393,6 @@
     // Seamless 3-page continuous reading window: previous and next pages stay pre-loaded
     // and pre-rendered directly above and below `#doc-page-surface`, promoting atomically
     // with 0px scroll shift and zero loading banner as the reader scrolls across pages.
-    const STAGE_PAD_TOP = 12;
     let pendingOcrEntryScroll = null; // { page, edge: 'top'|'bottom' }
     let hasPositionedActivePage = false;
     let continuousPromoteLock = false;
@@ -9387,19 +9411,33 @@
       );
     };
 
+    const getStagePadTop = () => {
+      if (!stageEl || typeof getComputedStyle !== 'function') return 12;
+      const v = parseFloat(getComputedStyle(stageEl).paddingTop);
+      return Number.isFinite(v) ? v : 12;
+    };
+
     const getActivePageTopInStage = () => {
       if (!stageEl || !surfaceEl || surfaceEl.classList.contains('is-hidden')) return 0;
       const sRect = stageEl.getBoundingClientRect();
       const pRect = surfaceEl.getBoundingClientRect();
       if (!sRect.height || !pRect.height) return 0;
-      return Math.max(0, Math.round(pRect.top - sRect.top + stageEl.scrollTop - STAGE_PAD_TOP));
+      return Math.max(0, Math.round(pRect.top - sRect.top + stageEl.scrollTop - getStagePadTop()));
     };
 
     const getActivePageScrollBounds = () => {
       const top = getActivePageTopInStage();
+      const padT = getStagePadTop();
       const pH = surfaceEl ? surfaceEl.offsetHeight : 0;
-      const bottom = Math.max(top, Math.round(top + pH + STAGE_PAD_TOP * 2 - stageEl.clientHeight));
+      const bottom = Math.max(top, Math.round(top + pH + padT * 2 - stageEl.clientHeight));
       return { top, bottom };
+    };
+
+    const syncFsRevealPage = (pageNum, maxPages) => {
+      if (!fsRevealPageEl) return;
+      const p = Number(pageNum) || currentPageNum();
+      const total = Number(maxPages) || (mode === 'iiif' ? iiifTotal : totalPages);
+      fsRevealPageEl.textContent = total > 0 ? `${p} / ${total}` : `${p}`;
     };
 
     const syncNeighborSizes = () => {
@@ -9669,7 +9707,9 @@
         if (neutral || scanCompareOriginal) viewerSection.dataset.scanFilter = 'off';
         else delete viewerSection.dataset.scanFilter;
       }
-      if (adjustDotEl) adjustDotEl.classList.toggle('is-on', !ScanFilters.isDefaultAdjust(scanAdjust));
+      const hasCustomAdj = !ScanFilters.isDefaultAdjust(scanAdjust);
+      if (adjustDotEl) adjustDotEl.classList.toggle('is-on', hasCustomAdj);
+      if (mobAdjustDotEl) mobAdjustDotEl.classList.toggle('is-on', hasCustomAdj);
       if (neutral) return;
       const m = scanMagnifications();
       [m.base, m.tiles].forEach((magnification, i) => {
@@ -12781,11 +12821,62 @@
       });
     };
 
+    const setFsChromeHidden = (hidden) => {
+      if (!viewerSection) return;
+      const on = Boolean(hidden) && isViewerFullscreen();
+      const rel = captureActiveRelScroll();
+      viewerSection.classList.toggle('is-fs-chrome-hidden', on);
+      if (fsChromeBtn) fsChromeBtn.setAttribute('aria-pressed', String(on));
+      if (fsRevealPillEl) fsRevealPillEl.setAttribute('aria-hidden', String(!on));
+      if (on) {
+        setAdjustPanelOpen(false);
+        setMoreMenuOpen(false);
+        syncFsRevealPage();
+      }
+      restoreActiveRelScroll(rel);
+    };
+
+    const setMobScanHdrOpen = (open) => {
+      if (!viewerSection) return;
+      const on = Boolean(open) && isViewerFullscreen();
+      const rel = captureActiveRelScroll();
+      viewerSection.classList.toggle('is-mob-scan-hdr-open', on);
+      if (fsScanToolsBtn) {
+        fsScanToolsBtn.classList.toggle('is-active', on);
+        fsScanToolsBtn.setAttribute('aria-expanded', String(on));
+      }
+      if (!on) setAdjustPanelOpen(false);
+      restoreActiveRelScroll(rel);
+    };
+
+    if (fsScanToolsBtn) {
+      fsScanToolsBtn.addEventListener('click', () => {
+        setMobScanHdrOpen(!viewerSection.classList.contains('is-mob-scan-hdr-open'));
+      });
+    }
+    if (fsChromeBtn) {
+      fsChromeBtn.addEventListener('click', () => setFsChromeHidden(true));
+    }
+    if (fsRevealBarBtn) {
+      fsRevealBarBtn.addEventListener('click', () => setFsChromeHidden(false));
+    }
+    if (fsRevealExitBtn) {
+      fsRevealExitBtn.addEventListener('click', () => exitFullscreen());
+    }
+
     const enterFullscreen = (useNativeApi = true) => {
       if (!viewerSection) return;
       const rel = captureActiveRelScroll();
       suppressContinuousPromoteFor(320);
       viewerSection.classList.add('is-fullscreen');
+      viewerSection.classList.remove('is-fs-chrome-hidden', 'is-mob-scan-hdr-open');
+      if (fsScanToolsBtn) {
+        fsScanToolsBtn.classList.remove('is-active');
+        fsScanToolsBtn.setAttribute('aria-expanded', 'false');
+      }
+      if (fsChromeBtn) fsChromeBtn.setAttribute('aria-pressed', 'false');
+      if (fsRevealPillEl) fsRevealPillEl.setAttribute('aria-hidden', 'true');
+      syncFsRevealPage();
       syncFsBtn();
       restoreActiveRelScroll(rel);
       if (stageEl && stageEl.focus) {
@@ -12805,7 +12896,13 @@
       if (!viewerSection) return;
       const rel = captureActiveRelScroll();
       suppressContinuousPromoteFor(320);
-      viewerSection.classList.remove('is-fullscreen');
+      viewerSection.classList.remove('is-fullscreen', 'is-fs-chrome-hidden', 'is-mob-scan-hdr-open');
+      if (fsScanToolsBtn) {
+        fsScanToolsBtn.classList.remove('is-active');
+        fsScanToolsBtn.setAttribute('aria-expanded', 'false');
+      }
+      if (fsChromeBtn) fsChromeBtn.setAttribute('aria-pressed', 'false');
+      if (fsRevealPillEl) fsRevealPillEl.setAttribute('aria-hidden', 'true');
       syncFsBtn();
       restoreActiveRelScroll(rel);
       if (viewerMounted && !destroyed) syncLiveViewerUrl({ push: false });
@@ -13437,6 +13534,7 @@
           pageInput.max = String(totalPages);
           pageInput.value = String(safeQuickIdx + 1);
           pageTotalEl.textContent = `/ ${totalPages}`;
+          syncFsRevealPage(safeQuickIdx + 1, totalPages);
           prevBtn.disabled = safeQuickIdx === 0;
           nextBtn.disabled = safeQuickIdx === totalPages - 1;
           const q = quickHit.entry;
@@ -13464,6 +13562,7 @@
         pageInput.max = String(totalPages);
         pageInput.value = String(safeIdx + 1);
         pageTotalEl.textContent = `/ ${totalPages}`;
+        syncFsRevealPage(safeIdx + 1, totalPages);
         prevBtn.disabled = safeIdx === 0;
         nextBtn.disabled = safeIdx === totalPages - 1;
 
@@ -13600,7 +13699,14 @@
       if (!pageObj) return Promise.reject(new Error('Invalid page index'));
       const targetUrl = iiifUrlForPage(pageObj, targetRes);
       const maxUrl = iiifUrlForPage(pageObj, 'max');
-      const cached = iiifImgCache.get(targetUrl) || (targetUrl !== maxUrl ? iiifImgCache.get(maxUrl) : null);
+      const rawMaxUrl =
+        Iiif && typeof Iiif.buildPageImageUrl === 'function'
+          ? Iiif.buildPageImageUrl(pageObj, 'max', { isMobile: false })
+          : maxUrl;
+      const cached =
+        iiifImgCache.get(targetUrl) ||
+        (targetUrl !== maxUrl ? iiifImgCache.get(maxUrl) : null) ||
+        (rawMaxUrl !== maxUrl && rawMaxUrl !== targetUrl ? iiifImgCache.get(rawMaxUrl) : null);
       if (cached && cached.img && cached.img.complete && cached.img.naturalWidth > 0) {
         putIiifImgCache(targetUrl, cached.img, idx, targetRes);
         return Promise.resolve(cached.img);
@@ -13608,6 +13714,9 @@
       if (iiifInflight.has(targetUrl)) {
         return iiifInflight.get(targetUrl);
       }
+      const fallbacks = [];
+      if (maxUrl && maxUrl !== targetUrl) fallbacks.push(maxUrl);
+      if (rawMaxUrl && rawMaxUrl !== targetUrl && rawMaxUrl !== maxUrl) fallbacks.push(rawMaxUrl);
       const p = new Promise((resolve, reject) => {
         const pre = new Image();
         pre.decoding = 'async';
@@ -13616,7 +13725,8 @@
             pre.fetchPriority = opts.lowPriority ? 'low' : 'high';
           } catch (_) {}
         }
-        let triedMax = targetUrl === maxUrl;
+        let fallbackCursor = 0;
+        let usedMaxFallback = targetUrl === maxUrl || targetUrl === rawMaxUrl;
         let settled = false;
         const finishLoad = () => {
           if (settled) return;
@@ -13624,10 +13734,11 @@
           const settle = () => {
             iiifInflight.delete(targetUrl);
             if (!destroyed) {
-              const effectiveRes = triedMax ? 'max' : targetRes;
+              const effectiveRes = usedMaxFallback ? 'max' : targetRes;
               putIiifImgCache(targetUrl, pre, idx, effectiveRes);
-              if (triedMax && maxUrl !== targetUrl) {
-                putIiifImgCache(maxUrl, pre, idx, 'max');
+              const loadedUrl = pre.currentSrc || pre.src;
+              if (loadedUrl && loadedUrl !== targetUrl) {
+                putIiifImgCache(loadedUrl, pre, idx, effectiveRes);
               }
             }
             resolve(pre);
@@ -13640,9 +13751,9 @@
         };
         pre.onload = finishLoad;
         pre.onerror = () => {
-          if (!triedMax) {
-            triedMax = true;
-            pre.src = maxUrl;
+          if (fallbackCursor < fallbacks.length) {
+            usedMaxFallback = true;
+            pre.src = fallbacks[fallbackCursor++];
           } else {
             iiifInflight.delete(targetUrl);
             reject(new Error(`Failed to load page ${idx + 1} scan image`));
@@ -14010,6 +14121,7 @@
         pageInput.value = String(targetIdx + 1);
         pageInput.max = String(maxPages);
         pageTotalEl.textContent = `/ ${maxPages}`;
+        syncFsRevealPage(targetIdx + 1, maxPages);
         prevBtn.disabled = targetIdx === 0;
         nextBtn.disabled = targetIdx === maxPages - 1;
 
@@ -14677,8 +14789,11 @@
     applyFitHeight = (opts) => {
       if (destroyed || !stageEl || !surfaceEl) return;
       const preserveScroll = Boolean(opts && opts.preserveScroll);
-      const availW = Math.max(120, stageEl.clientWidth - 24);
-      const availH = Math.max(140, stageEl.clientHeight - 24);
+      const cs = typeof getComputedStyle === 'function' ? getComputedStyle(stageEl) : null;
+      const padX = cs ? (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0) : 24;
+      const padY = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 24;
+      const availW = Math.max(120, stageEl.clientWidth - padX);
+      const availH = Math.max(140, stageEl.clientHeight - padY);
       const aspect = Math.max(100, ScanGeo.viewAspectH(pageRotation, aspectH || 1414));
       // Size surface width in exact pixels so the full page height fits cleanly inside the stage
       const rawW = Math.floor((availH * 1000) / aspect);
@@ -14886,6 +15001,7 @@
       pageInput.value = String(idx + 1);
       pageInput.max = String(iiifTotal);
       pageTotalEl.textContent = `/ ${iiifTotal}`;
+      syncFsRevealPage(idx + 1, iiifTotal);
       prevBtn.disabled = idx === 0;
       nextBtn.disabled = idx === iiifTotal - 1;
       if (!ocrSearchFilterActive && !initialStripDeferred) ensureStripCovers(idx + 12);

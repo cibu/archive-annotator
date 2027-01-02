@@ -2378,6 +2378,9 @@ check('ScrollPageTurn handles 3-page continuous promotion, 0px scroll anchoring,
   assert.ok(app.includes('selectBestCachedIiif'), 'app.js must wire resolution-smart IIIF cache lookup');
   assert.ok(css.includes('overflow-anchor: none'), 'iiif-zoom-stage must disable native overflow-anchor to prevent double compensation');
   assert.ok(css.includes('.doc-neighbor-surface') && css.includes('.doc-page-divider'), 'style.css must style neighbor pages and dividers');
+  assert.ok(app.includes('id="doc-fs-reveal-pill"') && app.includes('id="doc-fs-scan-tools-btn"'), 'mobile fullscreen must expose compact scan-tools toggle and reveal pill');
+  assert.ok(app.includes('buildPageImageUrl(pageObj, \'max\', { isMobile: false })'), 'fetchIiifImage must fall back to un-capped max URL on mobile IIIF v3 400s');
+  assert.ok(css.includes('.is-fs-chrome-hidden') && css.includes('.is-mob-scan-hdr-open'), 'style.css must support minimal mobile fullscreen scaffolding and toolbar hide');
 });
 
 Promise.all(pendingChecks).then(

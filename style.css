@@ -4235,8 +4235,82 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
 
 .is-fs-only,
 .doc-tool-btn.is-fs-only,
-.doc-more-item.is-fs-only {
+.doc-more-item.is-fs-only,
+.is-mob-fs-only,
+.doc-tool-btn.is-mob-fs-only {
   display: none;
+}
+
+.doc-fs-reveal-pill {
+  display: none;
+}
+
+.doc-viewer-section.is-fullscreen.is-fs-chrome-hidden .doc-fs-head,
+.doc-viewer-section:fullscreen.is-fs-chrome-hidden .doc-fs-head,
+.doc-viewer-section.is-fullscreen.is-fs-chrome-hidden .iiif-zoom-bar,
+.doc-viewer-section:fullscreen.is-fs-chrome-hidden .iiif-zoom-bar,
+.doc-viewer-section.is-fullscreen.is-fs-chrome-hidden .doc-scan-header,
+.doc-viewer-section:fullscreen.is-fs-chrome-hidden .doc-scan-header,
+.doc-viewer-section.is-fullscreen.is-fs-chrome-hidden .iiif-strip,
+.doc-viewer-section:fullscreen.is-fs-chrome-hidden .iiif-strip {
+  display: none !important;
+}
+
+.doc-viewer-section.is-fullscreen.is-fs-chrome-hidden .doc-fs-reveal-pill,
+.doc-viewer-section:fullscreen.is-fs-chrome-hidden .doc-fs-reveal-pill {
+  position: absolute;
+  top: max(6px, env(safe-area-inset-top, 0px));
+  right: max(6px, env(safe-area-inset-right, 0px));
+  z-index: 35;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 80%, transparent);
+  color: var(--paper);
+  box-shadow: var(--shadow-md);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.doc-fs-reveal-btn,
+.doc-fs-reveal-exit {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-fs-reveal-exit {
+  width: 24px;
+  padding: 0;
+  border-left: 1px solid color-mix(in srgb, var(--paper) 22%, transparent);
+  border-radius: 0 999px 999px 0;
+  margin-left: 2px;
+  padding-left: 4px;
+}
+
+.doc-fs-reveal-btn .doc-ico,
+.doc-fs-reveal-exit .doc-ico {
+  width: 13px;
+  height: 13px;
+}
+
+.doc-fs-scan-tools-btn {
+  position: relative;
 }
 
 .doc-viewer-section.is-fullscreen .is-fs-only:not(.is-hidden),
@@ -9062,6 +9136,174 @@ a.retrieval-error-url:hover {
   .results-controls .view-btn {
     min-height: 36px;
     height: auto;
+  }
+}
+
+/* Mobile & short-landscape Fullscreen: strip visual scaffolding so the scan uses
+   nearly 100% of screen width and height (overrides coarse-pointer button bloat too). */
+@media (max-width: 720px), (max-height: 520px) {
+  .doc-viewer-section.is-fullscreen,
+  .doc-viewer-section:fullscreen {
+    height: 100vh;
+    height: 100dvh;
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+    background: var(--paper);
+  }
+
+  .doc-viewer-section.is-fullscreen .doc-fs-head,
+  .doc-viewer-section:fullscreen .doc-fs-head {
+    display: none;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-zoom-panel,
+  .doc-viewer-section:fullscreen .iiif-zoom-panel {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    margin-bottom: 0;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar {
+    flex-wrap: nowrap;
+    gap: 2px;
+    min-height: 36px;
+    padding: 3px 5px;
+    border-radius: 0;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar.is-annot-open,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar.is-annot-open {
+    flex-wrap: wrap;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .doc-bar-nav-group,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .doc-bar-nav-group,
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .doc-bar-tools-group,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .doc-bar-tools-group,
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .doc-view-controls,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .doc-view-controls,
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .iiif-zoom-nav,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .iiif-zoom-nav {
+    gap: 2px;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .doc-tool-btn,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .doc-tool-btn,
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .doc-fs-btn,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .doc-fs-btn,
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .modal-nav-btn,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .modal-nav-btn {
+    min-width: 28px;
+    min-height: 30px;
+    height: 30px;
+    padding: 0 5px;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .iiif-zoom-nav .modal-nav-btn,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .iiif-zoom-nav .modal-nav-btn {
+    min-width: 24px;
+    padding: 0 3px;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .doc-page-input,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .doc-page-input {
+    width: 34px;
+    height: 26px;
+    padding: 0 3px;
+    font-size: 12px;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-zoom-bar .doc-page-total,
+  .doc-viewer-section:fullscreen .iiif-zoom-bar .doc-page-total {
+    font-size: 11px;
+  }
+
+  /* Keep the top bar single-row and reading-focused on phones; secondary actions stay in modal view */
+  .doc-viewer-section.is-fullscreen .doc-mode-btn,
+  .doc-viewer-section:fullscreen .doc-mode-btn,
+  .doc-viewer-section.is-fullscreen .doc-suggest-ribbon-btn,
+  .doc-viewer-section:fullscreen .doc-suggest-ribbon-btn,
+  .doc-viewer-section.is-fullscreen .doc-ext-ribbon-link,
+  .doc-viewer-section:fullscreen .doc-ext-ribbon-link,
+  .doc-viewer-section.is-fullscreen #doc-fs-font-btn,
+  .doc-viewer-section:fullscreen #doc-fs-font-btn {
+    display: none;
+  }
+
+  .doc-viewer-section.is-fullscreen .doc-tool-btn.is-mob-fs-only:not(.is-hidden),
+  .doc-viewer-section:fullscreen .doc-tool-btn.is-mob-fs-only:not(.is-hidden) {
+    display: inline-flex;
+  }
+
+  /* Collapse the secondary Scan ribbon by default; tap Scan tools icon to reveal Zoom/Fit/Rotate/Adjust */
+  .doc-viewer-section.is-fullscreen .doc-scan-header,
+  .doc-viewer-section:fullscreen .doc-scan-header {
+    display: none;
+    min-height: 30px;
+    padding: 2px 6px;
+  }
+
+  .doc-viewer-section.is-fullscreen.is-mob-scan-hdr-open .doc-scan-header,
+  .doc-viewer-section:fullscreen.is-mob-scan-hdr-open .doc-scan-header {
+    display: flex;
+  }
+
+  .doc-viewer-section.is-fullscreen .doc-scan-header .doc-pane-hdr-label,
+  .doc-viewer-section:fullscreen .doc-scan-header .doc-pane-hdr-label {
+    display: none;
+  }
+
+  .doc-viewer-section.is-fullscreen .doc-scan-header .doc-pane-size-group,
+  .doc-viewer-section:fullscreen .doc-scan-header .doc-pane-size-group {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .doc-viewer-section.is-fullscreen .doc-scan-header .doc-tool-btn,
+  .doc-viewer-section:fullscreen .doc-scan-header .doc-tool-btn,
+  .doc-viewer-section.is-fullscreen .doc-scan-header .doc-fit-btn,
+  .doc-viewer-section:fullscreen .doc-scan-header .doc-fit-btn {
+    min-height: 26px;
+    height: 26px;
+  }
+
+  /* Edge-to-edge full-bleed scan stage */
+  .doc-viewer-section.is-fullscreen .iiif-zoom-stage,
+  .doc-viewer-section:fullscreen .iiif-zoom-stage {
+    padding: 0;
+    background: var(--paper);
+  }
+
+  .doc-viewer-section.is-fullscreen .doc-page-surface,
+  .doc-viewer-section:fullscreen .doc-page-surface,
+  .doc-viewer-section.is-fullscreen .doc-neighbor-surface,
+  .doc-viewer-section:fullscreen .doc-neighbor-surface {
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .doc-viewer-section.is-fullscreen .doc-page-divider,
+  .doc-viewer-section:fullscreen .doc-page-divider {
+    height: 20px;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-strip,
+  .doc-viewer-section:fullscreen .iiif-strip {
+    padding: 4px 4px 2px;
+    gap: 5px;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-thumb-btn,
+  .doc-viewer-section:fullscreen .iiif-thumb-btn {
+    width: 44px;
+  }
+
+  .doc-viewer-section.is-fullscreen .iiif-thumb-img,
+  .doc-viewer-section:fullscreen .iiif-thumb-img {
+    width: 42px;
+    height: 56px;
   }
 }
 
