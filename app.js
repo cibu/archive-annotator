@@ -15882,10 +15882,10 @@
         const pct = Math.max(DOC_ZOOM_MIN, Math.min(DOC_ZOOM_MAX, Math.round(at.zoom)));
         const widthPct = pct === 100 ? 100 : at.zoom;
         setZoomLayout(pct, pct === 100 ? 'width' : null, widthPct);
-        pinchZoomFloat = zoomPct;
-        refreshAfterZoom(0);
         const page = pageRectInStage();
         setStageScroll(stageEl.scrollLeft + (page.left - at.left), stageEl.scrollTop + (page.top - at.top));
+        pinchZoomFloat = zoomPct;
+        refreshAfterZoom(0);
       } else {
         setStageScroll(pinch.startScrollLeft, pinch.startScrollTop);
       }

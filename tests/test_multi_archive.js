@@ -2506,6 +2506,12 @@ check('ScrollPageTurn handles 3-page continuous promotion, 0px scroll anchoring,
     assert.ok(!app.includes(stale), `stale ad-hoc pinch lock must be removed: ${stale}`);
   }
   assert.ok(css.includes('.iiif-zoom-stage.is-scroll-held') && css.includes('var(--page-zoom'), 'style.css must define single-owner scroll hold and zoom-scaled page dividers');
+  // Reduced-motion CSS must never set a non-zero transition-duration (such as 0.01ms) on `*`,
+  // which activates `transition-property: all` on every element and makes getBoundingClientRect()
+  // return stale width/transform during synchronous pinch commit and zoom anchoring.
+  assert.ok(!/transition-duration:\s*0\.0\d*ms/.test(css), 'style.css must not use non-zero reduced-motion transition-duration on *');
+  const rmIdx = css.lastIndexOf('@media (prefers-reduced-motion: reduce)');
+  assert.ok(rmIdx >= 0 && css.slice(rmIdx, rmIdx + 400).includes('transition: none !important'), 'reduced-motion rule must disable transitions synchronously via transition: none !important');
 });
 
 Promise.all(pendingChecks).then(

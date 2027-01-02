@@ -9322,21 +9322,16 @@ a.retrieval-error-url:hover {
   }
 }
 
-/* Reduced motion preference: disable infinite animations and transform transitions */
+/* Reduced motion preference: disable animations and transitions immediately (0s, never a non-zero
+   duration like 0.01ms on `*`, which turns on `transition-property: all` for every element and
+   makes synchronous getBoundingClientRect() reads see stale pre-update width and transform). */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
-  }
-
-  .catalog-meta-inline.is-syncing::before,
-  .doc-spinner,
-  .modal-viewer-skeleton {
     animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 
   .book-card:hover,
