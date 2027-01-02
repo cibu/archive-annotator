@@ -2473,7 +2473,7 @@ check('ScrollPageTurn handles 3-page continuous promotion, 0px scroll anchoring,
   assert.equal(Math.round(37 + topClamp.ty), 37, 'top edge must stay pinned at stageTop without overscroll gap');
 
   assert.ok(app.includes('beginTouchPinch') && app.includes('finishActiveTouchPinch') && app.includes('computePinchTransform'), 'app.js must run GPU-composited pinch transform and zero-jump commit');
-  assert.ok(app.includes('pinchCommitLock') && app.includes('waitingAllUp'), 'app.js must wait until all fingers lift and lock committed scroll against compositor reverts');
+  assert.ok(app.includes('pinchCommitLock') && app.includes('waitingAllUp') && app.includes('sawNativeScroll') && app.includes('reapplyActivePinchTransform'), 'app.js must hold commit until all fingers lift, compensate native scroll mid-pinch, kill compositor fling, and lock committed scroll');
   assert.ok(css.includes('.iiif-zoom-stage.is-pinching'), 'style.css must lock touch-action during active 2-finger pinch');
 });
 

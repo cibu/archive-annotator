@@ -9407,6 +9407,7 @@
     let pinchAllUpTimer = 0;
     let suppressGestureUntil = 0;
     let safariGestureStartZoom = null;
+    let reapplyActivePinchTransform = () => {};
     let syncNeighborPages = () => {};
     let hideNeighborPages = () => {};
     let promoteNeighborPage = () => false;
@@ -12630,13 +12631,24 @@
     stageEl.addEventListener(
       'scroll',
       () => {
-        if (touchPinchState) return;
+        if (touchPinchState) {
+          touchPinchState.sawNativeScroll = true;
+          reapplyActivePinchTransform();
+          return;
+        }
         if (pinchCommitLock) {
           if (performance.now() < pinchCommitLock.expiresAt) {
             if (
               Math.abs(stageEl.scrollTop - pinchCommitLock.scrollTop) >= 2 ||
               Math.abs(stageEl.scrollLeft - pinchCommitLock.scrollLeft) >= 2
             ) {
+              if (typeof stageEl.scrollTo === 'function') {
+                stageEl.scrollTo({
+                  left: pinchCommitLock.scrollLeft,
+                  top: pinchCommitLock.scrollTop,
+                  behavior: 'instant',
+                });
+              }
               stageEl.scrollLeft = pinchCommitLock.scrollLeft;
               stageEl.scrollTop = pinchCommitLock.scrollTop;
             }
@@ -13524,6 +13536,7 @@
       if (destroyed || mode !== 'pdf' || pdfUseNative) return;
       const silent = Boolean(opts && opts.silent);
       const keepScroll = Boolean(opts && opts.keepScroll);
+      const skipNeighborSync = Boolean(opts && opts.skipNeighborSync);
       cancelPdfPrefetch();
       hideViewerError();
       const mySeq = ++pdfRenderSeq;
@@ -13545,7 +13558,9 @@
         clearRetrievalError({ itemId, source: 'PDF Viewer' });
         setSurfaceAspect(baseW, baseH, { preserveScroll: keepScroll });
         renderAnnotations();
-        syncNeighborPages({ preserveAnchor: keepScroll || (!resetScrollOnFinish && hasPositionedActivePage) });
+        if (!skipNeighborSync) {
+          syncNeighborPages({ preserveAnchor: keepScroll || (!resetScrollOnFinish && hasPositionedActivePage) });
+        }
         if (pendingViewport) {
           consumePendingViewportRestore(maybeApplyPendingDeepOcrState);
         } else {
@@ -14035,10 +14050,11 @@
       } else if (mode === 'pdf') {
         imgEl.classList.add('is-hidden');
         cvsEl.classList.remove('is-hidden');
+        const keepPrevWidth = Boolean(isPrev && preservePrevAnchor && prevAssignedIdx === String(targetIdx));
         const hit = findBestCachedPdf(targetIdx, neighborPdfLastW);
         if (hit && hit.entry && hit.entry.canvas) {
           const c = hit.entry;
-          applyNeighborGeometry(surfEl, targetIdx, c.baseW, c.baseH);
+          applyNeighborGeometry(surfEl, targetIdx, c.baseW, c.baseH, { keepWidth: keepPrevWidth });
           if (cvsEl.width !== c.canvas.width || cvsEl.height !== c.canvas.height) {
             cvsEl.width = c.canvas.width;
             cvsEl.height = c.canvas.height;
@@ -14046,7 +14062,7 @@
           cvsEl.getContext('2d', { alpha: false }).drawImage(c.canvas, 0, 0);
           surfEl.classList.remove('is-loading');
         } else {
-          applyNeighborGeometry(surfEl, targetIdx, 0, 0);
+          applyNeighborGeometry(surfEl, targetIdx, 0, 0, { keepWidth: keepPrevWidth });
           if (prevAssignedIdx !== String(targetIdx)) {
             surfEl.classList.add('is-loading');
           }
@@ -14407,7 +14423,11 @@
       if (destroyed || mode !== 'iiif' || displayedIdx < 0 || pageBases[displayedIdx] !== pageObj) return;
       if (pageObj.repl !== displayedReplAssumed) {
         const res = currentImgRes === Infinity ? 'max' : currentImgRes;
-        loadIiifPageImage(displayedIdx, res, false, { silent: true });
+        loadIiifPageImage(displayedIdx, res, false, {
+          silent: true,
+          keepScroll: true,
+          skipNeighborSync: true,
+        });
       }
       scheduleIiifTileUpdate(0);
     };
@@ -14642,6 +14662,7 @@
       if (!pageObj) return;
       const silent = Boolean(opts && opts.silent);
       const keepScroll = Boolean(opts && opts.keepScroll);
+      const skipNeighborSync = Boolean(opts && opts.skipNeighborSync);
       hideViewerError();
       const mySeq = ++iiifLoadSeq;
       if (typeof pageObj === 'object') {
@@ -14685,7 +14706,9 @@
         syncOcrFontSize();
         onScanImageReadyForCustomOcr(idx, imgEl);
         const keepCurrentPos = keepScroll || (isResUpgrade && hasPositionedActivePage);
-        syncNeighborPages({ preserveAnchor: keepCurrentPos });
+        if (!skipNeighborSync) {
+          syncNeighborPages({ preserveAnchor: keepCurrentPos });
+        }
         if (pendingOcrRestore && pendingOcrRestore.page === idx + 1 && ocrPageCanvas === idx + 1 && ocrPageData) {
           const restore = pendingOcrRestore;
           pendingOcrRestore = null;
@@ -15783,11 +15806,15 @@
         startDividerAndPadH,
         anchorRx: anchor.rx,
         anchorRy: anchor.ry,
+        lastDist: startDist,
+        lastMidX: midX,
+        lastMidY: midY,
         lastZoomPct: zoomPct,
         lastStageMidX: midX - stageRect.left,
         lastStageMidY: midY - stageRect.top,
         lastCommittedSL: stageEl.scrollLeft,
         lastCommittedST: stageEl.scrollTop,
+        sawNativeScroll: false,
         moved: false,
         waitingAllUp: false,
       };
@@ -15797,11 +15824,8 @@
       return true;
     };
 
-    const applyActiveTouchPinchFrame = (t0, t1) => {
-      if (!touchPinchState || touchPinchState.waitingAllUp) return;
-      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
-      const midX = (t0.clientX + t1.clientX) / 2;
-      const midY = (t0.clientY + t1.clientY) / 2;
+    const renderPinchTransformFor = (dist, midX, midY) => {
+      if (!touchPinchState) return;
       const sR = stageEl.getBoundingClientRect();
       const rawScale = Math.max(
         DOC_ZOOM_MIN / Math.max(1, touchPinchState.startZoom),
@@ -15854,11 +15878,27 @@
         touchPinchState.lastZoomPct = xf.zoomPct;
         zoomReadout.textContent = `${xf.zoomPct}%`;
       }
+      touchPinchState.lastDist = dist;
+      touchPinchState.lastMidX = midX;
+      touchPinchState.lastMidY = midY;
       touchPinchState.lastStageMidX = midX - sR.left;
       touchPinchState.lastStageMidY = midY - sR.top;
       touchPinchState.lastCommittedSL = xf.committedScrollLeft;
       touchPinchState.lastCommittedST = xf.committedScrollTop;
+    };
+
+    reapplyActivePinchTransform = () => {
+      if (!touchPinchState || !touchPinchState.moved) return;
+      renderPinchTransformFor(touchPinchState.lastDist, touchPinchState.lastMidX, touchPinchState.lastMidY);
+    };
+
+    const applyActiveTouchPinchFrame = (t0, t1) => {
+      if (!touchPinchState || touchPinchState.waitingAllUp) return;
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
       touchPinchState.moved = true;
+      renderPinchTransformFor(dist, midX, midY);
     };
 
     const finishActiveTouchPinch = () => {
@@ -15868,16 +15908,26 @@
       }
       if (!touchPinchState) return;
       const pinch = touchPinchState;
+      // Measure the exact visual rect painted on screen RIGHT BEFORE clearing GPU transform
+      // so the committed layout scroll matches the on-screen pixels with 0px jump, even if
+      // native compositor scrolling ran underneath the pinch (cancelable=false).
+      const sR0 = stageEl.getBoundingClientRect();
+      const visR = surfaceEl.getBoundingClientRect();
+      const refStageX = sR0.width / 2;
+      const refStageY = sR0.height / 2;
+      const visRx = visR.width > 0 ? (sR0.left + refStageX - visR.left) / visR.width : pinch.anchorRx;
+      const visRy = visR.height > 0 ? (sR0.top + refStageY - visR.top) / visR.height : pinch.anchorRy;
+
       touchPinchState = null;
 
       surfaceEl.style.transform = '';
       surfaceEl.style.transformOrigin = '';
       stageEl.classList.remove('is-pinching');
 
-      suppressContinuousPromoteFor(500);
-      suppressScrollSyncFor(320);
+      suppressContinuousPromoteFor(650);
+      suppressScrollSyncFor(360);
       suppressStageClickUntil = performance.now() + 450;
-      suppressGestureUntil = performance.now() + 350;
+      suppressGestureUntil = performance.now() + 450;
 
       const finalPct = Math.max(DOC_ZOOM_MIN, Math.min(DOC_ZOOM_MAX, pinch.lastZoomPct));
       if (pinch.moved || finalPct !== zoomPct) {
@@ -15895,7 +15945,13 @@
         stageEl.classList.toggle('is-zoomed', activeTool === 'pan' && zoomPct > 100);
         syncFitBtn();
 
-        const computeAndApplyFinalScroll = () => {
+        // Synchronously kill any in-flight Blink/WebKit compositor scroll or fling animation
+        // that started when finger 1 landed before finger 2 (even before a scroll event flushes).
+        stageEl.style.overflow = 'hidden';
+        void stageEl.offsetHeight;
+        stageEl.style.overflow = '';
+
+        const applyVisualAnchorScroll = () => {
           const sR = stageEl.getBoundingClientRect();
           const pR = surfaceEl.getBoundingClientRect();
           const target = ScrollPageTurn
@@ -15908,41 +15964,34 @@
                 surfaceHeight: pR.height,
                 currentScrollLeft: stageEl.scrollLeft,
                 currentScrollTop: stageEl.scrollTop,
-                midX: sR.left + pinch.lastStageMidX,
-                midY: sR.top + pinch.lastStageMidY,
-                anchorRx: pinch.anchorRx,
-                anchorRy: pinch.anchorRy,
+                midX: sR.left + refStageX,
+                midY: sR.top + refStageY,
+                anchorRx: visRx,
+                anchorRy: visRy,
               })
             : { scrollLeft: pinch.lastCommittedSL, scrollTop: pinch.lastCommittedST };
           const maxSL = Math.max(0, stageEl.scrollWidth - stageEl.clientWidth);
           const maxST = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
           const wantSL = zoomPct > 100 ? Math.max(0, Math.min(maxSL, target.scrollLeft)) : 0;
           const wantST = Math.max(0, Math.min(maxST, target.scrollTop));
+          if (typeof stageEl.scrollTo === 'function') {
+            stageEl.scrollTo({ left: wantSL, top: wantST, behavior: 'instant' });
+          }
           stageEl.scrollLeft = wantSL;
           stageEl.scrollTop = wantST;
           return { wantSL, wantST };
         };
 
-        const committed = computeAndApplyFinalScroll();
-        // Guard for 260ms (and 2 animation frames) against any stale mobile compositor
-        // scroll commit trying to pull the viewport back to the pre-pinch scrollTop.
-        // Cleared immediately on any new touchstart, wheel, or mouse pointerdown.
+        const committed = applyVisualAnchorScroll();
+        // Guard for 900ms (and 3 animation frames) against any stale mobile compositor
+        // fling or scroll commit trying to pull the viewport away after finger lift.
+        // Cleared immediately on any new user touchstart, wheel, or mouse pointerdown.
         pinchCommitLock = {
           scrollLeft: committed.wantSL,
           scrollTop: committed.wantST,
-          expiresAt: performance.now() + 260,
+          expiresAt: performance.now() + 900,
         };
-        if (pinchCommitRaf) cancelAnimationFrame(pinchCommitRaf);
-        pinchCommitRaf = requestAnimationFrame(() => {
-          pinchCommitRaf = 0;
-          if (destroyed || !pinchCommitLock) return;
-          if (
-            Math.abs(stageEl.scrollTop - pinchCommitLock.scrollTop) >= 2 ||
-            Math.abs(stageEl.scrollLeft - pinchCommitLock.scrollLeft) >= 2
-          ) {
-            stageEl.scrollLeft = pinchCommitLock.scrollLeft;
-            stageEl.scrollTop = pinchCommitLock.scrollTop;
-          }
+        const enforceCommitFrame = (remainingFrames) => {
           pinchCommitRaf = requestAnimationFrame(() => {
             pinchCommitRaf = 0;
             if (destroyed || !pinchCommitLock) return;
@@ -15950,11 +15999,21 @@
               Math.abs(stageEl.scrollTop - pinchCommitLock.scrollTop) >= 2 ||
               Math.abs(stageEl.scrollLeft - pinchCommitLock.scrollLeft) >= 2
             ) {
+              if (typeof stageEl.scrollTo === 'function') {
+                stageEl.scrollTo({
+                  left: pinchCommitLock.scrollLeft,
+                  top: pinchCommitLock.scrollTop,
+                  behavior: 'instant',
+                });
+              }
               stageEl.scrollLeft = pinchCommitLock.scrollLeft;
               stageEl.scrollTop = pinchCommitLock.scrollTop;
             }
+            if (remainingFrames > 1) enforceCommitFrame(remainingFrames - 1);
           });
-        });
+        };
+        if (pinchCommitRaf) cancelAnimationFrame(pinchCommitRaf);
+        enforceCommitFrame(3);
       }
 
       renderAnnotations();
@@ -15969,6 +16028,7 @@
             loadIiifPageImage(displayedIdx, targetRes === Infinity ? 'max' : targetRes, false, {
               silent: true,
               keepScroll: true,
+              skipNeighborSync: true,
             });
           }
           scheduleIntelligentPrefetch();
@@ -15977,7 +16037,10 @@
       } else if (mode === 'pdf' && !pdfUseNative && pdfDoc) {
         clearTimeout(pdfCanvasRenderTimer);
         pdfCanvasRenderTimer = setTimeout(() => {
-          renderPdfCanvasPage(displayedIdx >= 0 ? displayedIdx : activeIdx, false, { keepScroll: true });
+          renderPdfCanvasPage(displayedIdx >= 0 ? displayedIdx : activeIdx, false, {
+            keepScroll: true,
+            skipNeighborSync: true,
+          });
         }, 120);
       }
       if (viewerMounted) syncLiveViewerUrl({ push: false, debounceMs: 180 });
@@ -15995,7 +16058,8 @@
             finishActiveTouchPinch();
           }
           if (beginTouchPinch(e.touches[0], e.touches[1])) {
-            if (e.cancelable) e.preventDefault();
+            if (!e.cancelable) touchPinchState.sawNativeScroll = true;
+            else e.preventDefault();
             e.stopPropagation();
           }
           return;
@@ -16011,7 +16075,8 @@
       'touchmove',
       (e) => {
         if (touchPinchState) {
-          if (e.cancelable) e.preventDefault();
+          if (!e.cancelable) touchPinchState.sawNativeScroll = true;
+          else e.preventDefault();
           e.stopPropagation();
           if (e.touches.length === 2 && !touchPinchState.waitingAllUp) {
             applyActiveTouchPinchFrame(e.touches[0], e.touches[1]);
@@ -16020,7 +16085,8 @@
         }
         if (e.touches.length !== 2) return;
         if (!beginTouchPinch(e.touches[0], e.touches[1])) return;
-        if (e.cancelable) e.preventDefault();
+        if (!e.cancelable) touchPinchState.sawNativeScroll = true;
+        else e.preventDefault();
         e.stopPropagation();
         applyActiveTouchPinchFrame(e.touches[0], e.touches[1]);
       },
@@ -16028,6 +16094,8 @@
     );
     const endTouchPinch = (e) => {
       if (!touchPinchState) return;
+      if (e && e.cancelable) e.preventDefault();
+      if (e && !e.cancelable) touchPinchState.sawNativeScroll = true;
       const remaining = e && e.touches ? e.touches.length : 0;
       if (remaining >= 2) return;
       if (remaining === 1 && e && e.type === 'touchend') {
@@ -16045,8 +16113,17 @@
       }
       finishActiveTouchPinch();
     };
-    pinchHostEl.addEventListener('touchend', endTouchPinch, { passive: true, capture: true });
-    pinchHostEl.addEventListener('touchcancel', endTouchPinch, { passive: true, capture: true });
+    window.addEventListener('touchend', endTouchPinch, { passive: false, capture: true });
+    window.addEventListener('touchcancel', endTouchPinch, { passive: false, capture: true });
+
+    const blockDocSafariGestureDuringPinch = (e) => {
+      if (touchPinchState || performance.now() < suppressGestureUntil) {
+        if (e.cancelable) e.preventDefault();
+      }
+    };
+    document.addEventListener('gesturestart', blockDocSafariGestureDuringPinch, { passive: false, capture: true });
+    document.addEventListener('gesturechange', blockDocSafariGestureDuringPinch, { passive: false, capture: true });
+    document.addEventListener('gestureend', blockDocSafariGestureDuringPinch, { passive: false, capture: true });
 
     // Safari macOS trackpad gesture pinch anywhere on the scan.
     // On iOS Safari, GestureEvent fires simultaneously with 2-finger TouchEvents and reports
@@ -19663,6 +19740,11 @@
           pdfDoc = null;
         }
         document.removeEventListener('fullscreenchange', onFsChange);
+        window.removeEventListener('touchend', endTouchPinch, true);
+        window.removeEventListener('touchcancel', endTouchPinch, true);
+        document.removeEventListener('gesturestart', blockDocSafariGestureDuringPinch, true);
+        document.removeEventListener('gesturechange', blockDocSafariGestureDuringPinch, true);
+        document.removeEventListener('gestureend', blockDocSafariGestureDuringPinch, true);
         exitFullscreen();
       },
     };
