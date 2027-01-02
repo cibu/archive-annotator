@@ -21,6 +21,7 @@ const ContentSearch = require('../src/sources/content_search.js');
 const PagefindSearch = require('../src/sources/pagefind_search.js');
 const ScanFilters = require('../src/viewer/scan_filters.js');
 const ScanGeo = require('../src/viewer/scan_geometry.js');
+const ScrollPageTurn = require('../src/viewer/scroll_page_turn.js');
 const ScriptTranslit = require('../src/viewer/script_translit.js');
 const FontPicker = require('../src/ui/font_picker.js');
 const MarkdownOcr = require('../src/viewer/markdown_ocr.js');
@@ -2269,6 +2270,135 @@ check('New open archives (vatlib, cudl, srite, rijks): registry, URL parsing, v6
       'File:MS Syriaque 186 Folio Tharisappally Plates Karshon Transcript 1601 07.jpg',
     ]
   );
+});
+
+check('ScrollPageTurn handles normal scroll, arrival detent, resting flip, inertia suppression, and Fit Page', () => {
+  // 1. Delta normalization across pixel / line / page wheel modes
+  assert.equal(ScrollPageTurn.normalizeWheelDeltaPx(100, 0, 700), 100);
+  assert.equal(ScrollPageTurn.normalizeWheelDeltaPx(3, 1, 700), 108);
+  assert.equal(ScrollPageTurn.normalizeWheelDeltaPx(1, 2, 700), 700);
+  assert.equal(ScrollPageTurn.normalizeWheelDeltaPx(0, 0, 700), 0);
+
+  // 2. Edge measurement (scrollable vs non-scrollable / fractional HiDPI tolerance)
+  const mid = ScrollPageTurn.measureScrollEdges({ scrollTop: 200, scrollHeight: 1400, clientHeight: 700 });
+  assert.deepEqual(mid, { maxScroll: 700, scrollable: true, atTop: false, atBottom: false });
+  const hidpiBottom = ScrollPageTurn.measureScrollEdges({ scrollTop: 698.5, scrollHeight: 1400, clientHeight: 700 });
+  assert.equal(hidpiBottom.atBottom, true);
+  assert.equal(hidpiBottom.atTop, false);
+  const fitPage = ScrollPageTurn.measureScrollEdges({ scrollTop: 0, scrollHeight: 700, clientHeight: 700 });
+  assert.deepEqual(fitPage, { maxScroll: 0, scrollable: false, atTop: true, atBottom: true });
+
+  // 3. Mid-page scroll never intercepts; arriving mid-gesture uses softer arrival detent (no accidental flip)
+  const ctrl = ScrollPageTurn.createScrollPageTurnController();
+  const baseScroll = { deltaX: 0, deltaMode: 0, scrollHeight: 1400, clientHeight: 700, canPrev: true, canNext: true, pageLoading: false };
+
+  let r = ctrl.onWheel({ ...baseScroll, deltaY: 80, scrollTop: 500, now: 1000 });
+  assert.equal(r.action, 'none');
+
+  // Arriving at bottom 16ms later with a 100px flick must show progress, NOT accidentally flip yet
+  r = ctrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 1016 });
+  assert.equal(r.action, 'progress');
+  assert.equal(r.dir, 1);
+  assert.equal(r.showCue, true);
+  assert.ok(r.progress > 0.4 && r.progress < 0.7);
+
+  // Continuing to push past bottom (second 100px click) flips to next page
+  r = ctrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 1120 });
+  assert.equal(r.action, 'turn');
+  assert.equal(r.dir, 1);
+  assert.equal(r.progress, 1);
+  ctrl.onPageSettled();
+
+  // 4. Residual trackpad inertia immediately after turn is swallowed (keeps new page at top, no double-skip)
+  for (let i = 1; i <= 8; i++) {
+    const inertia = ctrl.onWheel({
+      ...baseScroll,
+      deltaY: Math.max(4, 40 - i * 4),
+      scrollTop: 0,
+      now: 1120 + i * 24,
+    });
+    assert.equal(inertia.action, 'swallow', `inertia event ${i} must be swallowed`);
+  }
+
+  // After a genuine pause (>140ms gap and >=240ms elapsed), normal downward scrolling on the new page works immediately
+  r = ctrl.onWheel({ ...baseScroll, deltaY: 60, scrollTop: 0, now: 1560 });
+  assert.equal(r.action, 'none');
+
+  // 5. Resting at bottom (after >220ms pause) flips on a single discrete mouse-wheel click (100px >= 80px)
+  r = ctrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 2100 });
+  assert.equal(r.action, 'turn');
+  assert.equal(r.dir, 1);
+  ctrl.onPageSettled();
+
+  // Reversing direction immediately cancels cooldown and allows returning to previous page from top edge
+  r = ctrl.onWheel({ ...baseScroll, deltaY: -100, scrollTop: 0, now: 2150 });
+  assert.equal(r.action, 'turn');
+  assert.equal(r.dir, -1);
+  ctrl.onPageSettled();
+
+  // 6. Sharp fresh acceleration spike breaks decaying inertia cleanly after inertiaBreakAfterMs
+  const spikeCtrl = ScrollPageTurn.createScrollPageTurnController();
+  assert.equal(spikeCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 3000 }).action, 'turn');
+  spikeCtrl.onPageSettled();
+  assert.equal(spikeCtrl.onWheel({ ...baseScroll, deltaY: 8, scrollTop: 0, now: 3100 }).action, 'swallow');
+  assert.equal(spikeCtrl.onWheel({ ...baseScroll, deltaY: 6, scrollTop: 0, now: 3200 }).action, 'swallow');
+  // Fresh deliberate swipe (45px >= max(30, 6 * 2.5)) at +300ms resumes native scroll
+  assert.equal(spikeCtrl.onWheel({ ...baseScroll, deltaY: 45, scrollTop: 0, now: 3300 }).action, 'none');
+
+  // 7. In-flight network load prevents stacking a second turn even past cooldownMaxMs
+  const slowCtrl = ScrollPageTurn.createScrollPageTurnController();
+  assert.equal(slowCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 4000 }).action, 'turn');
+  assert.equal(
+    slowCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 5500, pageLoading: true }).action,
+    'swallow'
+  );
+  slowCtrl.onPageSettled();
+  assert.equal(
+    slowCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, now: 5600, pageLoading: false }).action,
+    'turn'
+  );
+
+  // 8. Horizontal wheel panning is ignored; first page up / last page down never intercepts
+  const edgeCtrl = ScrollPageTurn.createScrollPageTurnController();
+  assert.equal(
+    edgeCtrl.onWheel({ ...baseScroll, deltaX: 120, deltaY: 30, scrollTop: 700, now: 6000 }).action,
+    'none'
+  );
+  assert.equal(
+    edgeCtrl.onWheel({ ...baseScroll, deltaY: 100, scrollTop: 700, canNext: false, now: 6100 }).action,
+    'none'
+  );
+  assert.equal(
+    edgeCtrl.onWheel({ ...baseScroll, deltaY: -100, scrollTop: 0, canPrev: false, now: 6200 }).action,
+    'none'
+  );
+
+  // 9. Fit-height non-scrollable page flips smoothly in both directions on a single click
+  const fitCtrl = ScrollPageTurn.createScrollPageTurnController();
+  const fitBase = { deltaX: 0, deltaMode: 0, scrollTop: 0, scrollHeight: 700, clientHeight: 700, canPrev: true, canNext: true, pageLoading: false };
+  r = fitCtrl.onWheel({ ...fitBase, deltaY: 100, now: 7000 });
+  assert.equal(r.action, 'turn');
+  assert.equal(r.dir, 1);
+  fitCtrl.onPageSettled();
+  // Next click after 300ms (past min cooldown + gap) flips again cleanly
+  r = fitCtrl.onWheel({ ...fitBase, deltaY: 100, now: 7300 });
+  assert.equal(r.action, 'turn');
+  assert.equal(r.dir, 1);
+  fitCtrl.onPageSettled();
+  // Upward click flips backward immediately
+  r = fitCtrl.onWheel({ ...fitBase, deltaY: -100, now: 7400 });
+  assert.equal(r.action, 'turn');
+  assert.equal(r.dir, -1);
+
+  // 10. Static wiring checks across index.html, app.js, and style.css
+  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(__dirname, '..', 'app.js'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '..', 'style.css'), 'utf8');
+  assert.ok(html.includes('src="src/viewer/scroll_page_turn.js"'), 'index.html must load scroll_page_turn.js');
+  assert.ok(app.includes('id="doc-edge-turn-cue"'), 'viewer markup must include edge-turn cue');
+  assert.ok(app.includes('scrollTurnCtrl.onWheel'), 'wheel listener must invoke scrollTurnCtrl');
+  assert.ok(app.includes('applyStageEntryScroll'), 'page commit must apply top/bottom entry scroll');
+  assert.ok(css.includes('.doc-edge-turn-cue'), 'style.css must style edge-turn cue');
 });
 
 Promise.all(pendingChecks).then(

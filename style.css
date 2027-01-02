@@ -4333,6 +4333,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   flex: 1;
   min-height: 0;
   height: auto;
+  overscroll-behavior-y: contain;
 }
 
 .doc-viewer-section.is-fullscreen .iiif-strip,
@@ -6194,6 +6195,89 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   display: none;
 }
 
+/* Edge-scroll continuous page-turn cue (zero layout shift, floats over scan edge) */
+.doc-edge-turn-cue {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 88%, transparent);
+  color: var(--paper);
+  font-family: var(--font-body);
+  font-size: 12px;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  box-shadow: var(--shadow-md);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
+  white-space: nowrap;
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 150ms ease, visibility 150ms ease;
+}
+
+.doc-edge-turn-cue.is-top {
+  top: 14px;
+  bottom: auto;
+}
+
+.doc-edge-turn-cue.is-bottom {
+  bottom: 14px;
+  top: auto;
+}
+
+.doc-edge-turn-cue.is-hidden {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.doc-edge-turn-arrow {
+  font-size: 12px;
+  line-height: 1;
+  color: var(--saff);
+  flex-shrink: 0;
+}
+
+.doc-edge-turn-label {
+  font-variant-numeric: tabular-nums;
+}
+
+.doc-edge-turn-track {
+  width: 40px;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--paper) 26%, transparent);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.doc-edge-turn-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--saff);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+.doc-edge-turn-cue.is-turned .doc-edge-turn-track {
+  opacity: 0.85;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doc-edge-turn-cue {
+    transition: none;
+  }
+}
+
 .doc-spinner {
   width: 12px;
   height: 12px;
@@ -6762,6 +6846,10 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   touch-action: pan-x pan-y;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
+}
+
+.iiif-zoom-stage:focus {
+  outline: none;
 }
 
 /* Scan display filters: sharpening, contrast and the other "Adjust scan" settings, built by

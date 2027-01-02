@@ -8,6 +8,7 @@
   const ScriptTranslit = window.ArchiveScriptTranslit || null;
   const ScanGeo = window.ArchiveScanGeometry;
   const AnnotHistory = window.ArchiveAnnotHistory || null;
+  const ScrollPageTurn = window.ArchiveScrollPageTurn || null;
   const MarkdownOcr = window.ArchiveMarkdownOcr || null;
   const DocProviders = window.ArchiveDocuments;
   const OcrProviders = window.ArchiveOcr;
@@ -9010,8 +9011,13 @@
                     <span class="doc-spinner" aria-hidden="true"></span>
                     <span id="doc-page-loader-text">Loading page…</span>
                   </div>
+                  <div class="doc-edge-turn-cue is-hidden" id="doc-edge-turn-cue" aria-hidden="true">
+                    <span class="doc-edge-turn-arrow" id="doc-edge-turn-arrow"></span>
+                    <span class="doc-edge-turn-label" id="doc-edge-turn-label"></span>
+                    <span class="doc-edge-turn-track"><span class="doc-edge-turn-fill" id="doc-edge-turn-fill"></span></span>
+                  </div>
                   <div class="retrieval-error-banner doc-viewer-error is-hidden" id="doc-viewer-error" role="alert" aria-live="polite"></div>
-                  <div class="iiif-zoom-stage" id="iiif-zoom-stage" title="Double-click to zoom, drag to pan when zoomed, Ctrl/⌘+scroll to zoom">
+                  <div class="iiif-zoom-stage" id="iiif-zoom-stage" tabindex="-1" title="Double-click to zoom, drag to pan when zoomed, Ctrl/⌘+scroll to zoom">
                     <div class="doc-stage-canvas" id="doc-stage-canvas">
                       <div class="doc-pdf-loading-note is-hidden" id="doc-pdf-loading-note">Loading annotatable PDF page…</div>
                       <div class="doc-page-surface" id="doc-page-surface" data-rot="0">
@@ -9167,6 +9173,10 @@
     const annotClearBtn = container.querySelector('#doc-annot-clear');
     const pageLoaderEl = container.querySelector('#doc-page-loader');
     const pageLoaderTextEl = container.querySelector('#doc-page-loader-text');
+    const edgeCueEl = container.querySelector('#doc-edge-turn-cue');
+    const edgeCueArrowEl = container.querySelector('#doc-edge-turn-arrow');
+    const edgeCueLabelEl = container.querySelector('#doc-edge-turn-label');
+    const edgeCueFillEl = container.querySelector('#doc-edge-turn-fill');
     const stageRowEl = container.querySelector('#doc-stage-row');
     const ocrToggleBtn = container.querySelector('#doc-ocr-toggle');
     const ocrFindToggleBtn = container.querySelector('#doc-ocr-find-toggle');
@@ -9323,6 +9333,94 @@
       pageLoaderTimer = null;
       if (pageLoaderEl) pageLoaderEl.classList.add('is-hidden');
       if (surfaceEl) surfaceEl.classList.remove('is-page-loading');
+    };
+
+    // Continuous edge-scroll page turning: scrolling past the bottom advances to the next page
+    // at its top; scrolling past the top returns to the previous page at its bottom.
+    const scrollTurnCtrl = ScrollPageTurn ? ScrollPageTurn.createScrollPageTurnController() : null;
+    let pendingPageEntryScroll = null; // { pageIdx, edge: 'top'|'bottom', preserveScrollLeft }
+    let pendingOcrEntryScroll = null; // { page, edge: 'top'|'bottom' }
+    let edgeTurnPendingIdx = -1;
+    let edgeCueHideTimer = null;
+
+    const hideEdgeTurnCue = () => {
+      clearTimeout(edgeCueHideTimer);
+      edgeCueHideTimer = null;
+      if (!edgeCueEl) return;
+      edgeCueEl.classList.add('is-hidden');
+      edgeCueEl.classList.remove('is-turned');
+    };
+
+    const showEdgeTurnCue = (dir, progress, opts) => {
+      if (!edgeCueEl || destroyed) return;
+      const maxPages = mode === 'iiif' ? iiifTotal : totalPages;
+      const turned = Boolean(opts && opts.turned);
+      const pageNum =
+        opts && Number.isInteger(opts.pageNum)
+          ? opts.pageNum
+          : Math.max(1, Math.min(Math.max(1, maxPages), activeIdx + 1 + dir));
+      edgeCueEl.classList.toggle('is-bottom', dir > 0);
+      edgeCueEl.classList.toggle('is-top', dir < 0);
+      edgeCueEl.classList.toggle('is-turned', turned);
+      if (edgeCueArrowEl) edgeCueArrowEl.textContent = dir > 0 ? '↓' : '↑';
+      if (edgeCueLabelEl) {
+        edgeCueLabelEl.textContent =
+          turned && maxPages > 0 ? `Page ${pageNum} / ${maxPages}` : `Page ${pageNum}`;
+      }
+      if (edgeCueFillEl) {
+        const p = Math.max(0, Math.min(1, Number(progress) || 0));
+        edgeCueFillEl.style.transform = `scaleX(${p.toFixed(3)})`;
+      }
+      edgeCueEl.classList.remove('is-hidden');
+      clearTimeout(edgeCueHideTimer);
+      edgeCueHideTimer = setTimeout(hideEdgeTurnCue, turned ? 650 : 420);
+    };
+
+    const canStepScanInDir = (dir) => {
+      if (destroyed || pdfUseNative) return false;
+      const maxPages = mode === 'iiif' ? iiifTotal : totalPages;
+      if (!maxPages || maxPages <= 1) return false;
+      if (dir > 0) return activeIdx < maxPages - 1;
+      if (dir < 0) return activeIdx > 0;
+      return false;
+    };
+
+    const applyStageEntryScroll = (idx, resetScrollOnFinish, guardFn) => {
+      const entry =
+        pendingPageEntryScroll && pendingPageEntryScroll.pageIdx === idx
+          ? pendingPageEntryScroll
+          : null;
+      if (entry) pendingPageEntryScroll = null;
+      if (!resetScrollOnFinish && !entry) return;
+      const targetEdge = entry ? entry.edge : 'top';
+      const preserveLeft = Boolean(entry && entry.preserveScrollLeft);
+      const applyNow = () => {
+        if (destroyed || (guardFn && !guardFn())) return;
+        suppressScrollSyncFor(240);
+        if (targetEdge === 'bottom') {
+          stageEl.scrollTop = Math.max(0, stageEl.scrollHeight - stageEl.clientHeight);
+        } else {
+          stageEl.scrollTop = 0;
+        }
+        if (!preserveLeft) {
+          stageEl.scrollLeft = 0;
+        } else {
+          const maxLeft = Math.max(0, stageEl.scrollWidth - stageEl.clientWidth);
+          if (stageEl.scrollLeft > maxLeft) stageEl.scrollLeft = maxLeft;
+        }
+      };
+      applyNow();
+      if (targetEdge === 'bottom') {
+        requestAnimationFrame(() => {
+          applyNow();
+          if (!destroyed && mode === 'iiif') scheduleIiifTileUpdate(0);
+        });
+      }
+    };
+
+    const markEdgeTurnSettled = () => {
+      edgeTurnPendingIdx = -1;
+      if (scrollTurnCtrl) scrollTurnCtrl.onPageSettled();
     };
 
     // Pending exact viewport center restore from shared permalink or remembered book view
@@ -12617,6 +12715,11 @@
       if (!viewerSection) return;
       viewerSection.classList.add('is-fullscreen');
       syncFsBtn();
+      if (stageEl && stageEl.focus) {
+        try {
+          stageEl.focus({ preventScroll: true });
+        } catch (_) {}
+      }
       if (viewerMounted) syncLiveViewerUrl({ push: false });
       if (useNativeApi && viewerSection.requestFullscreen) {
         viewerSection.requestFullscreen().catch(() => {
@@ -13187,13 +13290,15 @@
         clearRetrievalError({ itemId, source: 'PDF Viewer' });
         setSurfaceAspect(baseW, baseH);
         renderAnnotations();
+        markEdgeTurnSettled();
         if (pendingViewport) {
           consumePendingViewportRestore(maybeApplyPendingDeepOcrState);
         } else {
-          if (resetScrollOnFinish) {
-            stageEl.scrollTop = 0;
-            stageEl.scrollLeft = 0;
-          }
+          applyStageEntryScroll(
+            safeIdx,
+            resetScrollOnFinish,
+            () => mySeq === pdfRenderSeq && mode === 'pdf' && displayedIdx === safeIdx
+          );
           maybeApplyPendingDeepOcrState();
         }
         schedulePdfPrefetch(desiredPxW);
@@ -13273,6 +13378,7 @@
       } catch (err) {
         if (err && err.name === 'RenderingCancelledException') return;
         if (destroyed || mode !== 'pdf') return;
+        markEdgeTurnSettled();
         hidePageLoader();
         pdfLoadingNote.classList.add('is-hidden');
         surfaceEl.classList.remove('is-hidden');
@@ -13906,13 +14012,16 @@
             const selEl = ocrLineEl(ocrSelectedLineId);
             placeOcrBox(ocrSelectedBox, selLine);
             if (selLine) alignSearchMatchPair(selLine, selEl);
-          } else if (resetScrollOnFinish) {
-            suppressScrollSyncFor(200);
-            stageEl.scrollTop = 0;
-            stageEl.scrollLeft = 0;
+          } else {
+            applyStageEntryScroll(
+              idx,
+              resetScrollOnFinish,
+              () => mySeq === iiifLoadSeq && mode === 'iiif' && displayedIdx === idx
+            );
           }
           maybeApplyPendingDeepOcrState();
         }
+        markEdgeTurnSettled();
         flushDeferredStrip();
         scheduleIntelligentPrefetch();
         scheduleIiifTileUpdate(0);
@@ -13950,6 +14059,7 @@
         () => {
           if (destroyed || mySeq !== iiifLoadSeq || mode !== 'iiif') return;
           iiifLoadingActive = false;
+          markEdgeTurnSettled();
           hidePageLoader();
           if (silent) {
             // The host would not serve the real-pixel-grid size: treat this page as a normal scan.
@@ -14156,9 +14266,17 @@
       }
     };
 
-    const loadPage = (idx, isInitialMount = false, historyMode = 'push') => {
+    const loadPage = (idx, isInitialMount = false, historyMode = 'push', opts = null) => {
       closeAnyTextEditor(true);
       selectedAnnotIdx = -1;
+      const fromEdgeScroll = Boolean(opts && opts.fromEdgeScroll);
+      if (!fromEdgeScroll) {
+        edgeTurnPendingIdx = -1;
+        pendingPageEntryScroll = null;
+        pendingOcrEntryScroll = null;
+        hideEdgeTurnCue();
+        if (scrollTurnCtrl) scrollTurnCtrl.reset();
+      }
       if (!isInitialMount) {
         pendingViewport = null;
         pendingDeepOcrLineIdx = -1;
@@ -14170,6 +14288,17 @@
         const clampedIdx = Math.max(0, Math.min(maxIdx, idx));
         const prevIdx = activeIdx;
         const pageChanged = clampedIdx !== displayedIdx;
+        if (fromEdgeScroll && pageChanged) {
+          pendingPageEntryScroll = {
+            pageIdx: clampedIdx,
+            edge: opts.scrollEntry === 'bottom' ? 'bottom' : 'top',
+            preserveScrollLeft: Boolean(opts.preserveScrollLeft),
+          };
+          pendingOcrEntryScroll = {
+            page: clampedIdx + 1,
+            edge: opts.scrollEntry === 'bottom' ? 'bottom' : 'top',
+          };
+        }
         if (!isInitialMount && clampedIdx !== activeIdx) {
           browseDir = clampedIdx > activeIdx ? 1 : -1;
         }
@@ -14185,6 +14314,17 @@
       if (!hasIiif || idx < 0 || idx >= iiifTotal) return;
       const prevIdx = activeIdx;
       const pageChanged = idx !== displayedIdx;
+      if (fromEdgeScroll && pageChanged) {
+        pendingPageEntryScroll = {
+          pageIdx: idx,
+          edge: opts.scrollEntry === 'bottom' ? 'bottom' : 'top',
+          preserveScrollLeft: Boolean(opts.preserveScrollLeft),
+        };
+        pendingOcrEntryScroll = {
+          page: idx + 1,
+          edge: opts.scrollEntry === 'bottom' ? 'bottom' : 'top',
+        };
+      }
       if (!isInitialMount && idx !== activeIdx) {
         browseDir = idx > activeIdx ? 1 : -1;
       }
@@ -14812,6 +14952,26 @@
       stageEl.classList.remove('is-dragging');
     };
 
+    const triggerEdgePageTurn = (dir, opts) => {
+      if (!canStepScanInDir(dir)) return false;
+      const targetIdx = activeIdx + dir;
+      const scrollEntry = dir > 0 ? 'top' : 'bottom';
+      edgeTurnPendingIdx = targetIdx;
+      if (opts && (opts.viaTouch || opts.viaKey) && scrollTurnCtrl) {
+        scrollTurnCtrl.markTurn(dir, performance.now());
+      }
+      showEdgeTurnCue(dir, 1, { turned: true, pageNum: targetIdx + 1 });
+      loadPage(targetIdx, false, 'coalesce', {
+        scrollEntry,
+        preserveScrollLeft: true,
+        fromEdgeScroll: true,
+      });
+      return true;
+    };
+
+    const EDGE_SCROLL_IGNORE_SEL =
+      '#doc-adjust-pop, .doc-char-win, .doc-viewer-error, .doc-annot-editor, textarea, input';
+
     const pinchHostEl = stageRowEl || stageEl;
     pinchHostEl.addEventListener(
       'wheel',
@@ -14819,6 +14979,39 @@
         if (!isClientPointInScan(e.clientX, e.clientY)) return;
         if (!e.ctrlKey && !e.metaKey) {
           handoffScrollSyncTo('scan');
+          if (
+            scrollTurnCtrl &&
+            !dragState &&
+            !touchPinchState &&
+            !markDragState &&
+            !draftAnnot &&
+            !charEditState &&
+            !(e.target && e.target.closest && e.target.closest(EDGE_SCROLL_IGNORE_SEL))
+          ) {
+            const res = scrollTurnCtrl.onWheel({
+              deltaX: e.deltaX,
+              deltaY: e.deltaY,
+              deltaMode: e.deltaMode,
+              scrollTop: stageEl.scrollTop,
+              scrollHeight: stageEl.scrollHeight,
+              clientHeight: stageEl.clientHeight,
+              canPrev: canStepScanInDir(-1),
+              canNext: canStepScanInDir(1),
+              now: performance.now(),
+              pageLoading: edgeTurnPendingIdx >= 0 && displayedIdx !== edgeTurnPendingIdx,
+            });
+            if (res.action === 'swallow') {
+              e.preventDefault();
+            } else if (res.action === 'progress') {
+              e.preventDefault();
+              if (res.showCue) showEdgeTurnCue(res.dir, res.progress);
+            } else if (res.action === 'turn') {
+              e.preventDefault();
+              triggerEdgePageTurn(res.dir);
+            } else if (edgeCueEl && !edgeCueEl.classList.contains('is-turned')) {
+              hideEdgeTurnCue();
+            }
+          }
           return;
         }
         e.preventDefault();
@@ -14843,6 +15036,96 @@
       },
       { passive: false, capture: true }
     );
+
+    // Single-finger vertical edge pull on touchscreens: pull past bottom -> next page, past top -> prev page
+    let touchEdgePull = null;
+    const cancelTouchEdgePull = () => {
+      if (touchEdgePull && touchEdgePull.engaged) hideEdgeTurnCue();
+      touchEdgePull = null;
+    };
+    stageEl.addEventListener(
+      'touchstart',
+      (e) => {
+        if (
+          !ScrollPageTurn ||
+          e.touches.length !== 1 ||
+          touchPinchState ||
+          activeTool !== 'pan' ||
+          pdfUseNative ||
+          (e.target && e.target.closest && e.target.closest(EDGE_SCROLL_IGNORE_SEL))
+        ) {
+          touchEdgePull = null;
+          return;
+        }
+        const t = e.touches[0];
+        const edges = ScrollPageTurn.measureScrollEdges(stageEl);
+        if (!edges.atTop && !edges.atBottom) {
+          touchEdgePull = null;
+          return;
+        }
+        touchEdgePull = {
+          startX: t.clientX,
+          startY: t.clientY,
+          atTop: edges.atTop,
+          atBottom: edges.atBottom,
+          dir: 0,
+          engaged: false,
+          progress: 0,
+        };
+      },
+      { passive: true }
+    );
+    stageEl.addEventListener(
+      'touchmove',
+      (e) => {
+        if (!touchEdgePull || touchPinchState || e.touches.length !== 1) {
+          cancelTouchEdgePull();
+          return;
+        }
+        const t = e.touches[0];
+        const dx = t.clientX - touchEdgePull.startX;
+        const dy = t.clientY - touchEdgePull.startY;
+        if (!touchEdgePull.engaged) {
+          if (Math.hypot(dx, dy) < 10) return;
+          if (Math.abs(dx) > Math.abs(dy) * 0.85) {
+            touchEdgePull = null;
+            return;
+          }
+          const dir = dy < 0 ? 1 : -1;
+          const validEdge = dir > 0 ? touchEdgePull.atBottom : touchEdgePull.atTop;
+          if (!validEdge || !canStepScanInDir(dir)) {
+            touchEdgePull = null;
+            return;
+          }
+          touchEdgePull.dir = dir;
+          touchEdgePull.engaged = true;
+        }
+        const pullPx = touchEdgePull.dir > 0 ? -dy : dy;
+        if (pullPx <= 0) {
+          touchEdgePull.progress = 0;
+          hideEdgeTurnCue();
+          return;
+        }
+        e.preventDefault();
+        const threshold = (scrollTurnCtrl && scrollTurnCtrl.config.touchPullThresholdPx) || 72;
+        const progress = Math.max(0, Math.min(1, pullPx / threshold));
+        touchEdgePull.progress = progress;
+        showEdgeTurnCue(touchEdgePull.dir, progress);
+      },
+      { passive: false }
+    );
+    const finishTouchEdgePull = (e) => {
+      if (!touchEdgePull) return;
+      const pull = touchEdgePull;
+      touchEdgePull = null;
+      if (e && e.type === 'touchend' && pull.engaged && pull.progress >= 1) {
+        triggerEdgePageTurn(pull.dir, { viaTouch: true });
+      } else if (pull.engaged) {
+        hideEdgeTurnCue();
+      }
+    };
+    stageEl.addEventListener('touchend', finishTouchEdgePull, { passive: true });
+    stageEl.addEventListener('touchcancel', finishTouchEdgePull, { passive: true });
 
     // Two-finger touchscreen pinch anywhere on the scan
     pinchHostEl.addEventListener(
@@ -16509,7 +16792,25 @@
           html || `<div class="doc-ocr-note"><p>No text lines on page ${canvas}.</p></div>`;
       }
       suppressScrollSyncFor(200);
-      ocrScrollEl.scrollTop = opts.preserveScroll ? prevScrollTop : 0;
+      if (opts.preserveScroll) {
+        ocrScrollEl.scrollTop = prevScrollTop;
+      } else if (pendingOcrEntryScroll && pendingOcrEntryScroll.page === canvas) {
+        const ocrEdge = pendingOcrEntryScroll.edge;
+        pendingOcrEntryScroll = null;
+        if (ocrEdge === 'bottom') {
+          ocrScrollEl.scrollTop = Math.max(0, ocrScrollEl.scrollHeight - ocrScrollEl.clientHeight);
+          requestAnimationFrame(() => {
+            if (!destroyed && ocrPageCanvas === canvas) {
+              suppressScrollSyncFor(200);
+              ocrScrollEl.scrollTop = Math.max(0, ocrScrollEl.scrollHeight - ocrScrollEl.clientHeight);
+            }
+          });
+        } else {
+          ocrScrollEl.scrollTop = 0;
+        }
+      } else {
+        ocrScrollEl.scrollTop = 0;
+      }
       ocrCopyBtn.disabled = data.lines.length === 0;
       syncOcrScriptControl();
       syncOcrFontControl();
@@ -18199,6 +18500,22 @@
       stepPage: (delta) => {
         if (!pdfUseNative) loadPage(activeIdx + delta, false, 'coalesce');
       },
+      scrollScanByKey: (dir, kind) => {
+        if (destroyed || pdfUseNative || !stageEl || !ScrollPageTurn) return false;
+        const edges = ScrollPageTurn.measureScrollEdges(stageEl);
+        const atTargetEdge = dir > 0 ? edges.atBottom : edges.atTop;
+        if (atTargetEdge) {
+          return triggerEdgePageTurn(dir, { viaKey: true });
+        }
+        handoffScrollSyncTo('scan');
+        const stepPx =
+          kind === 'page'
+            ? Math.max(120, Math.round(stageEl.clientHeight * 0.85))
+            : Math.max(64, Math.round(stageEl.clientHeight * 0.16));
+        stageEl.scrollBy({ top: dir * stepPx, behavior: ocrScrollBehavior });
+        return true;
+      },
+      isStageFocused: () => Boolean(!destroyed && stageEl && document.activeElement === stageEl),
       jumpToPage: (pageNum) => {
         if (destroyed) return false;
         const maxPages = mode === 'iiif' ? iiifTotal : totalPages || 99999;
@@ -18395,6 +18712,8 @@
         document.removeEventListener('selectionchange', onSelectionChange);
         if (modalScrollEl) modalScrollEl.removeEventListener('scroll', onModalScroll);
         clearTimeout(fsToastTimer);
+        clearTimeout(edgeCueHideTimer);
+        if (scrollTurnCtrl) scrollTurnCtrl.reset();
         clearTimeout(urlSyncTimer);
         clearTimeout(pdfCanvasRenderTimer);
         clearTimeout(ocrLoadingTimer);
@@ -22226,6 +22545,10 @@
             activeViewerControls.stepPage &&
             (!activeViewerControls.canStepPage || activeViewerControls.canStepPage())
         );
+        const activeEl = document.activeElement;
+        const inInteractiveControl = Boolean(
+          activeEl && /^(BUTTON|A|SELECT|SUMMARY)$/.test(activeEl.tagName)
+        );
         if (activeViewerControls && activeViewerControls.isFullscreen()) {
           if (e.key === 'Escape') {
             e.preventDefault();
@@ -22236,6 +22559,24 @@
           } else if (!inInput && noMod && (e.key === 'ArrowRight' || e.key === 'PageDown') && canStepBookPage) {
             e.preventDefault();
             activeViewerControls.stepPage(1);
+          } else if (
+            !inInput &&
+            noMod &&
+            !e.shiftKey &&
+            (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+            activeViewerControls.scrollScanByKey
+          ) {
+            e.preventDefault();
+            activeViewerControls.scrollScanByKey(e.key === 'ArrowDown' ? 1 : -1, 'line');
+          } else if (
+            !inInput &&
+            noMod &&
+            !inInteractiveControl &&
+            e.key === ' ' &&
+            activeViewerControls.scrollScanByKey
+          ) {
+            e.preventDefault();
+            activeViewerControls.scrollScanByKey(e.shiftKey ? -1 : 1, 'page');
           } else if (!inInput && noMod && (e.key === '+' || e.key === '=') && activeViewerControls.zoomBy) {
             e.preventDefault();
             activeViewerControls.zoomBy(35);
@@ -22271,6 +22612,32 @@
           } else if (e.key === 'ArrowRight') {
             e.preventDefault();
             stepModalItem(1);
+          }
+        } else if (
+          !inInput &&
+          noMod &&
+          !e.shiftKey &&
+          (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+          activeViewerControls &&
+          activeViewerControls.isStageFocused &&
+          activeViewerControls.isStageFocused() &&
+          activeViewerControls.scrollScanByKey
+        ) {
+          if (activeViewerControls.scrollScanByKey(e.key === 'ArrowDown' ? 1 : -1, 'line')) {
+            e.preventDefault();
+          }
+        } else if (
+          !inInput &&
+          noMod &&
+          !inInteractiveControl &&
+          e.key === ' ' &&
+          activeViewerControls &&
+          activeViewerControls.isStageFocused &&
+          activeViewerControls.isStageFocused() &&
+          activeViewerControls.scrollScanByKey
+        ) {
+          if (activeViewerControls.scrollScanByKey(e.shiftKey ? -1 : 1, 'page')) {
+            e.preventDefault();
           }
         } else if (!inInput && noMod && (e.key === '+' || e.key === '=') && activeViewerControls && activeViewerControls.zoomBy) {
           e.preventDefault();
