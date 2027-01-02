@@ -13,6 +13,7 @@
  *   - `selectBestCachedIiif`: picks an already-decoded IIIF image for a page
  *     across resolution tiers so zooming or turning pages never misses cache
  *     or flashes a loading message when a decoded scan is already in memory.
+ *   - `takePinchGrip` / `placePinchedPage`: where a page belongs while two fingers hold it.
  */
 (function (root, factory) {
   const api = factory();
@@ -170,132 +171,52 @@
   }
 
   /**
-   * Captures the normalized page coordinates (rx, ry) directly under the pinch
-   * midpoint at the start of a two-finger gesture.
+   * What two fingers are holding: the page point halfway between them, how far apart they are and the
+   * zoom at that moment. Taken when the second finger lands, and again whenever a different pair of
+   * fingers takes over, so the page never jumps when a finger is lifted and put back.
    */
-  function computePinchAnchor(midX, midY, surfaceRect) {
-    if (!surfaceRect || !(surfaceRect.width > 0) || !(surfaceRect.height > 0)) {
-      return { rx: 0.5, ry: 0.5 };
-    }
-    const rx = (Number(midX) - surfaceRect.left) / surfaceRect.width;
-    const ry = (Number(midY) - surfaceRect.top) / surfaceRect.height;
+  function takePinchGrip(input) {
+    const page = input.page;
     return {
-      rx: Math.max(-0.25, Math.min(1.25, Number.isFinite(rx) ? rx : 0.5)),
-      ry: Math.max(-0.25, Math.min(1.25, Number.isFinite(ry) ? ry : 0.5)),
+      dist: Math.max(1, Number(input.dist) || 1),
+      zoom: input.zoom,
+      rx: page.width > 0 ? (input.midX - page.left) / page.width : 0.5,
+      ry: page.height > 0 ? (input.midY - page.top) / page.height : 0.5,
     };
   }
 
   /**
-   * Computes the target zoom percentage (1% precision for smooth touch pinching)
-   * and scroll offsets that keep `(anchorRx, anchorRy)` on `surfaceRect` pinned
-   * directly under `(midX, midY)` inside `stageRect`.
+   * Where the pinched page belongs for the current finger positions: its zoom and the place of its
+   * top-left corner, in stage pixels. The held page point stays under the fingers, except that the
+   * page never leaves the range the scroller can reach. So what is shown during the pinch is always a
+   * position the scroller can hold afterwards, and lifting the fingers changes nothing on screen.
+   *
+   * `base` is the layout when the pinch began: page `width`/`height` at `zoom`, the height of
+   * everything `above` and `below` the page (this grows with the zoom too), the stage's visible
+   * `viewW`/`viewH` and its padding.
+   *
+   * Example: a 400 x 640 page in a 400 x 700 stage, held at its middle (rx = ry = 0.5) with the
+   * fingers around (200, 320). Spreading them to 2.5x gives a 1000 x 1600 page whose corner sits at
+   * (200 - 500, 320 - 800) = (-300, -480).
    */
-  function computePinchZoomPct(startZoom, startDist, curDist, minPct, maxPct) {
-    const baseZoom = Number(startZoom) || 100;
-    const d0 = Math.max(1, Number(startDist) || 1);
-    const d1 = Math.max(1, Number(curDist) || d0);
-    const lo = Number.isFinite(minPct) ? minPct : 50;
-    const hi = Number.isFinite(maxPct) ? maxPct : 2000;
-    return Math.max(lo, Math.min(hi, Math.round(baseZoom * (d1 / d0))));
-  }
+  function placePinchedPage(input) {
+    const { grip, base } = input;
+    const zoom = Math.max(input.minPct, Math.min(input.maxPct, grip.zoom * (input.dist / grip.dist)));
+    const scale = zoom / base.zoom;
+    const width = base.width * scale;
+    const height = base.height * scale;
 
-  function computePinchScrollTarget(input) {
-    if (!input || typeof input !== 'object') return { scrollLeft: 0, scrollTop: 0 };
-    const stageLeft = Number(input.stageLeft) || 0;
-    const stageTop = Number(input.stageTop) || 0;
-    const surfLeftRect = Number(input.surfaceLeft) || 0;
-    const surfTopRect = Number(input.surfaceTop) || 0;
-    const surfW = Math.max(1, Number(input.surfaceWidth) || 1);
-    const surfH = Math.max(1, Number(input.surfaceHeight) || 1);
-    const curSL = Math.max(0, Number(input.currentScrollLeft) || 0);
-    const curST = Math.max(0, Number(input.currentScrollTop) || 0);
-    const midX = Number(input.midX) || 0;
-    const midY = Number(input.midY) || 0;
-    const rx = Number.isFinite(input.anchorRx) ? input.anchorRx : 0.5;
-    const ry = Number.isFinite(input.anchorRy) ? input.anchorRy : 0.5;
-
-    const ptrX = midX - stageLeft;
-    const ptrY = midY - stageTop;
-    const surfLeftInScroll = surfLeftRect - stageLeft + curSL;
-    const surfTopInScroll = surfTopRect - stageTop + curST;
-    return {
-      scrollLeft: Math.max(0, Math.round(surfLeftInScroll + rx * surfW - ptrX)),
-      scrollTop: Math.max(0, Math.round(surfTopInScroll + ry * surfH - ptrY)),
-    };
-  }
-
-  /**
-   * Computes a GPU-composited `translate3d(tx, ty, 0) scale(scale)` transform
-   * for `#doc-page-surface` during an active two-finger pinch so the gesture runs
-   * at 60-120fps with zero layout reflow and zero scrollTop fighting, while
-   * clamping `(tx, ty)` to the exact reachable scroll bounds on commit so lifting
-   * both fingers produces a 0px pixel transition.
-   */
-  function computePinchTransform(input) {
-    if (!input || typeof input !== 'object') {
-      return { scale: 1, zoomPct: 100, tx: 0, ty: 0, committedScrollLeft: 0, committedScrollTop: 0 };
-    }
-    const startZoom = Math.max(1, Number(input.startZoom) || 100);
-    const d0 = Math.max(1, Number(input.startDist) || 1);
-    const d1 = Math.max(1, Number(input.curDist) || d0);
-    const lo = Number.isFinite(input.minPct) ? input.minPct : 50;
-    const hi = Number.isFinite(input.maxPct) ? input.maxPct : 2000;
-    const rawZoom = Math.max(lo, Math.min(hi, startZoom * (d1 / d0)));
-    const zoomPct = Math.max(lo, Math.min(hi, Math.round(rawZoom)));
-    const scale = rawZoom / startZoom;
-
-    const startSurfW = Math.max(1, Number(input.startSurfW) || 1);
-    const startSurfH = Math.max(1, Number(input.startSurfH) || 1);
-    const newW = startSurfW * scale;
-    const newH = startSurfH * scale;
-
-    const stageLeft = Number(input.stageLeft) || 0;
-    const stageTop = Number(input.stageTop) || 0;
-    const stageClientW = Math.max(1, Number(input.stageClientW) || startSurfW);
-    const stageClientH = Math.max(1, Number(input.stageClientH) || startSurfH);
-    const padLeft = Math.max(0, Number(input.padLeft) || 0);
-    const padRight = Math.max(0, Number(input.padRight) || 0);
-    const padBottom = Math.max(0, Number(input.padBottom) || 0);
-    const startSurfLeftInStage = Number(input.startSurfLeftInStage) || 0;
-    const startSurfTopInStage = Math.max(0, Number(input.startSurfTopInStage) || 0);
-    const afterSurfH = Math.max(padBottom, Number(input.afterSurfH) || padBottom);
-    const curSL = Math.max(0, Number(input.currentScrollLeft) || 0);
-    const curST = Math.max(0, Number(input.currentScrollTop) || 0);
-    const midX = Number(input.midX) || 0;
-    const midY = Number(input.midY) || 0;
-    const rx = Number.isFinite(input.anchorRx) ? input.anchorRx : 0.5;
-    const ry = Number.isFinite(input.anchorRy) ? input.anchorRy : 0.5;
-
-    const innerStageW = Math.max(1, stageClientW - padLeft - padRight);
-    const baseLeft = stageLeft + startSurfLeftInStage - curSL;
-    const baseTop = stageTop + startSurfTopInStage - curST;
-
-    let committedSurfLeftInScroll;
-    let committedScrollLeft;
-    if (rawZoom <= 100) {
-      committedSurfLeftInScroll = padLeft + Math.max(0, (innerStageW - newW) / 2);
-      committedScrollLeft = 0;
-    } else {
-      committedSurfLeftInScroll = padLeft;
-      const maxSL = Math.max(0, newW + padLeft + padRight - stageClientW);
-      const rawSL = committedSurfLeftInScroll + rx * newW - (midX - stageLeft);
-      committedScrollLeft = Math.max(0, Math.min(maxSL, rawSL));
+    const innerW = base.viewW - base.padLeft - base.padRight;
+    let left = base.padLeft + Math.max(0, (innerW - width) / 2);
+    if (width > innerW) {
+      const maxX = Math.max(0, base.padLeft + width - base.viewW);
+      left -= Math.max(0, Math.min(maxX, left + grip.rx * width - input.midX));
     }
 
-    const maxST = Math.max(0, startSurfTopInStage + newH + afterSurfH - stageClientH);
-    const rawST = startSurfTopInStage + ry * newH - (midY - stageTop);
-    const committedScrollTop = Math.max(0, Math.min(maxST, rawST));
-
-    const committedLeft = stageLeft + committedSurfLeftInScroll - committedScrollLeft;
-    const committedTop = stageTop + startSurfTopInStage - committedScrollTop;
-    return {
-      scale,
-      zoomPct,
-      tx: committedLeft - baseLeft,
-      ty: committedTop - baseTop,
-      committedScrollLeft: Math.round(committedScrollLeft),
-      committedScrollTop: Math.round(committedScrollTop),
-    };
+    let top = base.padTop + base.above * scale;
+    const maxY = Math.max(0, top + height + base.below * scale + base.padBottom - base.viewH);
+    top -= Math.max(0, Math.min(maxY, top + grip.ry * height - input.midY));
+    return { zoom, scale, left, top };
   }
 
   return {
@@ -306,9 +227,7 @@
     computePromotedScrollTop,
     selectBestCachedIiif,
     computeImmediateNeighbors,
-    computePinchAnchor,
-    computePinchZoomPct,
-    computePinchScrollTarget,
-    computePinchTransform,
+    takePinchGrip,
+    placePinchedPage,
   };
 });

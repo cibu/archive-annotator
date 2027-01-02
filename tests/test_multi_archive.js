@@ -2382,99 +2382,130 @@ check('ScrollPageTurn handles 3-page continuous promotion, 0px scroll anchoring,
   assert.ok(app.includes('buildPageImageUrl(pageObj, \'max\', { isMobile: false })'), 'fetchIiifImage must fall back to un-capped max URL on mobile IIIF v3 400s');
   assert.ok(css.includes('.is-fs-chrome-hidden') && css.includes('.is-mob-scan-hdr-open'), 'style.css must support minimal mobile fullscreen scaffolding and toolbar hide');
 
-  // 7. Mobile two-finger pinch anchoring & simultaneous pan math (zero drift, no slide into previous pages)
-  const anc = ScrollPageTurn.computePinchAnchor(266, 434, { left: 0, top: 37, width: 380, height: 611 });
-  assert.ok(Math.abs(anc.rx - 0.7) < 0.002 && Math.abs(anc.ry - 0.6498) < 0.002);
-  assert.equal(ScrollPageTurn.computePinchZoomPct(100, 70, 140, 50, 2000), 200);
-  assert.equal(ScrollPageTurn.computePinchZoomPct(100, 70, 77, 50, 2000), 110);
-  assert.equal(ScrollPageTurn.computePinchZoomPct(100, 70, 10, 50, 2000), 50);
-
-  // At 200% zoom with frozen neighbor above (surfTopInScroll=631), verify (0.7, 0.65) pins to (266, 434)
-  // stageLeft=0, stageTop=37, currentScrollTop=631 -> surfaceTop = 37 + (631 - 631) = 37
-  const pin = ScrollPageTurn.computePinchScrollTarget({
-    stageLeft: 0,
-    stageTop: 37,
-    surfaceLeft: 0,
-    surfaceTop: 37,
-    surfaceWidth: 760,
-    surfaceHeight: 1222,
-    currentScrollLeft: 0,
-    currentScrollTop: 631,
-    midX: 266,
-    midY: 434,
-    anchorRx: 0.7,
-    anchorRy: 0.65,
-  });
-  assert.equal(pin.scrollLeft, 266);
-  assert.equal(pin.scrollTop, 1028);
-  // Check screen coordinates after scroll: X = 0 - 266 + 0.7*760 = 266; Y = 37 + 631 - 1028 + 0.65*1222 = 434
-  assert.equal(Math.round(-pin.scrollLeft + 0.7 * 760), 266);
-  assert.equal(Math.round(37 + 631 - pin.scrollTop + 0.65 * 1222), 434);
-
-  // GPU-composited transform during pinch must match committed post-touchend pixel position exactly
-  const xf = ScrollPageTurn.computePinchTransform({
-    startZoom: 100,
-    startDist: 70,
-    curDist: 175,
-    minPct: 50,
-    maxPct: 2000,
-    startSurfW: 390,
-    startSurfH: 627,
-    stageLeft: 0,
-    stageTop: 37,
-    stageClientW: 390,
-    stageClientH: 807,
+  // 7. Mobile two-finger pinch placement & single-owner scroll hand-off
+  const base400 = {
+    zoom: 100,
+    width: 400,
+    height: 640,
+    above: 660,
+    below: 660,
     padLeft: 0,
     padRight: 0,
+    padTop: 0,
     padBottom: 0,
-    startSurfLeftInStage: 0,
-    startSurfTopInStage: 623,
-    afterSurfH: 1500,
-    currentScrollLeft: 0,
-    currentScrollTop: 723,
-    midX: 250,
-    midY: 285,
-    anchorRx: 240 / 390,
-    anchorRy: 400 / 627,
+    viewW: 400,
+    viewH: 700,
+  };
+  const midGrip = ScrollPageTurn.takePinchGrip({
+    midX: 200,
+    midY: 320,
+    dist: 80,
+    page: { left: 0, top: 0, width: 400, height: 640 },
+    zoom: 100,
   });
-  assert.equal(xf.zoomPct, 250);
-  assert.equal(xf.committedScrollLeft, 350);
-  assert.equal(xf.committedScrollTop, 1375);
-  // Visual anchor during GPU transform (baseLeft=0, baseTop=37+623-723=-63) must equal (250, 285)
-  assert.equal(Math.round(0 + xf.tx + 240 * xf.scale), 250);
-  assert.equal(Math.round(-63 + xf.ty + 400 * xf.scale), 285);
-  // Clamping at Page 1 top edge prevents unreachable overscroll snap-back on touchend
-  const topClamp = ScrollPageTurn.computePinchTransform({
-    startZoom: 100,
-    startDist: 70,
-    curDist: 140,
+  assert.equal(midGrip.rx, 0.5);
+  assert.equal(midGrip.ry, 0.5);
+  const zoomedIn = ScrollPageTurn.placePinchedPage({
+    grip: midGrip,
+    base: base400,
+    dist: 200, // 2.5x
+    midX: 200,
+    midY: 320,
     minPct: 50,
     maxPct: 2000,
-    startSurfW: 390,
-    startSurfH: 627,
-    stageLeft: 0,
-    stageTop: 37,
-    stageClientW: 390,
-    stageClientH: 807,
-    padLeft: 0,
-    padRight: 0,
-    padBottom: 0,
-    startSurfLeftInStage: 0,
-    startSurfTopInStage: 0,
-    afterSurfH: 627,
-    currentScrollLeft: 0,
-    currentScrollTop: 0,
-    midX: 195,
+  });
+  assert.equal(zoomedIn.zoom, 250);
+  assert.equal(zoomedIn.scale, 2.5);
+  assert.equal(Math.round(zoomedIn.left), -300);
+  assert.equal(Math.round(zoomedIn.top), -480);
+  assert.equal(Math.round(zoomedIn.left + midGrip.rx * 400 * zoomedIn.scale), 200);
+  assert.equal(Math.round(zoomedIn.top + midGrip.ry * 640 * zoomedIn.scale), 320);
+
+  // Edge clamping: Page 1 (above = 0) never pulls past top edge, bottom-right stays reachable
+  const page1Base = { ...base400, above: 0, below: 0 };
+  const topGrip = ScrollPageTurn.takePinchGrip({
+    midX: 200,
+    midY: 32,
+    dist: 80,
+    page: { left: 0, top: 0, width: 400, height: 640 },
+    zoom: 100,
+  });
+  const topClamped = ScrollPageTurn.placePinchedPage({
+    grip: topGrip,
+    base: page1Base,
+    dist: 160,
+    midX: 200,
     midY: 300,
-    anchorRx: 0.5,
-    anchorRy: 0.05,
+    minPct: 50,
+    maxPct: 2000,
   });
-  assert.equal(topClamp.committedScrollTop, 0);
-  assert.equal(Math.round(37 + topClamp.ty), 37, 'top edge must stay pinned at stageTop without overscroll gap');
+  assert.equal(topClamped.top, 0, 'top edge stays pinned at padTop with no unreachable overscroll');
+  const bottomRightClamped = ScrollPageTurn.placePinchedPage({
+    grip: ScrollPageTurn.takePinchGrip({
+      midX: 390,
+      midY: 630,
+      dist: 80,
+      page: { left: 0, top: 0, width: 400, height: 640 },
+      zoom: 100,
+    }),
+    base: page1Base,
+    dist: 160,
+    midX: 50,
+    midY: 50,
+    minPct: 50,
+    maxPct: 2000,
+  });
+  assert.equal(bottomRightClamped.left, -400, 'right edge stays within reachable scrollLeft');
+  assert.equal(bottomRightClamped.top, 700 - 1280, 'bottom edge stays within reachable scrollTop');
 
-  assert.ok(app.includes('beginTouchPinch') && app.includes('finishActiveTouchPinch') && app.includes('computePinchTransform'), 'app.js must run GPU-composited pinch transform and zero-jump commit');
-  assert.ok(app.includes('pinchCommitLock') && app.includes('waitingAllUp') && app.includes('sawNativeScroll') && app.includes('reapplyActivePinchTransform'), 'app.js must hold commit until all fingers lift, compensate native scroll mid-pinch, kill compositor fling, and lock committed scroll');
-  assert.ok(css.includes('.iiif-zoom-stage.is-pinching'), 'style.css must lock touch-action during active 2-finger pinch');
+  // Zooming out below 100% centers the page horizontally
+  const zoomedOut = ScrollPageTurn.placePinchedPage({
+    grip: midGrip,
+    base: { ...base400, padLeft: 12, padRight: 12, width: 376 },
+    dist: 48, // 60%
+    midX: 200,
+    midY: 320,
+    minPct: 50,
+    maxPct: 2000,
+  });
+  assert.equal(Math.round(zoomedOut.zoom), 60);
+  assert.ok(Math.abs(zoomedOut.left - (12 + (376 - 376 * 0.6) / 2)) < 0.01, 'sub-100% page stays horizontally centered');
+
+  // Re-grip continuity: lifting one finger and putting another pair down causes 0px jump
+  const reGrip = ScrollPageTurn.takePinchGrip({
+    midX: 140,
+    midY: 410,
+    dist: 90,
+    page: { left: zoomedIn.left, top: zoomedIn.top, width: 400 * zoomedIn.scale, height: 640 * zoomedIn.scale },
+    zoom: zoomedIn.zoom,
+  });
+  const afterReGrip = ScrollPageTurn.placePinchedPage({
+    grip: reGrip,
+    base: base400,
+    dist: 90,
+    midX: 140,
+    midY: 410,
+    minPct: 50,
+    maxPct: 2000,
+  });
+  assert.ok(Math.abs(afterReGrip.left - zoomedIn.left) < 0.01 && Math.abs(afterReGrip.top - zoomedIn.top) < 0.01, 're-grip keeps exact screen position');
+
+  // Single-owner scroll hand-off wiring (and old compensation locks removed)
+  assert.ok(
+    app.includes('takeStageScroll') &&
+      app.includes('handBackStageScroll') &&
+      app.includes('setStageScroll') &&
+      app.includes('takePinchGrip') &&
+      app.includes('placePinchedPage') &&
+      app.includes('beginTouchPinch') &&
+      app.includes('moveTouchPinch') &&
+      app.includes('finishTouchPinch'),
+    'app.js must wire single-owner scroll hand-off and strip-level pinch placement'
+  );
+  for (const stale of ['pinchCommitLock', 'waitingAllUp', 'sawNativeScroll', 'reapplyActivePinchTransform', 'suppressGestureUntil', 'pinchAllUpTimer']) {
+    assert.ok(!app.includes(stale), `stale ad-hoc pinch lock must be removed: ${stale}`);
+  }
+  assert.ok(css.includes('.iiif-zoom-stage.is-scroll-held') && css.includes('var(--page-zoom'), 'style.css must define single-owner scroll hold and zoom-scaled page dividers');
 });
 
 Promise.all(pendingChecks).then(

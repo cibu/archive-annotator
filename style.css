@@ -4650,7 +4650,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  height: 28px;
+  height: calc(28px * var(--page-zoom, 1));
   padding: 0 12px;
   user-select: none;
   pointer-events: none;
@@ -6938,17 +6938,16 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   outline: none;
 }
 
+/* Code owns the scroll position (stops browser scrolling and momentum while sizing or pinching). */
+.iiif-zoom-stage.is-scroll-held {
+  overflow: hidden;
+}
+
 .iiif-zoom-stage.is-pinching {
   touch-action: none;
 }
 
-.iiif-zoom-stage.is-pinching .doc-neighbor-page {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.iiif-zoom-stage.is-pinching .doc-page-surface {
-  z-index: 5;
+.iiif-zoom-stage.is-pinching .doc-stage-canvas {
   will-change: transform;
 }
 
@@ -7049,6 +7048,7 @@ html:has(#item-modal-backdrop:not(.is-hidden)) {
   width: 100%;
   min-height: 100%;
   display: block;
+  transform-origin: 0 0;
 }
 
 .iiif-zoom-img {
@@ -9301,7 +9301,7 @@ a.retrieval-error-url:hover {
 
   .doc-viewer-section.is-fullscreen .doc-page-divider,
   .doc-viewer-section:fullscreen .doc-page-divider {
-    height: 20px;
+    height: calc(20px * var(--page-zoom, 1));
   }
 
   .doc-viewer-section.is-fullscreen .iiif-strip,
